@@ -466,7 +466,8 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
     async def model_status(message_id: str = "") -> dict[str, Any]:
         now = time.time()
         active = {
-            token: request for token, request in app.state.model_requests.items()
+            token: request
+            for token, request in app.state.model_requests.items()
             if now - request[1] < 900
         }
         app.state.model_requests = active
@@ -477,7 +478,8 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             return {"stage": "waiting"}
         status = await get_model_status(started)
         if len(app.state.model_requests) != 1 or app.state.model_requests.get(token) != (
-            run_id, started
+            run_id,
+            started,
         ):
             return {"stage": "waiting"}
         return status
