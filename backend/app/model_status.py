@@ -2,11 +2,15 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 PROVIDERS = {
     "CLOUD_PROVIDER_OCI": "Oracle Cloud",
     "CLOUD_PROVIDER_AWS": "AWS",
@@ -23,6 +27,7 @@ STAGES = {
     "snapshot_restoring": ("restoring", "Restoring GPU memory snapshot"),
     "vllm_exited": ("failed", "Model server exited during startup"),
 }
+STARTUP_STAGES = {"starting", "loading", "warming", "creating_snapshot", "restoring"}
 SHARD_PROGRESS = re.compile(r"Loading safetensors checkpoint shards:.*?\|\s*(\d+)/(\d+)")
 GPU_INFO = re.compile(r"^(NVIDIA [A-Za-z0-9 -]+)(?:,\s*(\d+) MiB)?$")
 VLLM_MILESTONES = (
@@ -137,10 +142,33 @@ def status_from_logs(entries: list[Any]) -> dict[str, Any]:
     return next(iter(containers.values()))
 
 
+async def get_model_service_stats() -> dict[str, int] | None:
+    """Read aggregate counts without exposing logs or assigning them to a chat."""
+    load_dotenv(".env", override=False)
+    if not os.environ.get("MODAL_TOKEN_ID") or not os.environ.get("MODAL_TOKEN_SECRET"):
+        return None
+    try:
+        import modal
+
+        app_name = os.environ.get("MODAL_STATUS_APP", "socratic-tutor-qwen")
+        method = modal.Cls.from_name(app_name, "SnapshotServer")().serve
+        current = await asyncio.wait_for(method.get_current_stats.aio(), timeout=5)
+        return {
+            "queued": current.backlog,
+            "containers": current.num_total_runners,
+            "running": current.num_running_inputs,
+        }
+    except Exception as error:
+        logger.debug("Modal service stats unavailable (%s)", type(error).__name__)
+        return None
+
+
 async def get_model_status(request_started: float | None) -> dict[str, Any]:
     """Fetch logs and live service counts independently; never block inference on telemetry."""
+    # Settings reads .env without exporting values; the Modal SDK reads environment variables.
+    load_dotenv(".env", override=False)
     if not os.environ.get("MODAL_TOKEN_ID") or not os.environ.get("MODAL_TOKEN_SECRET"):
-        return {"stage": "unavailable"}
+        return {"stage": "unavailable", "detail": "Modal telemetry credentials are not configured"}
     if request_started is None:
         return {"stage": "waiting"}
     try:
@@ -169,9 +197,20 @@ async def get_model_status(request_started: float | None) -> dict[str, Any]:
             asyncio.wait_for(stats(), timeout=5),
             return_exceptions=True,
         )
+        for name, value in (("logs", logs_result), ("service stats", stats_result)):
+            if isinstance(value, BaseException):
+                logger.debug("Modal %s unavailable (%s)", name, type(value).__name__)
         result = logs_result if isinstance(logs_result, dict) else {"stage": "unavailable"}
         if isinstance(stats_result, dict):
             result["service"] = stats_result
+            # Only show startup while a single request is waiting and none is executing.
+            result["request_startup"] = (
+                result.get("stage") in STARTUP_STAGES
+                and stats_result["queued"] == 1
+                and stats_result["running"] == 0
+                and stats_result["containers"] <= 1
+            )
         return result
-    except Exception:
+    except Exception as error:
+        logger.debug("Modal telemetry unavailable (%s)", type(error).__name__)
         return {"stage": "unavailable"}

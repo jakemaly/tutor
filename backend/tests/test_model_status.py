@@ -116,14 +116,21 @@ def test_status_does_not_cross_chat_runs_or_guess_when_requests_overlap(monkeypa
         calls.append(started)
         return {"stage": "loading", "gpu": "NVIDIA L4"}
 
+    async def fake_service():
+        return {"queued": 2, "containers": 0, "running": 0}
+
     monkeypatch.setattr("app.main.get_model_status", fake_status)
+    monkeypatch.setattr("app.main.get_model_service_stats", fake_service)
     with TestClient(app) as client:
         assert client.get("/api/model-status?message_id=new").json() == {"stage": "unavailable"}
         app.state.model_requests["token-one"] = ("old", time.time())
         assert client.get("/api/model-status?message_id=new").json() == {"stage": "waiting"}
         assert not calls
         app.state.model_requests["token-two"] = ("new", time.time())
-        assert client.get("/api/model-status?message_id=new").json() == {"stage": "waiting"}
+        assert client.get("/api/model-status?message_id=new").json() == {
+            "stage": "waiting",
+            "service": {"queued": 2, "containers": 0, "running": 0},
+        }
         assert not calls
         del app.state.model_requests["token-one"]
         assert client.get("/api/model-status?message_id=new").json() == {
@@ -215,7 +222,85 @@ def test_service_stats_are_available_even_if_logs_fail(monkeypatch):
     assert result == {
         "stage": "unavailable",
         "service": {"queued": 2, "containers": 1, "running": 0},
+        "request_startup": False,
     }
+
+
+def test_restore_is_shown_only_while_the_single_request_is_waiting(monkeypatch):
+    import asyncio
+    import sys
+    import time
+
+    from app.model_status import get_model_status
+
+    now = datetime.now(UTC)
+    entries = [entry("Restoring Function from memory snapshot.", "ta-1", now)]
+    current = SimpleNamespace(backlog=1, num_total_runners=1, num_running_inputs=0)
+
+    async def fetch(**_kwargs):
+        for item in entries:
+            yield item
+
+    async def lookup(_name):
+        return SimpleNamespace(logs=SimpleNamespace(fetch=SimpleNamespace(aio=fetch)))
+
+    async def stats():
+        return current
+
+    server = SimpleNamespace(serve=SimpleNamespace(get_current_stats=SimpleNamespace(aio=stats)))
+    monkeypatch.setitem(
+        sys.modules,
+        "modal",
+        SimpleNamespace(
+            App=SimpleNamespace(lookup=SimpleNamespace(aio=lookup)),
+            Cls=SimpleNamespace(from_name=lambda *_args: lambda: server),
+        ),
+    )
+    monkeypatch.setenv("MODAL_TOKEN_ID", "test")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "test")
+    result = asyncio.run(get_model_status(time.time() - 1))
+    assert result["stage"] == "restoring"
+    assert result["request_startup"] is True
+
+    current.backlog = 0
+    current.num_running_inputs = 1
+    result = asyncio.run(get_model_status(time.time() - 1))
+    assert result["request_startup"] is False
+
+    current.backlog = 2
+    current.num_running_inputs = 0
+    result = asyncio.run(get_model_status(time.time() - 1))
+    assert result["request_startup"] is False
+
+
+def test_modal_credentials_are_loaded_from_local_dotenv(tmp_path, monkeypatch):
+    import asyncio
+    import sys
+    import time
+
+    from app.model_status import get_model_status
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MODAL_TOKEN_ID", raising=False)
+    monkeypatch.delenv("MODAL_TOKEN_SECRET", raising=False)
+    (tmp_path / ".env").write_text("MODAL_TOKEN_ID=test-id\nMODAL_TOKEN_SECRET=test-secret\n")
+
+    async def lookup(_name):
+        raise OSError("logs unavailable")
+
+    async def stats():
+        return SimpleNamespace(backlog=1, num_total_runners=0, num_running_inputs=0)
+
+    server = SimpleNamespace(serve=SimpleNamespace(get_current_stats=SimpleNamespace(aio=stats)))
+    monkeypatch.setitem(
+        sys.modules,
+        "modal",
+        SimpleNamespace(
+            App=SimpleNamespace(lookup=SimpleNamespace(aio=lookup)),
+            Cls=SimpleNamespace(from_name=lambda *_args: lambda: server),
+        ),
+    )
+    assert asyncio.run(get_model_status(time.time()))["service"]["queued"] == 1
 
 
 def test_quantization_is_shown_only_when_reported():

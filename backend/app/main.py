@@ -37,7 +37,7 @@ from app.attachment_store import (
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import create_graph
-from app.model_status import get_model_status
+from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 
 logger = logging.getLogger(__name__)
@@ -419,7 +419,14 @@ def create_app(
         }
         app.state.model_requests = active
         if len(active) != 1:
-            return {"stage": "waiting"} if active else {"stage": "unavailable"}
+            if not active:
+                return {"stage": "unavailable"}
+            if not message_id or not any(run_id == message_id for run_id, _ in active.values()):
+                return {"stage": "waiting"}
+            service = await get_model_service_stats()
+            if not any(run_id == message_id for run_id, _ in app.state.model_requests.values()):
+                return {"stage": "waiting"}
+            return {"stage": "waiting", "service": service} if service else {"stage": "waiting"}
         token, (run_id, started) = next(iter(active.items()))
         if not message_id or message_id != run_id:
             return {"stage": "waiting"}
