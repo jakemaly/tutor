@@ -9,9 +9,9 @@ import { attachmentAdapter } from "@/lib/attachments";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
-  SessionThreadHistoryAdapter,
-  SessionThreadListAdapter,
-} from "@/lib/session-thread-history";
+  SavedThreadHistoryAdapter,
+  SavedThreadListAdapter,
+} from "@/lib/saved-threads";
 import {
   SidebarInset,
   SidebarProvider,
@@ -24,17 +24,19 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const adapter = useMemo(
     () =>
-      Object.assign(new SessionThreadListAdapter(), {
-        unstable_useAdapters: useSessionRuntimeAdapters,
+      Object.assign(new SavedThreadListAdapter(), {
+        unstable_useAdapters: useSavedRuntimeAdapters,
       }),
     [],
   );
   const runtime = useRemoteThreadListRuntime({
     adapter,
     runtimeHook: function useTutorRuntime() {
+      const aui = useAui();
       return useDataStreamRuntime({
         api: "/api/chat",
         protocol: "data-stream",
+        body: async () => ({ thread_id: (await aui.threadListItem.initialize()).remoteId }),
         adapters: { attachments: attachmentAdapter },
         onResponse: (response) => {
           if (response.ok) setError(null);
@@ -96,16 +98,13 @@ function ChatControls({ onNewChat }: { onNewChat: () => void }) {
   );
 }
 
-function useSessionRuntimeAdapters() {
+function useSavedRuntimeAdapters() {
   const aui = useAui();
   const history = useMemo(
-    () => {
-      const threadListItem = aui.threadListItem;
-      return new SessionThreadHistoryAdapter(() => {
-        const state = threadListItem.getState();
-        return state.remoteId ?? state.id;
-      });
-    },
+    () => new SavedThreadHistoryAdapter(
+      () => aui.threadListItem.getState().remoteId,
+      async () => (await aui.threadListItem.initialize()).remoteId,
+    ),
     [aui],
   );
 

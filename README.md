@@ -45,3 +45,15 @@ docker compose build
 ## Contribute
 
 Use `feature/*` → `dev` → `main`. Pull requests to `dev` need no approval; `main` keeps its approval rule. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Hosted Preview
+
+Use the linked Vercel project's Preview environment for the integration branch. Set these variables on the backend:
+
+- `DATABASE_URL`: pooled connection to the Neon development branch. Apply [the threads migration](backend/migrations/001_tutor_threads.sql) once using that branch's direct connection.
+- `AZURE_STORAGE_ACCOUNT_URL`, `AZURE_STORAGE_CONTAINER`, `AZURE_STORAGE_SAS`: private Azure container and a server-only HTTPS SAS with read, create, write, and delete permissions. Rotate the SAS before its expiry. Attachments support PDF, JPEG, PNG, and WebP up to 4 MiB.
+- `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: the Modal snapshot endpoint and its trained `socratic-tutor` alias.
+- `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`: optional backend credentials for [startup status](docs/model-startup-status.md).
+- `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `SENTRY_DSN`: per-turn metadata and sanitized backend errors.
+
+Local runs without Neon or Blob use process memory. Hosted attachment requests require Azure Blob configuration. For a repeatable browser check with a local model stub, run `npm exec -- playwright install --only-shell chromium` once, then `npm run test:smoke`.
