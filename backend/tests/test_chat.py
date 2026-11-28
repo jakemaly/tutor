@@ -4,6 +4,7 @@
 import asyncio
 import io
 import json
+from hashlib import sha256
 from uuid import uuid4
 
 # pytest and httpx test routes and emulate the model endpoint without a network.
@@ -16,11 +17,11 @@ from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 from pypdf import PdfWriter
 
+from app.attachment_store import MAX_ATTACHMENT_STORAGE_BYTES
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import BASE_SYSTEM_PROMPT, create_graph
 from app.main import (
-    MAX_ATTACHMENT_STORAGE_BYTES,
     ChatRequest,
     _citation_link,
     _fallback_citations,
@@ -233,7 +234,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     client = TestClient(create_app(settings=configured_settings()))
     source_id = str(uuid4())
     app = client.app
-    app.state.sources[source_id] = UploadedSource(
+    app.state.attachments.items[("test-owner", source_id)] = UploadedSource(
         id=source_id,
         filename="existing.png",
         media_type="image/png",
@@ -248,7 +249,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     )
 
     assert response.status_code == 413
-    assert len(app.state.sources) == 1
+    assert len(app.state.attachments.items) == 1
 
 
 def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
@@ -349,8 +350,10 @@ def test_chat_adds_relevant_page_link_when_model_omits_citation_marker() -> None
         settings=configured_settings(),
         model=FakeListChatModel(responses=["Cellulose supports plant cell walls."]),
     )
-    app.state.sources[source_id] = source
     client = TestClient(app)
+    assert client.get("/api/session").status_code == 204
+    owner = sha256(client.cookies["tutor_guest"].encode()).hexdigest()
+    app.state.attachments.put(owner, source)
 
     response = client.post(
         "/api/chat",
@@ -600,7 +603,9 @@ def test_closing_a_stream_cancels_an_active_model_request() -> None:
 
     async def receive_one_chunk_and_close() -> bytes:
         """Read one response event, then close it as if the browser pressed Stop."""
-        response = await endpoint(ChatRequest(messages=[user_message("Stop this response")]))
+        response = await endpoint(
+            ChatRequest(messages=[user_message("Stop this response")]), owner="test-owner"
+        )
         stream = response.body_iterator
         first_chunk = await anext(stream)
         await stream.aclose()

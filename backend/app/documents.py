@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pypdf import PdfReader
 
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_PDF_CHARACTERS = 200_000
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -37,7 +37,7 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
     if not data:
         raise ValueError("The attachment is empty.")
     if len(data) > MAX_ATTACHMENT_BYTES:
-        raise ValueError("Attachments must be 10 MB or smaller.")
+        raise ValueError("Attachments must be 4 MiB or smaller.")
 
     safe_filename = PurePosixPath(filename.replace("\\", "/")).name
     safe_filename = re.sub(r"[\x00-\x1f\x7f]", "", safe_filename).strip()

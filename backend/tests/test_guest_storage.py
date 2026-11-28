@@ -1,0 +1,50 @@
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
+
+def test_guest_can_reload_history_but_another_browser_cannot_read_it():
+    app = create_app(Settings(_env_file=None))
+    guest = TestClient(app)
+    created = guest.post("/api/threads", json={"id": "draft-1"})
+    assert created.status_code == 201
+    thread = created.json()["remoteId"]
+    assert guest.post("/api/threads", json={"id": "draft-1"}).json()["remoteId"] == thread
+    item = {"parentId": None, "message": {"id": "m1", "role": "user", "content": []}}
+    assert (
+        guest.patch(
+            f"/api/threads/{thread}/history", json={"operation": "append", "item": item}
+        ).status_code
+        == 204
+    )
+    reopened = TestClient(app, cookies=guest.cookies)
+    assert reopened.get(f"/api/threads/{thread}/history").json() == {
+        "messages": [item],
+        "headId": "m1",
+    }
+    stranger = TestClient(app)
+    assert stranger.get("/api/threads").json() == {"threads": []}
+    assert stranger.get(f"/api/threads/{thread}/history").status_code == 404
+    assert stranger.delete(f"/api/threads/{thread}").status_code == 404
+
+
+def test_private_attachment_only_opens_for_uploading_browser():
+    app = create_app(Settings(_env_file=None))
+    guest = TestClient(app)
+    path = f"/api/attachments/{uuid4()}"
+    assert (
+        guest.put(
+            path,
+            content=b"\x89PNG\r\n\x1a\nfixture",
+            headers={"content-type": "image/png", "x-file-name": "diagram.png"},
+        ).status_code
+        == 200
+    )
+    assert guest.get(path).content == b"\x89PNG\r\n\x1a\nfixture"
+    stranger = TestClient(app)
+    assert stranger.get(path).status_code == 404
+    assert stranger.delete(path).status_code == 204
+    assert guest.get(path).status_code == 200

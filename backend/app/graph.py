@@ -8,6 +8,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.config import Settings
+from app.observability.langfuse import first_model_token, generation, generation_usage
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.tools import make_web_search
 
@@ -67,9 +68,16 @@ def create_graph(model: BaseChatModel, settings: Settings | None = None):
         """Stream one assistant reply and return it as the graph's new message."""
         # Stream the chain so the API can forward tokens before the full reply is ready.
         response = None
-        async for chunk in chat_chain.astream({"messages": state["messages"]}):
-            # LangGraph stores one final assistant message; merge each streamed delta into it.
-            response = chunk if response is None else response + chunk
+        seen_token = False
+        with generation(settings.llm_model if settings else None) as observation:
+            async for chunk in chat_chain.astream({"messages": state["messages"]}):
+                if not seen_token and chunk.content:
+                    first_model_token(observation)
+                    seen_token = True
+                # LangGraph stores one final assistant message; merge each streamed delta into it.
+                response = chunk if response is None else response + chunk
+            if response is not None:
+                generation_usage(observation, response.usage_metadata)
         return {"messages": [response] if response is not None else []}
 
     graph = StateGraph(MessagesState)
