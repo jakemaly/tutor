@@ -766,3 +766,46 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
         "user",
     ]
     asyncio.run(http_client.aclose())
+
+
+def long_history(turns: int) -> list[dict[str, object]]:
+    """Alternate long user/assistant turns so the history exceeds a small budget."""
+    messages: list[dict[str, object]] = []
+    for i in range(turns):
+        messages.append(user_message(f"Question {i} " + "x" * 200))
+        answer = f"Answer {i} " + "y" * 200
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": answer}]})
+    messages.append(user_message("Latest question"))
+    return messages
+
+
+def test_short_chat_is_sent_unchanged() -> None:
+    """Under budget, compaction makes no extra model call and changes nothing."""
+    model = RecordingFakeChatModel(responses=["Reply."])
+    client = TestClient(create_app(settings=configured_settings(), model=model))
+
+    response = client.post("/api/chat", json={"messages": [user_message("Hi")]})
+
+    assert response.status_code == 200
+    assert [m.content for m in model._seen_messages[0]] == [BASE_SYSTEM_PROMPT, "Hi"]
+
+
+def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
+    """Over budget, older turns become one handoff; recent turns stay verbatim."""
+    model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
+    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
+    client = TestClient(create_app(settings=settings, model=model))
+
+    response = client.post("/api/chat", json={"messages": long_history(5)})
+
+    assert response.status_code == 200
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "Tutor reply."
+    assert "SUMMARY" not in response.text
+
+    history = model._seen_messages[0]
+    assert history[0].content == BASE_SYSTEM_PROMPT
+    assert "SUMMARY TEXT" in history[1].content
+    assert history[-1].content == "Latest question"
+    # System prompt + handoff + the last three messages kept verbatim.
+    assert len(history) == 5

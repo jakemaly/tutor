@@ -25,6 +25,7 @@ from langchain_core.messages import (
 from pydantic import BaseModel, ConfigDict
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import create_graph
@@ -456,6 +457,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
+    app.state.model = model
     app.state.sources = {}
 
     @app.get("/api/health")
@@ -545,8 +547,10 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
                     detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
                 )
             # Build lazily so health/UI still work without credentials, then reuse the graph.
-            selected_graph = create_graph(create_chat_model(app_settings), app_settings)
+            chat_model = create_chat_model(app_settings)
+            selected_graph = create_graph(chat_model, app_settings)
             app.state.graph = selected_graph
+            app.state.model = chat_model
 
         input_messages = _messages_for_graph(request.messages, app.state.sources)
         if not input_messages:
@@ -558,9 +562,13 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         async def run(controller: RunController) -> None:
             """Forward graph text to the stream and translate failures into safe UI errors."""
             try:
+                # Summarize older turns when over budget; the visible transcript is unchanged.
+                graph_messages = await compact_messages(
+                    app.state.model, input_messages, app_settings
+                )
                 await _stream_graph(
                     selected_graph,
-                    input_messages,
+                    graph_messages,
                     controller,
                     app.state.sources,
                     allowed_source_ids,

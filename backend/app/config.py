@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     web_tool_timeout_s: float = 10.0
     web_max_calls_per_answer: int = 3
 
+    # Older turns are summarized when the history exceeds this many (approximate) tokens.
+    context_budget_tokens: int = 24000
+    # Number of newest messages always sent verbatim when compacting.
+    compaction_keep_recent: int = 6
+
     @property
     def model_configured(self) -> bool:
         """A URL and model are required before the backend can create a client."""
