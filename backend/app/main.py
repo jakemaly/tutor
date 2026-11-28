@@ -5,10 +5,14 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import re
+import time
+from contextlib import aclosing
+from time import perf_counter
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
-from uuid import UUID
+from uuid import UUID, uuid4
 
 # These libraries adapt the browser stream, define HTTP routes, and represent model messages.
 from assistant_stream import RunController, create_run
@@ -23,60 +27,32 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from pydantic import BaseModel, ConfigDict
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.attachment_store import (
+    AttachmentStore,
+    BlobAttachments,
+    MemoryAttachments,
+    UnavailableAttachments,
+)
 from app.compaction import compact_messages
 from app.config import Settings
-from app.documents import UploadedSource, create_source
+from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import create_graph
+from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
+from app.observability.errors import configure_errors, report_error
+from app.observability.langfuse import chat_turn, create_tracer, safe_trace
+from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
-MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024
 CITATION_PREFIX = "[[cite:"
-CITATION_PATTERN = re.compile(r"\[\[cite:([0-9a-fA-F-]{36}):(\d+)\]\]")
+CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = {"load_skill", "web_search"}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
-CITATION_STOP_WORDS = {
-    "about",
-    "also",
-    "because",
-    "been",
-    "being",
-    "from",
-    "have",
-    "into",
-    "more",
-    "most",
-    "much",
-    "only",
-    "other",
-    "over",
-    "same",
-    "some",
-    "such",
-    "than",
-    "that",
-    "their",
-    "them",
-    "then",
-    "there",
-    "these",
-    "they",
-    "this",
-    "those",
-    "through",
-    "used",
-    "using",
-    "were",
-    "what",
-    "when",
-    "where",
-    "which",
-    "while",
-    "with",
-}
 
 
 class ChatRequest(BaseModel):
@@ -86,6 +62,8 @@ class ChatRequest(BaseModel):
 
     # Keep the incoming assistant-ui shape here; validate and convert each part below.
     messages: list[dict[str, Any]]
+    thread_id: UUID | None = None
+    unstable_assistantMessageId: str | None = None
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -120,6 +98,8 @@ def _messages_for_graph(
     messages: list[dict[str, Any]], sources: dict[str, UploadedSource] | None = None
 ) -> list[BaseMessage]:
     """Convert frontend messages to LangChain messages, dropping an empty run stub."""
+    sources = sources or {}
+    citation_labels = _citation_labels(sources)
     relevant = list(messages)
     if relevant and relevant[-1].get("role") == "assistant":
         # assistant-ui appends an empty assistant message before sending a new user turn.
@@ -143,7 +123,7 @@ def _messages_for_graph(
         ):
             continue
         if role == "user":
-            result.append(_user_message_for_graph(message, sources or {}))
+            result.append(_user_message_for_graph(message, sources, citation_labels))
         elif role == "assistant":
             text = _message_text(message)
             if text.strip():
@@ -172,6 +152,11 @@ def _source_ids_from_messages(messages: list[dict[str, Any]]) -> set[str]:
     return source_ids
 
 
+def _citation_labels(sources: dict[str, UploadedSource]) -> dict[str, str]:
+    # Use short markers the model can copy; only the server maps them to stored IDs.
+    return {source_id: f"S{index}" for index, source_id in enumerate(sorted(sources), start=1)}
+
+
 def _citation_link(
     source_id: str, page_number: int, sources: dict[str, UploadedSource], allowed_ids: set[str]
 ) -> str:
@@ -182,41 +167,6 @@ def _citation_link(
     filename = source.filename.replace("[", "(").replace("]", ")")
     url = f"/api/attachments/{source.id}?page={page_number}#page={page_number}"
     return f"[{filename}, p. {page_number}]({url})"
-
-
-def _fallback_citations(
-    answer: str,
-    sources: dict[str, UploadedSource],
-    allowed_ids: set[str],
-    max_links: int = 5,
-) -> list[str]:
-    """Link the most text-relevant attached pages when a model omits citation markers."""
-    answer_terms = {
-        word
-        for word in re.findall(r"[a-zA-Z][a-zA-Z0-9-]{3,}", answer.lower())
-        if word not in CITATION_STOP_WORDS
-    }
-    if not answer_terms:
-        return []
-
-    matches: list[tuple[int, str, int]] = []
-    for source_id in allowed_ids:
-        source = sources.get(source_id)
-        if source is None:
-            continue
-        for page_number, page_text in enumerate(source.pages, start=1):
-            page_terms = set(re.findall(r"[a-zA-Z][a-zA-Z0-9-]{3,}", page_text.lower()))
-            overlap = len(answer_terms & page_terms)
-            if overlap:
-                matches.append((overlap, source_id, page_number))
-
-    if not matches:
-        return []
-    matches.sort(key=lambda match: (-match[0], match[1], match[2]))
-    return [
-        _citation_link(source_id, page_number, sources, allowed_ids)
-        for _, source_id, page_number in matches[:max_links]
-    ]
 
 
 def _next_citation_segment(text: str, final: bool) -> tuple[str, str] | None:
@@ -252,29 +202,29 @@ def _render_cited_segment(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     cited_links: list[str],
+    ids_by_label: dict[str, str],
 ) -> str:
-    """Validate inline citation markers or add a page link based on text overlap."""
+    """Validate citation markers for source identity and page bounds."""
     segment_links: list[str] = []
 
     def replace_marker(match: re.Match[str]) -> str:
-        link = _citation_link(match.group(1).lower(), int(match.group(2)), sources, allowed_ids)
+        key = match.group(1)
+        source_id = ids_by_label.get(key.upper(), key.lower())
+        link = _citation_link(source_id, int(match.group(2)), sources, allowed_ids)
         if link != "[source unavailable]":
             segment_links.append(link)
         return link
 
     rendered = CITATION_PATTERN.sub(replace_marker, text)
     rendered = re.sub(r"\[\[cite:[^\]]*\]\]", "[source unavailable]", rendered)
-    if not segment_links:
-        segment_links = _fallback_citations(rendered, sources, allowed_ids, max_links=1)
-        if segment_links:
-            trailing_space = rendered[len(rendered.rstrip()) :]
-            rendered = f"{rendered.rstrip()} {segment_links[0]}{trailing_space}"
     cited_links.extend(segment_links)
     return rendered
 
 
 def _user_message_for_graph(
-    message: dict[str, Any], sources: dict[str, UploadedSource]
+    message: dict[str, Any],
+    sources: dict[str, UploadedSource],
+    citation_labels: dict[str, str],
 ) -> HumanMessage:
     """Convert text and source-ID file parts to LangChain text/image content."""
     content = message.get("content")
@@ -297,9 +247,10 @@ def _user_message_for_graph(
                 source = sources.get(source_id)
                 if source is None:
                     raise HTTPException(status_code=422, detail="Attachment is missing or expired.")
+                label = citation_labels[source_id]
                 if source.media_type == "application/pdf":
                     page_context = "\n".join(
-                        f"[Source ID: {source.id} | Page: {page_number}]\n{page_text}"
+                        f"Page {page_number} (cite as [[cite:{label}:{page_number}]]):\n{page_text}"
                         for page_number, page_text in enumerate(source.pages, start=1)
                     )
                     parts.append(
@@ -319,7 +270,7 @@ def _user_message_for_graph(
                             "type": "text",
                             "text": (
                                 f"\n\nAttached image: {source.filename}\n"
-                                f"[Source ID: {source.id} | Page: 1]"
+                                f"Cite this image as [[cite:{label}:1]]."
                             ),
                         }
                     )
@@ -382,16 +333,20 @@ async def _stream_graph(
     controller: RunController,
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
+    on_text=None,
 ) -> None:
     """Forward cited answer text and skill-call status, keeping skill instructions server-side."""
     calls = {}
     pending = ""
     cited_links: list[str] = []
+    ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
     web_sources: dict[str, dict[str, str]] = {}
 
     def append_text(text: str, final: bool = False) -> None:
         nonlocal pending
         if not allowed_ids and not web_sources:
+            if text and on_text:
+                on_text()
             controller.append_text(text)
             return
         pending += text
@@ -400,7 +355,11 @@ async def _stream_graph(
             had_web = bool(WEB_PATTERN.search(complete))
             complete = _render_web_markers(complete, web_sources)
             if allowed_ids and (not had_web or CITATION_PREFIX in complete):
-                complete = _render_cited_segment(complete, sources, allowed_ids, cited_links)
+                complete = _render_cited_segment(
+                    complete, sources, allowed_ids, cited_links, ids_by_label
+                )
+            if complete and on_text:
+                on_text()
             controller.append_text(complete)
 
     async for mode, payload in graph.astream(
@@ -448,7 +407,11 @@ async def _stream_graph(
         controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
 
 
-def create_app(settings: Settings | None = None, model: BaseChatModel | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    model: BaseChatModel | None = None,
+    attachment_store: AttachmentStore | None = None,
+) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
@@ -458,7 +421,68 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
     app.state.settings = app_settings
     app.state.graph = graph
     app.state.model = model
-    app.state.sources = {}
+    threads = (
+        PostgresThreads(app_settings.database_url.get_secret_value())
+        if app_settings.database_url
+        else MemoryThreads()
+    )
+    if attachment_store is not None:
+        attachments = attachment_store
+    elif (
+        app_settings.azure_storage_account_url
+        and app_settings.azure_storage_container
+        and app_settings.azure_storage_sas
+    ):
+        attachments = BlobAttachments(app_settings)
+    elif os.environ.get("VERCEL"):
+        attachments = UnavailableAttachments()
+    else:
+        attachments = MemoryAttachments()
+    app.include_router(thread_routes(threads))
+    app.state.attachments = attachments
+    tracer = create_tracer(app_settings)
+    error_client = configure_errors(app_settings)
+
+    @app.middleware("http")
+    async def record_api_failure(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as error:
+            report_error(error_client, "api", error)
+            if error_client:
+                await run_in_threadpool(safe_trace, error_client.flush, timeout=2)
+            raise
+
+    app.state.model_requests = {}
+
+    @app.get("/api/model-status")
+    async def model_status(message_id: str = "") -> dict[str, Any]:
+        now = time.time()
+        active = {
+            token: request
+            for token, request in app.state.model_requests.items()
+            if now - request[1] < 900
+        }
+        app.state.model_requests = active
+        if len(active) != 1:
+            if not active:
+                return {"stage": "unavailable"}
+            if not message_id or not any(run_id == message_id for run_id, _ in active.values()):
+                return {"stage": "waiting"}
+            service = await get_model_service_stats()
+            if not any(run_id == message_id for run_id, _ in app.state.model_requests.values()):
+                return {"stage": "waiting"}
+            return {"stage": "waiting", "service": service} if service else {"stage": "waiting"}
+        token, (run_id, started) = next(iter(active.items()))
+        if not message_id or message_id != run_id:
+            return {"stage": "waiting"}
+        status = await get_model_status(started)
+        if len(app.state.model_requests) != 1 or app.state.model_requests.get(token) != (
+            run_id,
+            started,
+        ):
+            return {"stage": "waiting"}
+        return status
 
     @app.get("/api/health")
     async def health() -> dict[str, str | bool]:
@@ -469,7 +493,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         }
 
     @app.put("/api/attachments/{source_id}")
-    async def upload_attachment(source_id: str, request: Request) -> dict[str, Any]:
+    async def upload_attachment(source_id: str, request: Request, owner: Owner) -> dict[str, Any]:
         """Store a bounded attachment after validating its claimed type and file signature."""
         try:
             normalized_id = str(UUID(source_id))
@@ -478,28 +502,20 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
 
         data = bytearray()
         async for chunk in request.stream():
-            if len(data) + len(chunk) > 10 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail="Attachments must be 10 MB or smaller.")
+            if len(data) + len(chunk) > MAX_ATTACHMENT_BYTES:
+                raise HTTPException(status_code=413, detail="Attachments must be 4 MiB or smaller.")
             data.extend(chunk)
 
         filename = unquote(request.headers.get("x-file-name", ""))
         media_type = request.headers.get("content-type", "").split(";", maxsplit=1)[0].lower()
         try:
-            source = create_source(normalized_id, filename, media_type, bytes(data))
+            source = await run_in_threadpool(
+                create_source, normalized_id, filename, media_type, bytes(data)
+            )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-        stored_bytes = sum(len(item.data) for item in app.state.sources.values())
-        previous = app.state.sources.get(source.id)
-        if (
-            stored_bytes - (len(previous.data) if previous else 0) + len(source.data)
-            > MAX_ATTACHMENT_STORAGE_BYTES
-        ):
-            raise HTTPException(
-                status_code=413,
-                detail="Attachment storage is full. Remove an attachment and try again.",
-            )
-        app.state.sources[source.id] = source
+        await run_in_threadpool(attachments.put, owner, source)
         return {
             "id": source.id,
             "filename": source.filename,
@@ -508,23 +524,23 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         }
 
     @app.delete("/api/attachments/{source_id}", status_code=204)
-    async def delete_attachment(source_id: str) -> Response:
+    async def delete_attachment(source_id: str, owner: Owner) -> Response:
         """Remove an unsent attachment when it is removed from the composer."""
         try:
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=422, detail="Invalid attachment ID.") from error
-        app.state.sources.pop(normalized_id, None)
+        await run_in_threadpool(attachments.delete, owner, normalized_id)
         return Response(status_code=204)
 
     @app.get("/api/attachments/{source_id}")
-    async def get_attachment(source_id: str, page: int | None = None) -> Response:
+    async def get_attachment(source_id: str, owner: Owner, page: int | None = None) -> Response:
         """Serve the referenced upload inline, validating PDF page links."""
         try:
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=404, detail="Attachment not found.") from error
-        source = app.state.sources.get(normalized_id)
+        source = await run_in_threadpool(attachments.get, owner, normalized_id)
         if source is None:
             raise HTTPException(status_code=404, detail="Attachment not found.")
         if page is not None and not 1 <= page <= source.page_count:
@@ -533,12 +549,18 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         return Response(
             content=source.data,
             media_type=source.media_type,
-            headers={"Content-Disposition": f"inline; filename*=UTF-8''{filename}"},
+            headers={
+                "Cache-Control": "private, no-store",
+                "Content-Disposition": f"inline; filename*=UTF-8''{filename}",
+            },
         )
 
     @app.post("/api/chat")
-    async def chat(request: ChatRequest) -> DataStreamResponse:
+    async def chat(request: ChatRequest, owner: Owner) -> DataStreamResponse:
         """Validate supplied history, run the graph, and return assistant-ui stream events."""
+        started = perf_counter()
+        if request.thread_id is not None:
+            await run_in_threadpool(threads.get, owner, request.thread_id)
         selected_graph = app.state.graph
         if selected_graph is None:
             if not app_settings.model_configured:
@@ -552,39 +574,96 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             app.state.graph = selected_graph
             app.state.model = chat_model
 
-        input_messages = _messages_for_graph(request.messages, app.state.sources)
+        allowed_source_ids = _source_ids_from_messages(request.messages)
+        sources = {}
+        for source_id in allowed_source_ids:
+            source = await run_in_threadpool(attachments.get, owner, source_id)
+            if source is not None:
+                sources[source_id] = source
+        input_messages = _messages_for_graph(request.messages, sources)
         if not input_messages:
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
-        allowed_source_ids = _source_ids_from_messages(request.messages)
+
+        request_token = uuid4().hex
 
         async def run(controller: RunController) -> None:
-            """Forward graph text to the stream and translate failures into safe UI errors."""
-            try:
-                # Summarize older turns when over budget; the visible transcript is unchanged.
-                graph_messages = await compact_messages(
-                    app.state.model, input_messages, app_settings
-                )
-                await _stream_graph(
-                    selected_graph,
-                    graph_messages,
-                    controller,
-                    app.state.sources,
-                    allowed_source_ids,
-                )
-            except asyncio.CancelledError:
-                # Cancellation is control flow, not a model error to display to the user.
-                raise
-            except Exception:
-                # Keep provider details in server logs; the browser receives an actionable message.
-                logger.exception("Chat model request failed")
-                controller.add_error(
-                    "The model request failed. Check LLM_BASE_URL, LLM_MODEL, "
-                    "LLM_API_KEY, and the backend logs."
-                )
+            app.state.model_requests[request_token] = (
+                request.unstable_assistantMessageId,
+                time.time(),
+            )
+            first_text_ms = None
+            outcome = "completed"
 
-        return DataStreamResponse(create_run(run))
+            def saw_text():
+                nonlocal first_text_ms
+                if first_text_ms is None:
+                    first_text_ms = round((perf_counter() - started) * 1000)
+
+            with chat_turn(tracer, request.thread_id) as span:
+                try:
+                    # Summarize older turns when over budget; the visible transcript is unchanged.
+                    graph_messages = await compact_messages(
+                        app.state.model, input_messages, app_settings
+                    )
+                    await _stream_graph(
+                        selected_graph,
+                        graph_messages,
+                        controller,
+                        sources,
+                        allowed_source_ids,
+                        saw_text,
+                    )
+                    if controller.is_cancelled:
+                        outcome = "cancelled"
+                except asyncio.CancelledError:
+                    outcome = "cancelled"
+                    raise
+                except Exception as error:
+                    outcome = "error"
+                    logger.error("Chat model request failed (%s)", type(error).__name__)
+                    report_error(error_client, "chat", error)
+                    controller.add_error(
+                        "The model request failed. Check LLM_BASE_URL, LLM_MODEL, "
+                        "LLM_API_KEY, and the backend logs."
+                    )
+                finally:
+                    app.state.model_requests.pop(request_token, None)
+                    if span:
+                        metadata = {
+                            "outcome": outcome,
+                            "duration_ms": round((perf_counter() - started) * 1000),
+                        }
+                        if first_text_ms is not None:
+                            metadata["first_text_ms"] = first_text_ms
+                        safe_trace(
+                            span.update,
+                            metadata=metadata,
+                            level="ERROR" if outcome == "error" else "DEFAULT",
+                        )
+
+        run_stream = create_run(run)
+        response = DataStreamResponse(run_stream, heartbeat=True)
+        encoded_stream = response.body_iterator
+
+        async def body():
+            # The encoder doesn't close the upstream run when the browser stops reading.
+            async with aclosing(run_stream), aclosing(encoded_stream):
+                async for chunk in encoded_stream:
+                    yield chunk
+
+        response.body_iterator = body()
+        if tracer or error_client:
+
+            def flush_telemetry():
+                if tracer:
+                    safe_trace(tracer.flush)
+                if error_client:
+                    safe_trace(error_client.flush, timeout=2)
+
+            response.background = BackgroundTask(flush_telemetry)
+        return response
 
     return app
 

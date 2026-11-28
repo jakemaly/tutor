@@ -5,9 +5,11 @@ import type {
   PendingAttachment,
 } from "@assistant-ui/react";
 
+import { ensureGuest } from "./saved-threads";
+
 type UploadAttachment = PendingAttachment & { sourceId?: string };
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_FILE_SIZE = 4 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
   "application/pdf",
   "image/jpeg",
@@ -17,6 +19,7 @@ const ACCEPTED_TYPES = new Set([
 const activeUploads = new Map<string, XMLHttpRequest>();
 
 async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
+  await ensureGuest();
   const request = new XMLHttpRequest();
   activeUploads.set(id, request);
   let progress = 0;
@@ -108,7 +111,7 @@ export const attachmentAdapter: AttachmentAdapter = {
         status: {
           type: "incomplete",
           reason: "error",
-          message: "Attachments must be 10 MB or smaller.",
+          message: "Attachments must be 4 MiB or smaller.",
         },
       };
       return;
