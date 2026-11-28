@@ -27,7 +27,7 @@ The UI and health check work without a model. For chat, set `LLM_BASE_URL`, `LLM
 
 ## Attachments
 
-The chat accepts PDF, JPEG, PNG, and WebP files up to 10 MB. PDFs are text-extracted (up to 100 pages and 200,000 characters); images are sent to the configured model, which must support vision. Cite an attachment with `[[cite:SOURCE_ID:PAGE_NUMBER]]`; the backend replaces only citations that refer to a file attached in the conversation and a valid page. Uploads are held in backend memory and are cleared when the backend restarts.
+The chat accepts PDF, JPEG, PNG, and WebP files up to 10 MB. PDFs are text-extracted (up to 100 pages and 200,000 characters); images are sent to the configured model, which must support vision. Cite an attachment with `[[cite:SOURCE_ID:PAGE_NUMBER]]`; the backend validates the source and page but does not verify that the page supports the claim. The temporary in-memory attachment store expires files after 24 hours of inactivity and has a 100 MB limit. It is local to one process and is cleared on restart. Attachments are unavailable on Vercel until a shared storage implementation is configured; `AttachmentStore` is the integration boundary for a Postgres and blob storage implementation.
 
 ## Checks
 

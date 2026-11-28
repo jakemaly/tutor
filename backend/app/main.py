@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import re
 import time
 from typing import Any
@@ -26,6 +27,13 @@ from langchain_core.messages import (
 from pydantic import BaseModel, ConfigDict
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.attachment_store import (
+    AttachmentStorageFull,
+    AttachmentStorageUnavailable,
+    AttachmentStore,
+    InMemoryAttachmentStore,
+    UnavailableAttachmentStore,
+)
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import create_graph
@@ -33,51 +41,11 @@ from app.model_status import get_model_status
 from app.models import create_chat_model
 
 logger = logging.getLogger(__name__)
-MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = {"load_skill", "web_search"}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
-CITATION_STOP_WORDS = {
-    "about",
-    "also",
-    "because",
-    "been",
-    "being",
-    "from",
-    "have",
-    "into",
-    "more",
-    "most",
-    "much",
-    "only",
-    "other",
-    "over",
-    "same",
-    "some",
-    "such",
-    "than",
-    "that",
-    "their",
-    "them",
-    "then",
-    "there",
-    "these",
-    "they",
-    "this",
-    "those",
-    "through",
-    "used",
-    "using",
-    "were",
-    "what",
-    "when",
-    "where",
-    "which",
-    "while",
-    "with",
-}
 
 
 class ChatRequest(BaseModel):
@@ -186,41 +154,6 @@ def _citation_link(
     return f"[{filename}, p. {page_number}]({url})"
 
 
-def _fallback_citations(
-    answer: str,
-    sources: dict[str, UploadedSource],
-    allowed_ids: set[str],
-    max_links: int = 5,
-) -> list[str]:
-    """Link the most text-relevant attached pages when a model omits citation markers."""
-    answer_terms = {
-        word
-        for word in re.findall(r"[a-zA-Z][a-zA-Z0-9-]{3,}", answer.lower())
-        if word not in CITATION_STOP_WORDS
-    }
-    if not answer_terms:
-        return []
-
-    matches: list[tuple[int, str, int]] = []
-    for source_id in allowed_ids:
-        source = sources.get(source_id)
-        if source is None:
-            continue
-        for page_number, page_text in enumerate(source.pages, start=1):
-            page_terms = set(re.findall(r"[a-zA-Z][a-zA-Z0-9-]{3,}", page_text.lower()))
-            overlap = len(answer_terms & page_terms)
-            if overlap:
-                matches.append((overlap, source_id, page_number))
-
-    if not matches:
-        return []
-    matches.sort(key=lambda match: (-match[0], match[1], match[2]))
-    return [
-        _citation_link(source_id, page_number, sources, allowed_ids)
-        for _, source_id, page_number in matches[:max_links]
-    ]
-
-
 def _next_citation_segment(text: str, final: bool) -> tuple[str, str] | None:
     """Take one complete sentence or line, retaining incomplete citation markers."""
     match = re.search(r"[.!?](?=\s)", text)
@@ -255,7 +188,7 @@ def _render_cited_segment(
     allowed_ids: set[str],
     cited_links: list[str],
 ) -> str:
-    """Validate inline citation markers or add a page link based on text overlap."""
+    """Validate citation markers for source identity and page bounds."""
     segment_links: list[str] = []
 
     def replace_marker(match: re.Match[str]) -> str:
@@ -266,11 +199,6 @@ def _render_cited_segment(
 
     rendered = CITATION_PATTERN.sub(replace_marker, text)
     rendered = re.sub(r"\[\[cite:[^\]]*\]\]", "[source unavailable]", rendered)
-    if not segment_links:
-        segment_links = _fallback_citations(rendered, sources, allowed_ids, max_links=1)
-        if segment_links:
-            trailing_space = rendered[len(rendered.rstrip()) :]
-            rendered = f"{rendered.rstrip()} {segment_links[0]}{trailing_space}"
     cited_links.extend(segment_links)
     return rendered
 
@@ -450,7 +378,11 @@ async def _stream_graph(
         controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
 
 
-def create_app(settings: Settings | None = None, model: BaseChatModel | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    model: BaseChatModel | None = None,
+    attachment_store: AttachmentStore | None = None,
+) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
@@ -459,7 +391,22 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
-    app.state.sources = {}
+    app.state.attachment_store = attachment_store or (
+        UnavailableAttachmentStore() if os.environ.get("VERCEL") else InMemoryAttachmentStore()
+    )
+
+    async def store_call(method: str, *args: Any) -> Any:
+        try:
+            return await asyncio.to_thread(getattr(app.state.attachment_store, method), *args)
+        except AttachmentStorageUnavailable as error:
+            raise HTTPException(
+                status_code=503, detail="Attachment storage is not configured for this deployment."
+            ) from error
+        except AttachmentStorageFull as error:
+            raise HTTPException(
+                status_code=413, detail="Attachment storage is full. Try again later."
+            ) from error
+
     app.state.model_requests = {}
 
     @app.get("/api/model-status")
@@ -513,17 +460,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-        stored_bytes = sum(len(item.data) for item in app.state.sources.values())
-        previous = app.state.sources.get(source.id)
-        if (
-            stored_bytes - (len(previous.data) if previous else 0) + len(source.data)
-            > MAX_ATTACHMENT_STORAGE_BYTES
-        ):
-            raise HTTPException(
-                status_code=413,
-                detail="Attachment storage is full. Remove an attachment and try again.",
-            )
-        app.state.sources[source.id] = source
+        await store_call("put", source)
         return {
             "id": source.id,
             "filename": source.filename,
@@ -538,7 +475,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=422, detail="Invalid attachment ID.") from error
-        app.state.sources.pop(normalized_id, None)
+        await store_call("delete", normalized_id)
         return Response(status_code=204)
 
     @app.get("/api/attachments/{source_id}")
@@ -548,7 +485,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=404, detail="Attachment not found.") from error
-        source = app.state.sources.get(normalized_id)
+        source = await store_call("get", normalized_id)
         if source is None:
             raise HTTPException(status_code=404, detail="Attachment not found.")
         if page is not None and not 1 <= page <= source.page_count:
@@ -574,13 +511,17 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             selected_graph = create_graph(create_chat_model(app_settings), app_settings)
             app.state.graph = selected_graph
 
-        input_messages = _messages_for_graph(request.messages, app.state.sources)
+        allowed_source_ids = _source_ids_from_messages(request.messages)
+        sources = {}
+        for source_id in allowed_source_ids:
+            source = await store_call("get", source_id)
+            if source is not None:
+                sources[source_id] = source
+        input_messages = _messages_for_graph(request.messages, sources)
         if not input_messages:
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
-        allowed_source_ids = _source_ids_from_messages(request.messages)
-
         request_token = uuid4().hex
 
         async def run(controller: RunController) -> None:
@@ -590,7 +531,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
                     selected_graph,
                     input_messages,
                     controller,
-                    app.state.sources,
+                    sources,
                     allowed_source_ids,
                 )
             except asyncio.CancelledError:

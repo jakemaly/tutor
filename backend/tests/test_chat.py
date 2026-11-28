@@ -16,14 +16,13 @@ from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 from pypdf import PdfWriter
 
+from app.attachment_store import InMemoryAttachmentStore
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import BASE_SYSTEM_PROMPT, create_graph
 from app.main import (
-    MAX_ATTACHMENT_STORAGE_BYTES,
     ChatRequest,
     _citation_link,
-    _fallback_citations,
     _messages_for_graph,
     create_app,
 )
@@ -229,16 +228,49 @@ def test_uploads_serves_and_removes_validated_image_source() -> None:
     assert client.get(f"/api/attachments/{source_id}").status_code == 404
 
 
-def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
-    client = TestClient(create_app(settings=configured_settings()))
+def test_attachment_is_available_to_apps_using_the_same_store() -> None:
+    store = InMemoryAttachmentStore()
+    first = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    second = TestClient(create_app(settings=configured_settings(), attachment_store=store))
     source_id = str(uuid4())
-    app = client.app
-    app.state.sources[source_id] = UploadedSource(
-        id=source_id,
-        filename="existing.png",
-        media_type="image/png",
-        data=b"x" * MAX_ATTACHMENT_STORAGE_BYTES,
-        pages=("",),
+    png = b"\x89PNG\r\n\x1a\nimage data"
+    assert (
+        first.put(
+            f"/api/attachments/{source_id}",
+            content=png,
+            headers={"content-type": "image/png", "x-file-name": "image.png"},
+        ).status_code
+        == 200
+    )
+    assert second.get(f"/api/attachments/{source_id}").content == png
+    assert second.delete(f"/api/attachments/{source_id}").status_code == 204
+    assert first.get(f"/api/attachments/{source_id}").status_code == 404
+
+
+def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
+    monkeypatch.setenv("VERCEL", "1")
+    client = TestClient(create_app(settings=configured_settings()))
+    response = client.put(
+        f"/api/attachments/{uuid4()}",
+        content=b"\x89PNG\r\n\x1a\nimage data",
+        headers={"content-type": "image/png", "x-file-name": "image.png"},
+    )
+    assert response.status_code == 503
+    assert "not configured" in response.json()["detail"]
+
+
+def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
+    store = InMemoryAttachmentStore(max_bytes=20)
+    client = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    source_id = str(uuid4())
+    store.put(
+        UploadedSource(
+            id=source_id,
+            filename="existing.png",
+            media_type="image/png",
+            data=b"x" * 20,
+            pages=("",),
+        )
     )
 
     response = client.put(
@@ -248,7 +280,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     )
 
     assert response.status_code == 413
-    assert len(app.state.sources) == 1
+    assert store.get(source_id) is not None
 
 
 def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
@@ -332,8 +364,8 @@ def test_pdf_source_keeps_page_boundaries() -> None:
     assert source.pages == ("", "")
 
 
-def test_chat_adds_relevant_page_link_when_model_omits_citation_marker() -> None:
-    """The chat still cites a relevant attached page when the model ignores the marker format."""
+def test_chat_does_not_invent_citations_from_word_overlap() -> None:
+    """Similar words do not establish that a source supports a claim."""
     source_id = str(uuid4())
     source = UploadedSource(
         id=source_id,
@@ -345,11 +377,13 @@ def test_chat_adds_relevant_page_link_when_model_omits_citation_marker() -> None
             "Cellulose is a structural polysaccharide in plant cell walls.",
         ),
     )
+    store = InMemoryAttachmentStore()
+    store.put(source)
     app = create_app(
         settings=configured_settings(),
         model=FakeListChatModel(responses=["Cellulose supports plant cell walls."]),
+        attachment_store=store,
     )
-    app.state.sources[source_id] = source
     client = TestClient(app)
 
     response = client.post(
@@ -376,19 +410,9 @@ def test_chat_adds_relevant_page_link_when_model_omits_citation_marker() -> None
     )
 
     assert response.status_code == 200
-    assert "**Sources:**" in stream_text
-    assert (
-        f"Cellulose supports plant cell walls. "
-        f"[Carbohydrates_Review.pdf, p. 2](/api/attachments/{source_id}?page=2#page=2)"
-        in stream_text
-    )
-    assert (
-        f"[Carbohydrates_Review.pdf, p. 2](/api/attachments/{source_id}?page=2#page=2)"
-        in stream_text
-    )
-    assert _fallback_citations(
-        "Cellulose supports plant cell walls.", {source_id: source}, {source_id}
-    ) == [f"[Carbohydrates_Review.pdf, p. 2](/api/attachments/{source_id}?page=2#page=2)"]
+    assert "Cellulose supports plant cell walls." in stream_text
+    assert "**Sources:**" not in stream_text
+    assert "/api/attachments/" not in stream_text
 
 
 @pytest.mark.parametrize(
