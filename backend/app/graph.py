@@ -4,25 +4,25 @@
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from openai import APIError
 
 from app.artifacts import ArtifactBackend, ArtifactStore
 from app.config import Settings
+from app.observability.langfuse import first_model_token, generation, generation_usage
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
 from app.tools import make_web_search
+from app.tutor_prompt import END_TOKEN, SYSTEM_PROMPT
 
-SKILLS = discover_skills()
 BASE_SYSTEM_PROMPT = (
-    build_system_prompt(SKILLS)
+    SYSTEM_PROMPT
     + """
 
-When attached sources are provided, cite factual claims with the exact marker
-[[cite:SOURCE_ID:PAGE_NUMBER]], using only source IDs and page numbers shown in the
-attachment context. Never invent citations. For image attachments, cite page 1. Do not
-emit citation markers when no attached source supports the claim."""
+When an attached source supports a claim, copy the exact citation marker shown beside
+its page, such as [[cite:S1:2]]. Use only markers shown in the attachment context.
+When no attached source supports the claim, omit the citation."""
 )
 
 # Some providers (for example Groq) check tool arguments against the schema themselves and abort
@@ -41,9 +41,8 @@ def is_tool_call_rejection(error: BaseException) -> bool:
 
 WEB_SEARCH_PROMPT = """
 
-You have a web_search tool. For any question about the latest, current, or recent
-information (versions, releases, news, prices, dates), you MUST call web_search before
-answering; do not answer from memory. Do not add years to your queries, because your
+You have a web_search tool. When the student's math question depends on recent or current
+information, call web_search before answering. Do not add years to your queries, because your
 memory of the current date may be out of date; use the dates in the results instead.
 Search once. If the results look old, lack dates, or do not clearly answer the
 question, search again with a different query (for example add "site:" with the
@@ -75,15 +74,19 @@ def create_graph(
         )
         system_prompt += WEB_SEARCH_PROMPT
 
-    # LCEL formats the prompt, then passes its messages to the configured model.
-
-    chat_chain = ChatPromptTemplate.from_messages(
-        [
-            # Skills can contain JSON/code braces; they are literal text, not templates.
-            SystemMessage(content=system_prompt),
-            MessagesPlaceholder("messages"),
-        ]
-    ) | model.bind_tools(tools)
+    # vLLM ends the stream before the training marker reaches the browser.
+    stop = [END_TOKEN]
+    tutor = model.bind_tools(tools, stop=stop) if tools else model.bind(stop=stop)
+    chat_chain = (
+        ChatPromptTemplate.from_messages(
+            [
+                # Keep system text literal and put the student's problem in the message list.
+                SystemMessage(content=system_prompt),
+                MessagesPlaceholder("messages"),
+            ]
+        )
+        | tutor
+    )
 
     async def chat(state: MessagesState) -> dict[str, list[BaseMessage]]:
         """Stream one assistant reply and return it as the graph's new message."""
@@ -91,10 +94,18 @@ def create_graph(
         for attempt in range(MAX_TOOL_CALL_RETRIES + 1):
             # Stream the chain so the API can forward tokens before the full reply is ready.
             response = None
+            seen_token = False
             try:
-                async for chunk in chat_chain.astream({"messages": messages}):
-                    # LangGraph stores one final assistant message; merge each delta into it.
-                    response = chunk if response is None else response + chunk
+                # One Langfuse generation per model call, so each retry is traced separately.
+                with generation(settings.llm_model if settings else None) as observation:
+                    async for chunk in chat_chain.astream({"messages": messages}):
+                        if not seen_token and chunk.content:
+                            first_model_token(observation)
+                            seen_token = True
+                        # LangGraph stores one final assistant message; merge each delta into it.
+                        response = chunk if response is None else response + chunk
+                    if response is not None:
+                        generation_usage(observation, response.usage_metadata)
             except APIError as error:
                 if attempt == MAX_TOOL_CALL_RETRIES or not is_tool_call_rejection(error):
                     raise
@@ -116,9 +127,12 @@ def create_graph(
 
     graph = StateGraph(MessagesState)
     graph.add_node("chat", chat)
-    graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     graph.add_edge(START, "chat")
-    graph.add_conditional_edges("chat", tools_condition)
-    graph.add_edge("tools", "chat")
+    if tools:
+        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+        graph.add_conditional_edges("chat", tools_condition)
+        graph.add_edge("tools", "chat")
+    else:
+        graph.add_edge("chat", END)
     # Bound repeated tool requests if a model fails to move on to its answer.
     return graph.compile().with_config({"recursion_limit": 12})

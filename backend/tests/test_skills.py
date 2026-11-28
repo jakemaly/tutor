@@ -5,15 +5,15 @@ from pathlib import Path
 import pytest
 from langchain_core.tools import ToolException
 
-from app.graph import BASE_SYSTEM_PROMPT
 from app.skills import SKILLS_DIR, build_system_prompt, discover_skills, make_load_skill
 
 
 def test_default_skill_is_preloaded_but_second_skill_is_catalog_only() -> None:
     skills = discover_skills()
-    assert skills["socratic-questioning"].instructions in BASE_SYSTEM_PROMPT
-    assert "worked-example (invocation only):" in BASE_SYSTEM_PROMPT
-    assert skills["worked-example"].instructions not in BASE_SYSTEM_PROMPT
+    catalog = build_system_prompt(skills)
+    assert skills["socratic-questioning"].instructions in catalog
+    assert "worked-example (invocation only):" in catalog
+    assert skills["worked-example"].instructions not in catalog
     assert skills["worked-example"].instructions in make_load_skill(skills).invoke(
         {"name": "worked-example"}
     )

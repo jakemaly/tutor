@@ -9,13 +9,14 @@ import { attachmentAdapter } from "@/lib/attachments";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
-  SessionThreadHistoryAdapter,
-  SessionThreadListAdapter,
-} from "@/lib/session-thread-history";
+  SavedThreadHistoryAdapter,
+  SavedThreadListAdapter,
+} from "@/lib/saved-threads";
 import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -23,17 +24,19 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const adapter = useMemo(
     () =>
-      Object.assign(new SessionThreadListAdapter(), {
-        unstable_useAdapters: useSessionRuntimeAdapters,
+      Object.assign(new SavedThreadListAdapter(), {
+        unstable_useAdapters: useSavedRuntimeAdapters,
       }),
     [],
   );
   const runtime = useRemoteThreadListRuntime({
     adapter,
     runtimeHook: function useTutorRuntime() {
+      const aui = useAui();
       return useDataStreamRuntime({
         api: "/api/chat",
         protocol: "data-stream",
+        body: async () => ({ thread_id: (await aui.threadListItem.initialize()).remoteId }),
         adapters: { attachments: attachmentAdapter },
         onResponse: (response) => {
           if (response.ok) setError(null);
@@ -53,20 +56,10 @@ export default function App() {
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <TooltipProvider>
-        <SidebarProvider className="app-shell">
+        <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <header className="topbar">
-              <div className="topbar-leading">
-                <SidebarTrigger aria-label="Toggle conversation list" />
-                <a className="brand" href="/" aria-label="Tutor home">
-                  Tutor
-                </a>
-              </div>
-              <button className="new-chat-button" onClick={startNewChat}>
-                <span aria-hidden="true">＋</span> New chat
-              </button>
-            </header>
+            <ChatControls onNewChat={startNewChat} />
             {error && (
               <div className="error-banner" role="alert">
                 <span>{error}</span>
@@ -89,16 +82,29 @@ export default function App() {
   );
 }
 
-function useSessionRuntimeAdapters() {
+function ChatControls({ onNewChat }: { onNewChat: () => void }) {
+  const { open, openMobile, isMobile } = useSidebar();
+
+  return (
+    <header className="chat-controls">
+      <SidebarTrigger
+        aria-label="Toggle conversation list"
+        aria-expanded={isMobile ? openMobile : open}
+      />
+      <button className="new-chat-button" type="button" onClick={onNewChat}>
+        <span aria-hidden="true">＋</span> New chat
+      </button>
+    </header>
+  );
+}
+
+function useSavedRuntimeAdapters() {
   const aui = useAui();
   const history = useMemo(
-    () => {
-      const threadListItem = aui.threadListItem;
-      return new SessionThreadHistoryAdapter(() => {
-        const state = threadListItem.getState();
-        return state.remoteId ?? state.id;
-      });
-    },
+    () => new SavedThreadHistoryAdapter(
+      () => aui.threadListItem.getState().remoteId,
+      async () => (await aui.threadListItem.initialize()).remoteId,
+    ),
     [aui],
   );
 
