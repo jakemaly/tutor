@@ -233,7 +233,9 @@ def history_edit(change: HistoryChange) -> Callable:
                 break
         else:
             messages.append(item)
-        if change.operation == "append" or history.get("headId") is None:
+        # A late parent write must not replace the child that already became the head.
+        has_child = any(saved["parentId"] == message_id for saved in messages)
+        if (change.operation == "append" and not has_child) or history.get("headId") is None:
             history["headId"] = message_id
         return {"history": history, "last_message_at": datetime.now(UTC)}
 

@@ -48,3 +48,14 @@ def test_private_attachment_only_opens_for_uploading_browser():
     assert stranger.get(path).status_code == 404
     assert stranger.delete(path).status_code == 204
     assert guest.get(path).status_code == 200
+
+
+def test_late_parent_does_not_move_the_saved_head_back():
+    guest = TestClient(create_app(Settings(_env_file=None)))
+    thread = guest.post("/api/threads", json={"id": "draft-late-parent"}).json()["remoteId"]
+    history = f"/api/threads/{thread}/history"
+    for message_id, parent_id in [("answer", "question"), ("question", None)]:
+        item = {"parentId": parent_id, "message": {"id": message_id, "content": []}}
+        assert guest.patch(history, json={"operation": "append", "item": item}).status_code == 204
+
+    assert guest.get(history).json()["headId"] == "answer"
