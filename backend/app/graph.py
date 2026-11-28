@@ -14,16 +14,19 @@ from app.observability.langfuse import first_model_token, generation, generation
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
 from app.tools import make_web_search
-from app.tutor_prompt import END_TOKEN, SYSTEM_PROMPT
+from app.tutor_prompt import END_TOKEN
+from app.tutor_prompt import SYSTEM_PROMPT as TUTOR_SYSTEM_PROMPT
 
-BASE_SYSTEM_PROMPT = (
-    SYSTEM_PROMPT
+SKILLS = discover_skills()
+SYSTEM_PROMPT = (
+    build_system_prompt(SKILLS, base_prompt=TUTOR_SYSTEM_PROMPT)
     + """
 
 When an attached source supports a claim, copy the exact citation marker shown beside
 its page, such as [[cite:S1:2]]. Use only markers shown in the attachment context.
 When no attached source supports the claim, omit the citation."""
 )
+BASE_SYSTEM_PROMPT = SYSTEM_PROMPT
 
 # Some providers (for example Groq) check tool arguments against the schema themselves and abort
 # the response, so the model never gets LangGraph's usual "fix this and call again" feedback.
@@ -64,13 +67,14 @@ def create_graph(
     tools = [make_load_skill(SKILLS), make_create_study_document(artifacts)]
     system_prompt = BASE_SYSTEM_PROMPT
     if settings is not None and settings.searxng_url:
-        tools.append(
+        tools.insert(
+            0,
             make_web_search(
                 settings.searxng_url,
                 timeout=settings.web_tool_timeout_s,
                 max_results=settings.web_search_max_results,
                 max_calls=settings.web_max_calls_per_answer,
-            )
+            ),
         )
         system_prompt += WEB_SEARCH_PROMPT
 

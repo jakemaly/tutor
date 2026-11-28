@@ -592,9 +592,12 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
     assert training_prompt.format(problem="See the student's message.") in system_prompt
     assert "First turn" not in system_prompt
-    assert "worked-example" not in system_prompt
-    assert "socratic-questioning" not in system_prompt
-    assert not sent_requests[0].get("tools")
+    assert "worked-example (invocation only):" in system_prompt
+    assert "socratic-questioning (preloaded):" in system_prompt
+    assert [tool["function"]["name"] for tool in sent_requests[0]["tools"]] == [
+        "load_skill",
+        "create_study_document",
+    ]
     assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
         BASE_SYSTEM_PROMPT,
