@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     langfuse_base_url: str | None = None
     sentry_dsn: SecretStr | None = None
 
+    # Offer up to three one-tap follow-up prompts after each tutor reply.
+    suggested_prompts_enabled: bool = True
+
     @property
     def model_configured(self) -> bool:
         """A URL and model are required before the backend can create a client."""

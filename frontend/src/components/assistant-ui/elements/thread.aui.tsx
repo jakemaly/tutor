@@ -1,5 +1,6 @@
 import { groupAdjacentTools } from "./group-activity";
 import { ActivityGroup, AssistantWaiting, SkillToolStatus, WebSearchToolStatus } from "./activity";
+import { FollowupSuggestions } from "./followup-suggestions";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
@@ -325,7 +326,13 @@ const AssistantMessage: FC = () => {
           components={{
             Text: MarkdownText,
             Group: ActivityGroup,
-            tools: { by_name: { load_skill: SkillToolStatus, web_search: WebSearchToolStatus } },
+            tools: {
+              by_name: {
+                load_skill: SkillToolStatus,
+                web_search: WebSearchToolStatus,
+                suggest_next_prompts: FollowupSuggestions,
+              },
+            },
           }}
         />
         <AssistantWaiting />
