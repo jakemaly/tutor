@@ -4,17 +4,16 @@
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
-from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.tools import make_web_search
+from app.tutor_prompt import END_TOKEN, SYSTEM_PROMPT
 
-SKILLS = discover_skills()
 BASE_SYSTEM_PROMPT = (
-    build_system_prompt(SKILLS)
+    SYSTEM_PROMPT
     + """
 
 When attached sources are provided, cite factual claims with the exact marker
@@ -25,9 +24,8 @@ emit citation markers when no attached source supports the claim."""
 
 WEB_SEARCH_PROMPT = """
 
-You have a web_search tool. For any question about the latest, current, or recent
-information (versions, releases, news, prices, dates), you MUST call web_search before
-answering; do not answer from memory. Do not add years to your queries, because your
+You have a web_search tool. When the student's math question depends on recent or current
+information, call web_search before answering. Do not add years to your queries, because your
 memory of the current date may be out of date; use the dates in the results instead.
 Search once. If the results look old, lack dates, or do not clearly answer the
 question, search again with a different query (for example add "site:" with the
@@ -40,8 +38,8 @@ sentence: Python 3.15.2 is the latest release. [[web:ab12cd34]]"""  # noqa: E501
 
 
 def create_graph(model: BaseChatModel, settings: Settings | None = None):
-    """Let the model load relevant skills and search the web, then stream its answer."""
-    tools = [make_load_skill(SKILLS)]
+    """Stream the trained tutor's reply with web search when configured."""
+    tools = []
     system_prompt = BASE_SYSTEM_PROMPT
     if settings is not None and settings.searxng_url:
         tools.append(
@@ -54,15 +52,19 @@ def create_graph(model: BaseChatModel, settings: Settings | None = None):
         )
         system_prompt += WEB_SEARCH_PROMPT
 
-    # LCEL formats the prompt, then passes its messages to the configured model.
-
-    chat_chain = ChatPromptTemplate.from_messages(
-        [
-            # Skills can contain JSON/code braces; they are literal text, not templates.
-            SystemMessage(content=system_prompt),
-            MessagesPlaceholder("messages"),
-        ]
-    ) | model.bind_tools(tools)
+    # vLLM ends the stream before the training marker reaches the browser.
+    stop = [END_TOKEN]
+    tutor = model.bind_tools(tools, stop=stop) if tools else model.bind(stop=stop)
+    chat_chain = (
+        ChatPromptTemplate.from_messages(
+            [
+                # Keep system text literal and put the student's problem in the message list.
+                SystemMessage(content=system_prompt),
+                MessagesPlaceholder("messages"),
+            ]
+        )
+        | tutor
+    )
 
     async def chat(state: MessagesState) -> dict[str, list[BaseMessage]]:
         """Stream one assistant reply and return it as the graph's new message."""
@@ -82,9 +84,12 @@ def create_graph(model: BaseChatModel, settings: Settings | None = None):
 
     graph = StateGraph(MessagesState)
     graph.add_node("chat", chat)
-    graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     graph.add_edge(START, "chat")
-    graph.add_conditional_edges("chat", tools_condition)
-    graph.add_edge("tools", "chat")
+    if tools:
+        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+        graph.add_conditional_edges("chat", tools_condition)
+        graph.add_edge("tools", "chat")
+    else:
+        graph.add_edge("chat", END)
     # Bound repeated tool requests if a model fails to move on to its answer.
     return graph.compile().with_config({"recursion_limit": 12})
