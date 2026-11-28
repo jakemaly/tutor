@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import re
+from time import perf_counter
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID
@@ -23,15 +24,20 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from pydantic import BaseModel, ConfigDict
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.attachment_store import BlobAttachments, MemoryAttachments
 from app.config import Settings
-from app.documents import UploadedSource, create_source
+from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import create_graph
 from app.models import create_chat_model
+from app.observability.errors import configure_errors, report_error
+from app.observability.langfuse import chat_turn, create_tracer, safe_trace
+from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
-MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = {"load_skill", "web_search"}
@@ -85,6 +91,7 @@ class ChatRequest(BaseModel):
 
     # Keep the incoming assistant-ui shape here; validate and convert each part below.
     messages: list[dict[str, Any]]
+    thread_id: UUID | None = None
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -381,6 +388,7 @@ async def _stream_graph(
     controller: RunController,
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
+    on_text=None,
 ) -> None:
     """Forward cited answer text and skill-call status, keeping skill instructions server-side."""
     calls = {}
@@ -391,6 +399,8 @@ async def _stream_graph(
     def append_text(text: str, final: bool = False) -> None:
         nonlocal pending
         if not allowed_ids and not web_sources:
+            if text and on_text:
+                on_text()
             controller.append_text(text)
             return
         pending += text
@@ -400,6 +410,8 @@ async def _stream_graph(
             complete = _render_web_markers(complete, web_sources)
             if allowed_ids and (not had_web or CITATION_PREFIX in complete):
                 complete = _render_cited_segment(complete, sources, allowed_ids, cited_links)
+            if complete and on_text:
+                on_text()
             controller.append_text(complete)
 
     async for mode, payload in graph.astream(
@@ -456,7 +468,32 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
-    app.state.sources = {}
+    threads = (
+        PostgresThreads(app_settings.database_url.get_secret_value())
+        if app_settings.database_url
+        else MemoryThreads()
+    )
+    attachments = (
+        BlobAttachments(app_settings)
+        if app_settings.azure_storage_account_url
+        and app_settings.azure_storage_container
+        and app_settings.azure_storage_sas
+        else MemoryAttachments()
+    )
+    app.include_router(thread_routes(threads))
+    app.state.attachments = attachments
+    tracer = create_tracer(app_settings)
+    error_client = configure_errors(app_settings)
+
+    @app.middleware("http")
+    async def record_api_failure(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as error:
+            report_error(error_client, "api", error)
+            if error_client:
+                await run_in_threadpool(safe_trace, error_client.flush, timeout=2)
+            raise
 
     @app.get("/api/health")
     async def health() -> dict[str, str | bool]:
@@ -467,7 +504,7 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         }
 
     @app.put("/api/attachments/{source_id}")
-    async def upload_attachment(source_id: str, request: Request) -> dict[str, Any]:
+    async def upload_attachment(source_id: str, request: Request, owner: Owner) -> dict[str, Any]:
         """Store a bounded attachment after validating its claimed type and file signature."""
         try:
             normalized_id = str(UUID(source_id))
@@ -476,28 +513,20 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
 
         data = bytearray()
         async for chunk in request.stream():
-            if len(data) + len(chunk) > 10 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail="Attachments must be 10 MB or smaller.")
+            if len(data) + len(chunk) > MAX_ATTACHMENT_BYTES:
+                raise HTTPException(status_code=413, detail="Attachments must be 4 MiB or smaller.")
             data.extend(chunk)
 
         filename = unquote(request.headers.get("x-file-name", ""))
         media_type = request.headers.get("content-type", "").split(";", maxsplit=1)[0].lower()
         try:
-            source = create_source(normalized_id, filename, media_type, bytes(data))
+            source = await run_in_threadpool(
+                create_source, normalized_id, filename, media_type, bytes(data)
+            )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
-        stored_bytes = sum(len(item.data) for item in app.state.sources.values())
-        previous = app.state.sources.get(source.id)
-        if (
-            stored_bytes - (len(previous.data) if previous else 0) + len(source.data)
-            > MAX_ATTACHMENT_STORAGE_BYTES
-        ):
-            raise HTTPException(
-                status_code=413,
-                detail="Attachment storage is full. Remove an attachment and try again.",
-            )
-        app.state.sources[source.id] = source
+        await run_in_threadpool(attachments.put, owner, source)
         return {
             "id": source.id,
             "filename": source.filename,
@@ -506,23 +535,23 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         }
 
     @app.delete("/api/attachments/{source_id}", status_code=204)
-    async def delete_attachment(source_id: str) -> Response:
+    async def delete_attachment(source_id: str, owner: Owner) -> Response:
         """Remove an unsent attachment when it is removed from the composer."""
         try:
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=422, detail="Invalid attachment ID.") from error
-        app.state.sources.pop(normalized_id, None)
+        await run_in_threadpool(attachments.delete, owner, normalized_id)
         return Response(status_code=204)
 
     @app.get("/api/attachments/{source_id}")
-    async def get_attachment(source_id: str, page: int | None = None) -> Response:
+    async def get_attachment(source_id: str, owner: Owner, page: int | None = None) -> Response:
         """Serve the referenced upload inline, validating PDF page links."""
         try:
             normalized_id = str(UUID(source_id))
         except ValueError as error:
             raise HTTPException(status_code=404, detail="Attachment not found.") from error
-        source = app.state.sources.get(normalized_id)
+        source = await run_in_threadpool(attachments.get, owner, normalized_id)
         if source is None:
             raise HTTPException(status_code=404, detail="Attachment not found.")
         if page is not None and not 1 <= page <= source.page_count:
@@ -531,12 +560,18 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
         return Response(
             content=source.data,
             media_type=source.media_type,
-            headers={"Content-Disposition": f"inline; filename*=UTF-8''{filename}"},
+            headers={
+                "Cache-Control": "private, no-store",
+                "Content-Disposition": f"inline; filename*=UTF-8''{filename}",
+            },
         )
 
     @app.post("/api/chat")
-    async def chat(request: ChatRequest) -> DataStreamResponse:
+    async def chat(request: ChatRequest, owner: Owner) -> DataStreamResponse:
         """Validate supplied history, run the graph, and return assistant-ui stream events."""
+        started = perf_counter()
+        if request.thread_id is not None:
+            await run_in_threadpool(threads.get, owner, request.thread_id)
         selected_graph = app.state.graph
         if selected_graph is None:
             if not app_settings.model_configured:
@@ -548,35 +583,75 @@ def create_app(settings: Settings | None = None, model: BaseChatModel | None = N
             selected_graph = create_graph(create_chat_model(app_settings), app_settings)
             app.state.graph = selected_graph
 
-        input_messages = _messages_for_graph(request.messages, app.state.sources)
+        allowed_source_ids = _source_ids_from_messages(request.messages)
+        sources = {}
+        for source_id in allowed_source_ids:
+            source = await run_in_threadpool(attachments.get, owner, source_id)
+            if source is not None:
+                sources[source_id] = source
+        input_messages = _messages_for_graph(request.messages, sources)
         if not input_messages:
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
-        allowed_source_ids = _source_ids_from_messages(request.messages)
 
         async def run(controller: RunController) -> None:
-            """Forward graph text to the stream and translate failures into safe UI errors."""
-            try:
-                await _stream_graph(
-                    selected_graph,
-                    input_messages,
-                    controller,
-                    app.state.sources,
-                    allowed_source_ids,
-                )
-            except asyncio.CancelledError:
-                # Cancellation is control flow, not a model error to display to the user.
-                raise
-            except Exception:
-                # Keep provider details in server logs; the browser receives an actionable message.
-                logger.exception("Chat model request failed")
-                controller.add_error(
-                    "The model request failed. Check LLM_BASE_URL, LLM_MODEL, "
-                    "LLM_API_KEY, and the backend logs."
-                )
+            first_text_ms = None
+            outcome = "completed"
 
-        return DataStreamResponse(create_run(run))
+            def saw_text():
+                nonlocal first_text_ms
+                if first_text_ms is None:
+                    first_text_ms = round((perf_counter() - started) * 1000)
+
+            with chat_turn(tracer, request.thread_id) as span:
+                try:
+                    await _stream_graph(
+                        selected_graph,
+                        input_messages,
+                        controller,
+                        sources,
+                        allowed_source_ids,
+                        saw_text,
+                    )
+                    if controller.is_cancelled:
+                        outcome = "cancelled"
+                except asyncio.CancelledError:
+                    outcome = "cancelled"
+                    raise
+                except Exception as error:
+                    outcome = "error"
+                    logger.error("Chat model request failed (%s)", type(error).__name__)
+                    report_error(error_client, "chat", error)
+                    controller.add_error(
+                        "The model request failed. Check LLM_BASE_URL, LLM_MODEL, "
+                        "LLM_API_KEY, and the backend logs."
+                    )
+                finally:
+                    if span:
+                        metadata = {
+                            "outcome": outcome,
+                            "duration_ms": round((perf_counter() - started) * 1000),
+                        }
+                        if first_text_ms is not None:
+                            metadata["first_text_ms"] = first_text_ms
+                        safe_trace(
+                            span.update,
+                            metadata=metadata,
+                            level="ERROR" if outcome == "error" else "DEFAULT",
+                        )
+
+        response = DataStreamResponse(create_run(run), heartbeat=True)
+        if tracer or error_client:
+
+            def flush_telemetry():
+                if tracer:
+                    safe_trace(tracer.flush)
+                if error_client:
+                    safe_trace(error_client.flush, timeout=2)
+
+            response.background = BackgroundTask(flush_telemetry)
+        return response
 
     return app
 

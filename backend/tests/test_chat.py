@@ -4,6 +4,9 @@
 import asyncio
 import io
 import json
+import runpy
+from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
 # pytest and httpx test routes and emulate the model endpoint without a network.
@@ -12,15 +15,16 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.tools import ToolException, tool
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 from pypdf import PdfWriter
 
+from app.attachment_store import MAX_ATTACHMENT_STORAGE_BYTES
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import BASE_SYSTEM_PROMPT, create_graph
 from app.main import (
-    MAX_ATTACHMENT_STORAGE_BYTES,
     ChatRequest,
     _citation_link,
     _fallback_citations,
@@ -233,7 +237,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     client = TestClient(create_app(settings=configured_settings()))
     source_id = str(uuid4())
     app = client.app
-    app.state.sources[source_id] = UploadedSource(
+    app.state.attachments.items[("test-owner", source_id)] = UploadedSource(
         id=source_id,
         filename="existing.png",
         media_type="image/png",
@@ -248,7 +252,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     )
 
     assert response.status_code == 413
-    assert len(app.state.sources) == 1
+    assert len(app.state.attachments.items) == 1
 
 
 def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
@@ -349,8 +353,10 @@ def test_chat_adds_relevant_page_link_when_model_omits_citation_marker() -> None
         settings=configured_settings(),
         model=FakeListChatModel(responses=["Cellulose supports plant cell walls."]),
     )
-    app.state.sources[source_id] = source
     client = TestClient(app)
+    assert client.get("/api/session").status_code == 204
+    owner = sha256(client.cookies["tutor_guest"].encode()).hexdigest()
+    app.state.attachments.put(owner, source)
 
     response = client.post(
         "/api/chat",
@@ -426,7 +432,7 @@ def test_graph_is_built_from_an_injected_langchain_model() -> None:
     assert len(BASE_SYSTEM_PROMPT) > 0
 
 
-def test_skill_json_is_literal_context_not_a_prompt_template(monkeypatch) -> None:
+def test_json_is_literal_context_not_a_prompt_template(monkeypatch) -> None:
     prompt = BASE_SYSTEM_PROMPT + '\nExample: {"step": "explain"}'
     monkeypatch.setattr("app.graph.BASE_SYSTEM_PROMPT", prompt)
     model = RecordingFakeChatModel(responses=["A hint"])
@@ -566,7 +572,16 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert len(deltas) > 1
     sent_messages = sent_requests[0]["messages"]
     assert sent_messages[0]["role"] == "system"
-    assert '<loaded_skill name="socratic-questioning">' in sent_messages[0]["content"]
+    recipe = Path(__file__).resolve().parents[2] / "training/tutor_rl/prompts.py"
+    training_prompt = runpy.run_path(str(recipe))["TUTOR_SYSTEM"]
+    system_prompt = sent_messages[0]["content"]
+    assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
+    assert training_prompt.format(problem="See the student's message.") in system_prompt
+    assert "First turn" not in system_prompt
+    assert "worked-example" not in system_prompt
+    assert "socratic-questioning" not in system_prompt
+    assert not sent_requests[0].get("tools")
+    assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
         BASE_SYSTEM_PROMPT,
         "First turn",
@@ -600,7 +615,9 @@ def test_closing_a_stream_cancels_an_active_model_request() -> None:
 
     async def receive_one_chunk_and_close() -> bytes:
         """Read one response event, then close it as if the browser pressed Stop."""
-        response = await endpoint(ChatRequest(messages=[user_message("Stop this response")]))
+        response = await endpoint(
+            ChatRequest(messages=[user_message("Stop this response")]), owner="test-owner"
+        )
         stream = response.body_iterator
         first_chunk = await anext(stream)
         await stream.aclose()
@@ -612,11 +629,19 @@ def test_closing_a_stream_cancels_an_active_model_request() -> None:
     assert model._was_cancelled
 
 
-@pytest.mark.parametrize("skill_name", ["worked-example", "../config.py"])
-def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> None:
-    """Exercise chunked tool arguments, real tool execution, and the follow-up API request."""
-    from app.skills import discover_skills
+@pytest.mark.parametrize("query", ["recent math news", ""])
+def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(query, monkeypatch):
+    """Exercise web search in the new graph and load old conversations containing skill traces."""
+    source = {"id": "ab12cd34", "title": "Math news", "url": "https://example.invalid/math"}
 
+    @tool(response_format="content_and_artifact")
+    def web_search(query: str):
+        """Search for math news."""
+        if not query:
+            raise ToolException("Provide a search query.")
+        return ("A result for the student's question.", [source])
+
+    monkeypatch.setattr("app.graph.make_web_search", lambda *args, **kwargs: web_search)
     requests = []
 
     def event(delta, finish_reason=None):
@@ -637,7 +662,7 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
-            arguments = json.dumps({"name": skill_name})
+            arguments = json.dumps({"query": query})
             events = [
                 event(
                     {
@@ -647,7 +672,7 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
                                 "index": 0,
                                 "id": "load-1",
                                 "type": "function",
-                                "function": {"name": "load_skill", "arguments": arguments[:8]},
+                                "function": {"name": "web_search", "arguments": arguments[:8]},
                             }
                         ],
                     }
@@ -665,7 +690,8 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
                 event({}, "tool_calls"),
             ]
         else:
-            events = [event({"content": "The answer is x = 4."}), event({}, "stop")]
+            answer = "Read the update [[web:ab12cd34]]." if query else "Let's try a hint."
+            events = [event({"content": answer}), event({}, "stop")]
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
@@ -682,33 +708,25 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
         streaming=True,
         http_async_client=http_client,
     )
-    client = TestClient(create_app(settings=configured_settings(), model=model))
-    response = client.post(
-        "/api/chat",
-        json={
-            "messages": [
-                user_message(
-                    "Give me the complete worked solution to 2x + 3 = 11, including a check."
-                )
-            ]
-        },
+    client = TestClient(
+        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
     )
+    response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
     assert len(requests) == 2
-    assert requests[0]["tools"][0]["function"]["name"] == "load_skill"
-    body = discover_skills()["worked-example"].instructions
-    assert body not in requests[0]["messages"][0]["content"]
+    assert requests[0]["tools"][0]["function"]["name"] == "web_search"
+    assert requests[0]["stop"] == ["<end_of_conversation>"]
     messages = requests[1]["messages"]
     assert [message["role"] for message in messages] == ["system", "user", "assistant", "tool"]
     assert messages[-1]["tool_call_id"] == "load-1"
-    if skill_name == "worked-example":
-        assert body in messages[-1]["content"]
-    else:
-        assert "Unknown skill" in messages[-1]["content"]
-        assert "Available skills" in messages[-1]["content"]
+    assert ("A result" if query else "Provide a search query.") in messages[-1]["content"]
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
-    assert "".join(deltas) == "The answer is x = 4."
-    assert body not in response.text
+    expected = (
+        'Read the update [example.invalid](https://example.invalid/math "web-citation").'
+        if query
+        else ("Let's try a hint.")
+    )
+    assert "".join(deltas) == expected
 
     events = [
         (line[0], json.loads(line[2:]))
@@ -717,10 +735,9 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
     ]
     assert [kind for kind, _ in events] == ["b", "c", "a"]
     assert all(event["toolCallId"] == "load-1" for _, event in events)
-    assert events[0][1]["toolName"] == "load_skill"
-    assert json.loads(events[1][1]["argsTextDelta"]) == {"name": skill_name}
-    assert events[2][1]["result"] == {"loaded": skill_name == "worked-example"}
-    assert events[2][1].get("isError", False) == (skill_name != "worked-example")
+    assert events[0][1]["toolName"] == "web_search"
+    assert json.loads(events[1][1]["argsTextDelta"]) == {"query": query}
+    assert events[2][1].get("isError", False) == (not query)
 
     # The runtime serializes traces into history; keep the next turn text-only for the model.
     followup = client.post(
@@ -735,7 +752,7 @@ def test_streamed_tool_call_loads_skill_and_resumes_model(skill_name: str) -> No
                             "type": "tool-call",
                             "toolCallId": "load-1",
                             "toolName": "load_skill",
-                            "input": {"name": skill_name},
+                            "input": {"name": "worked-example"},
                         }
                     ],
                 },
