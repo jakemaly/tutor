@@ -293,7 +293,9 @@ def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
 def test_chat_resolves_uploaded_image_and_validates_citation_pages() -> None:
     """Chat receives image bytes from the shared source ID; only valid citations link."""
     source_id = str(uuid4())
-    model = RecordingFakeChatModel(responses=[f"I can see the image [[cite:{source_id}:1]]."])
+    model = RecordingFakeChatModel(
+        responses=["I can see the image [[cite:S1:1]]. Invalid [[cite:S2:1]] and [[cite:S1:2]]."]
+    )
     client = TestClient(create_app(settings=configured_settings(), model=model))
     png = b"\x89PNG\r\n\x1a\n" + b"image data"
     source = client.put(
@@ -330,9 +332,10 @@ def test_chat_resolves_uploaded_image_and_validates_citation_pages() -> None:
     citation = f"[diagram.png, p. 1](/api/attachments/{source_id}?page=1#page=1)"
     assert f"I can see the image {citation}." in stream_text
     assert f"**Sources:** {citation}" in stream_text
+    assert "Invalid [source unavailable] and [source unavailable]." in stream_text
     sent_content = model._seen_messages[0][-1].content
     assert any(part.get("type") == "image_url" for part in sent_content)
-    assert any(source_id in part.get("text", "") for part in sent_content)
+    assert any("[[cite:S1:1]]" in part.get("text", "") for part in sent_content)
 
     uploaded_source = create_source(source_id, "diagram.png", "image/png", png)
     sources = {source_id: uploaded_source}

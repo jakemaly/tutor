@@ -48,7 +48,7 @@ from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
 CITATION_PREFIX = "[[cite:"
-CITATION_PATTERN = re.compile(r"\[\[cite:([0-9a-fA-F-]{36}):(\d+)\]\]")
+CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = {"load_skill", "web_search"}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
@@ -97,6 +97,8 @@ def _messages_for_graph(
     messages: list[dict[str, Any]], sources: dict[str, UploadedSource] | None = None
 ) -> list[BaseMessage]:
     """Convert frontend messages to LangChain messages, dropping an empty run stub."""
+    sources = sources or {}
+    citation_labels = _citation_labels(sources)
     relevant = list(messages)
     if relevant and relevant[-1].get("role") == "assistant":
         # assistant-ui appends an empty assistant message before sending a new user turn.
@@ -120,7 +122,7 @@ def _messages_for_graph(
         ):
             continue
         if role == "user":
-            result.append(_user_message_for_graph(message, sources or {}))
+            result.append(_user_message_for_graph(message, sources, citation_labels))
         elif role == "assistant":
             text = _message_text(message)
             if text.strip():
@@ -147,6 +149,11 @@ def _source_ids_from_messages(messages: list[dict[str, Any]]) -> set[str]:
                     except ValueError:
                         continue
     return source_ids
+
+
+def _citation_labels(sources: dict[str, UploadedSource]) -> dict[str, str]:
+    # Use short markers the model can copy; only the server maps them to stored IDs.
+    return {source_id: f"S{index}" for index, source_id in enumerate(sorted(sources), start=1)}
 
 
 def _citation_link(
@@ -194,12 +201,15 @@ def _render_cited_segment(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     cited_links: list[str],
+    ids_by_label: dict[str, str],
 ) -> str:
     """Validate citation markers for source identity and page bounds."""
     segment_links: list[str] = []
 
     def replace_marker(match: re.Match[str]) -> str:
-        link = _citation_link(match.group(1).lower(), int(match.group(2)), sources, allowed_ids)
+        key = match.group(1)
+        source_id = ids_by_label.get(key.upper(), key.lower())
+        link = _citation_link(source_id, int(match.group(2)), sources, allowed_ids)
         if link != "[source unavailable]":
             segment_links.append(link)
         return link
@@ -211,7 +221,9 @@ def _render_cited_segment(
 
 
 def _user_message_for_graph(
-    message: dict[str, Any], sources: dict[str, UploadedSource]
+    message: dict[str, Any],
+    sources: dict[str, UploadedSource],
+    citation_labels: dict[str, str],
 ) -> HumanMessage:
     """Convert text and source-ID file parts to LangChain text/image content."""
     content = message.get("content")
@@ -234,9 +246,10 @@ def _user_message_for_graph(
                 source = sources.get(source_id)
                 if source is None:
                     raise HTTPException(status_code=422, detail="Attachment is missing or expired.")
+                label = citation_labels[source_id]
                 if source.media_type == "application/pdf":
                     page_context = "\n".join(
-                        f"[Source ID: {source.id} | Page: {page_number}]\n{page_text}"
+                        f"Page {page_number} (cite as [[cite:{label}:{page_number}]]):\n{page_text}"
                         for page_number, page_text in enumerate(source.pages, start=1)
                     )
                     parts.append(
@@ -256,7 +269,7 @@ def _user_message_for_graph(
                             "type": "text",
                             "text": (
                                 f"\n\nAttached image: {source.filename}\n"
-                                f"[Source ID: {source.id} | Page: 1]"
+                                f"Cite this image as [[cite:{label}:1]]."
                             ),
                         }
                     )
@@ -325,6 +338,7 @@ async def _stream_graph(
     calls = {}
     pending = ""
     cited_links: list[str] = []
+    ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
     web_sources: dict[str, dict[str, str]] = {}
 
     def append_text(text: str, final: bool = False) -> None:
@@ -340,7 +354,9 @@ async def _stream_graph(
             had_web = bool(WEB_PATTERN.search(complete))
             complete = _render_web_markers(complete, web_sources)
             if allowed_ids and (not had_web or CITATION_PREFIX in complete):
-                complete = _render_cited_segment(complete, sources, allowed_ids, cited_links)
+                complete = _render_cited_segment(
+                    complete, sources, allowed_ids, cited_links, ids_by_label
+                )
             if complete and on_text:
                 on_text()
             controller.append_text(complete)

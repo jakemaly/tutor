@@ -16,10 +16,9 @@ BASE_SYSTEM_PROMPT = (
     SYSTEM_PROMPT
     + """
 
-When attached sources are provided, cite factual claims with the exact marker
-[[cite:SOURCE_ID:PAGE_NUMBER]], using only source IDs and page numbers shown in the
-attachment context. Never invent citations. For image attachments, cite page 1. Do not
-emit citation markers when no attached source supports the claim."""
+When an attached source supports a claim, copy the exact citation marker shown beside
+its page, such as [[cite:S1:2]]. Use only markers shown in the attachment context.
+When no attached source supports the claim, omit the citation."""
 )
 
 WEB_SEARCH_PROMPT = """
