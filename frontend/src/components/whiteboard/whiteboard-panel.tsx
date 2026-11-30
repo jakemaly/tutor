@@ -45,6 +45,7 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
+import { uploadAttachment } from "@/lib/attachments";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
 
@@ -187,12 +188,7 @@ const COMPONENTS: TLComponents = {
   Background: IsometricDotBackground,
 };
 
-type WhiteboardPanelProps = {
-  /** Called after the selection was sent to the chat. */
-  onSent?: () => void;
-};
-
-export default function WhiteboardPanel({ onSent }: WhiteboardPanelProps) {
+export default function WhiteboardPanel() {
   const [editor, setEditor] = useState<Editor | null>(null);
 
   return (
@@ -213,12 +209,12 @@ export default function WhiteboardPanel({ onSent }: WhiteboardPanelProps) {
           }}
         />
       </div>
-      {editor && <AskBar editor={editor} onSent={onSent} />}
+      {editor && <AskBar editor={editor} />}
     </div>
   );
 }
 
-function AskBar({ editor, onSent }: { editor: Editor; onSent?: () => void }) {
+function AskBar({ editor }: { editor: Editor }) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
@@ -236,30 +232,12 @@ function AskBar({ editor, onSent }: { editor: Editor; onSent?: () => void }) {
     setError(null);
     try {
       const { file, texts } = await exportSelection(editor, selectedIds);
-      const composer = aui.composer();
-      await composer.addAttachment(file);
-
-      // The adapter reports upload failures as an errored attachment instead of throwing.
-      const failed = composer
-        .getState()
-        .attachments.find(
-          (attachment) =>
-            attachment.name === file.name &&
-            attachment.status.type === "incomplete" &&
-            attachment.status.reason === "error",
-        );
-      if (failed) {
-        await composer.attachment({ id: failed.id }).remove().catch(() => {});
-        throw new Error(
-          (failed.status.type === "incomplete" && failed.status.message) ||
-            "Upload failed. Please try again.",
-        );
-      }
-
-      composer.setText(buildWhiteboardPrompt(prompt, texts));
-      composer.send();
+      const attachment = await uploadAttachment(file);
+      aui.thread.append({
+        content: [{ type: "text", text: buildWhiteboardPrompt(prompt, texts) }],
+        attachments: [attachment],
+      });
       setPrompt("");
-      onSent?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

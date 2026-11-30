@@ -1,4 +1,13 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
   AssistantRuntimeProvider,
@@ -24,9 +33,21 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 // tldraw is large, so it loads only when the learner opens the whiteboard.
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
 
+type SplitAxis = "landscape" | "portrait";
+
+const DEFAULT_CHAT_SIZES: Record<SplitAxis, number> = { landscape: 28, portrait: 30 };
+const MIN_CHAT_SIZE = 20;
+const MAX_CHAT_SIZE = 45;
+
 export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
+  const [isPortrait, setIsPortrait] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
+  );
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
   const adapter = useMemo(
     () =>
       Object.assign(new SavedThreadListAdapter(), {
@@ -51,6 +72,58 @@ export default function App() {
     },
   });
 
+  useEffect(() => {
+    const orientation = window.matchMedia("(orientation: portrait)");
+    const updateOrientation = () => setIsPortrait(orientation.matches);
+    orientation.addEventListener("change", updateOrientation);
+    return () => orientation.removeEventListener("change", updateOrientation);
+  }, []);
+
+  const toggleWhiteboard = () => {
+    if (!whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
+    setWhiteboardOpen(!whiteboardOpen);
+  };
+
+  const resizeChat = (axis: SplitAxis, size: number) => {
+    setChatSizes((current) => ({
+      ...current,
+      [axis]: Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, size)),
+    }));
+  };
+
+  const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    dividerDrag.current = {
+      pointerId: event.pointerId,
+      axis: isPortrait ? "portrait" : "landscape",
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dividerDrag.current;
+    const bounds = workspaceRef.current?.getBoundingClientRect();
+    if (!drag || drag.pointerId !== event.pointerId || !bounds) return;
+
+    const total = drag.axis === "portrait" ? bounds.height : bounds.width;
+    if (!total) return;
+    const size =
+      drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
+    resizeChat(drag.axis, (size / total) * 100);
+  };
+
+  const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dividerDrag.current?.pointerId === event.pointerId) dividerDrag.current = null;
+  };
+
+  const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const axis: SplitAxis = isPortrait ? "portrait" : "landscape";
+    const growsChat = isPortrait ? event.key === "ArrowUp" : event.key === "ArrowLeft";
+    const shrinksChat = isPortrait ? event.key === "ArrowDown" : event.key === "ArrowRight";
+    if (!growsChat && !shrinksChat) return;
+    event.preventDefault();
+    resizeChat(axis, chatSizes[axis] + (growsChat ? 2 : -2));
+  };
+
   const startNewChat = () => {
     setError(null);
     void runtime.threads.switchToNewThread().catch((cause: unknown) => {
@@ -64,7 +137,7 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} />
+            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onToggleWhiteboard={toggleWhiteboard} />
             {error && (
               <div className="error-banner" role="alert">
                 <span>{error}</span>
@@ -77,18 +150,43 @@ export default function App() {
                 </button>
               </div>
             )}
-            <div className="workspace-split">
+            <div
+              ref={workspaceRef}
+              className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
+            >
               {whiteboardOpen && (
                 <Suspense
                   fallback={<div className="whiteboard-panel whiteboard-loading">Loading whiteboard…</div>}
                 >
-                  <WhiteboardPanel onSent={() => setWhiteboardOpen(false)} />
+                  <WhiteboardPanel />
                 </Suspense>
+              )}
+              {whiteboardOpen && (
+                <div
+                  className="workspace-divider"
+                  role="separator"
+                  aria-label={isPortrait ? "Resize chat pane height" : "Resize chat pane width"}
+                  aria-orientation={isPortrait ? "horizontal" : "vertical"}
+                  aria-valuemin={MIN_CHAT_SIZE}
+                  aria-valuemax={MAX_CHAT_SIZE}
+                  aria-valuenow={Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}
+                  aria-valuetext={`${Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}% chat pane`}
+                  tabIndex={0}
+                  onPointerDown={onDividerPointerDown}
+                  onPointerMove={onDividerPointerMove}
+                  onPointerUp={onDividerPointerUp}
+                  onPointerCancel={onDividerPointerUp}
+                  onKeyDown={onDividerKeyDown}
+                />
               )}
               <section
                 className="chat-panel"
                 aria-label="Chat"
-                hidden={whiteboardOpen}
+                style={
+                  whiteboardOpen
+                    ? { flex: `0 0 ${chatSizes[isPortrait ? "portrait" : "landscape"]}%` }
+                    : undefined
+                }
               >
                 <Thread />
               </section>
@@ -100,7 +198,7 @@ export default function App() {
   );
 }
 
-function ChatControls({ onNewChat }: { onNewChat: () => void }) {
+function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
 
   return (
@@ -109,6 +207,10 @@ function ChatControls({ onNewChat }: { onNewChat: () => void }) {
         aria-label="Toggle conversation list"
         aria-expanded={isMobile ? openMobile : open}
       />
+      <button className="new-chat-button" type="button" onClick={onToggleWhiteboard} aria-pressed={whiteboardOpen}>
+        {whiteboardOpen ? <ArrowLeftIcon className="inline size-3.5" aria-hidden="true" /> : <PenLineIcon className="inline size-3.5" aria-hidden="true" />}
+        {whiteboardOpen ? " Back to Tutor" : " Whiteboard"}
+      </button>
       <button className="new-chat-button" type="button" onClick={onNewChat}>
         <span aria-hidden="true">＋</span> New chat
       </button>
