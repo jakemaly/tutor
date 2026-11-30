@@ -16,6 +16,7 @@ htmlcov/
 # Frontend
 node_modules/
 frontend/dist/
+/test-results/
 
 # Training runs: checkpoints, adapters, and prepared data stay out of git
 training/outputs/
