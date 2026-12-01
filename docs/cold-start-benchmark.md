@@ -27,7 +27,7 @@ results are kept as measured and are historical. Issue #50 replaced GGUF with Sa
 weights that BitsAndBytes quantizes to 4-bit while loading, and removed the GGUF loader.
 GGUF and Safetensors timings come from different runs and are not a controlled comparison.
 
-Raw results: [docs/cold-start-results/](cold-start-results/) (one JSON file per trial).
+The [original JSON trials and vLLM logs](https://github.com/jakemaly/tutor/tree/e7372f7545dee4b313694f3f02748d8cd0b52bd6/docs/cold-start-results) are preserved in the benchmark archive commit. New trials are written to the ignored `outputs/cold-start/` directory by default.
 
 ## Summary
 
@@ -886,7 +886,7 @@ deployment virtual environment.
 .\deployment\.venv\Scripts\python.exe -X utf8 -m modal deploy deployment/modal_qwen.py
 docker compose -f compose.yaml -f deployment/cold-start-benchmark.compose.yaml up -d --build backend
 .\deployment\.venv\Scripts\python.exe -X utf8 deployment/cold_start_benchmark.py run --label snapshot --trials 5
-.\deployment\.venv\Scripts\python.exe -X utf8 deployment/cold_start_benchmark.py report docs/cold-start-results/*.json
+.\deployment\.venv\Scripts\python.exe -X utf8 deployment/cold_start_benchmark.py report outputs/cold-start/*.json
 ```
 
 The compose override points the backend at the relay
