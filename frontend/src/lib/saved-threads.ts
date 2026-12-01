@@ -1,0 +1,121 @@
+import { createAssistantStream } from "assistant-stream";
+import {
+  createSimpleTitleAdapter,
+  type RemoteThreadListAdapter,
+  type ThreadHistoryAdapter,
+} from "@assistant-ui/react";
+
+type ThreadList = Awaited<ReturnType<RemoteThreadListAdapter["list"]>>;
+type ThreadMetadata = ThreadList["threads"][number];
+type History = Awaited<ReturnType<ThreadHistoryAdapter["load"]>>;
+type HistoryItem = Parameters<ThreadHistoryAdapter["append"]>[0];
+type TitleMessages = Parameters<RemoteThreadListAdapter["generateTitle"]>[1];
+
+let guestReady: Promise<void> | undefined;
+const titleGenerator = createSimpleTitleAdapter();
+
+export function ensureGuest() {
+  // First-time requests share one initialization so they all use the same guest cookie.
+  guestReady ??= fetch("/api/session", { cache: "no-store" })
+    .then((response) => {
+      if (!response.ok) throw new Error("Could not start your guest session. Please try again.");
+    })
+    .catch((error: unknown) => {
+      guestReady = undefined;
+      throw error;
+    });
+  return guestReady;
+}
+
+async function request(path: string, method = "GET", body?: object) {
+  await ensureGuest();
+  const response = await fetch(`/api/threads${path}`, {
+    method,
+    cache: "no-store",
+    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+  if (!response.ok) throw new Error("Could not access your saved conversation. Please try again.");
+  return response;
+}
+
+function hydrateThread(thread: ThreadMetadata): ThreadMetadata {
+  return {
+    ...thread,
+    lastMessageAt: thread.lastMessageAt ? new Date(thread.lastMessageAt) : undefined,
+  };
+}
+
+export class SavedThreadListAdapter implements RemoteThreadListAdapter {
+  async list() {
+    const result: ThreadList = await (await request("")).json();
+    return { threads: result.threads.map(hydrateThread) };
+  }
+
+  async initialize(id: string) {
+    return (await request("", "POST", { id })).json();
+  }
+
+  async fetch(id: string) {
+    return hydrateThread(await (await request(`/${id}`)).json());
+  }
+
+  async rename(id: string, title: string) {
+    await request(`/${id}`, "PATCH", { title });
+  }
+
+  async archive(id: string) {
+    await request(`/${id}`, "PATCH", { status: "archived" });
+  }
+
+  async unarchive(id: string) {
+    await request(`/${id}`, "PATCH", { status: "regular" });
+  }
+
+  async delete(id: string) {
+    await request(`/${id}`, "DELETE");
+  }
+
+  async generateTitle(id: string, messages: TitleMessages) {
+    const title = (await titleGenerator.generateTitle(messages)).slice(0, 300);
+    await request(`/${id}`, "PATCH", { title, title_if_empty: true });
+    return createAssistantStream((controller) => controller.appendText(title));
+  }
+}
+
+export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
+  constructor(
+    private readonly getThreadId: () => string | undefined,
+    private readonly initialize: () => Promise<string>,
+  ) {}
+
+  async load(): Promise<History> {
+    const id = this.getThreadId();
+    if (!id) return { messages: [] };
+    const history: History = await (await request(`/${id}/history`)).json();
+    return {
+      ...history,
+      messages: history.messages.map((item) => ({
+        ...item,
+        message: { ...item.message, createdAt: new Date(item.message.createdAt) },
+      })),
+    };
+  }
+
+  async append(item: HistoryItem) {
+    await this.change({ operation: "append", item });
+  }
+
+  async update(item: HistoryItem) {
+    await this.change({ operation: "update", item });
+  }
+
+  async delete(items: HistoryItem[]) {
+    await this.change({ operation: "delete", ids: items.map(({ message }) => message.id) });
+  }
+
+  private async change(body: object) {
+    // The first append can run before the remote ID has propagated to the view.
+    const id = this.getThreadId() ?? await this.initialize();
+    await request(`/${id}/history`, "PATCH", body);
+  }
+}

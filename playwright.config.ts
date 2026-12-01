@@ -6,7 +6,7 @@ const frontend = "http://127.0.0.1:4173";
 
 export default defineConfig({
   testDir: "./tests/smoke",
-  use: { baseURL: frontend },
+  use: { baseURL: frontend, video: "on" },
   webServer: [
     {
       command: "node tests/smoke/model-stub.mjs",

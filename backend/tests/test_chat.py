@@ -2,21 +2,42 @@
 
 # asyncio drives async graph calls; json decodes the line-based streaming protocol in assertions.
 import asyncio
+import io
 import json
+import runpy
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
 
 # pytest and httpx test routes and emulate the model endpoint without a network.
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.tools import ToolException, tool
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
+from pypdf import PdfWriter
 
+from app.attachment_store import MemoryAttachments
 from app.config import Settings
-from app.graph import SYSTEM_PROMPT, create_graph
-from app.main import ChatRequest, _messages_for_graph, create_app
+from app.documents import UploadedSource, create_source
+from app.graph import BASE_SYSTEM_PROMPT, create_graph
+from app.main import (
+    ChatRequest,
+    _citation_link,
+    _messages_for_graph,
+    create_app,
+)
 from app.models import create_chat_model
+
+
+class FakeListChatModel(BaseFakeChatModel):
+    """Text-only fixture that accepts tool binding; tool calls use HTTP fixtures below."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
 
 
 def configured_settings(**overrides: object) -> Settings:
@@ -87,8 +108,10 @@ def test_health_reports_configuration_without_disclosing_it() -> None:
     assert "example.invalid" not in response.text
 
 
-def test_missing_configuration_keeps_health_available_and_chat_actionable() -> None:
+def test_missing_configuration_keeps_health_available_and_chat_actionable(monkeypatch) -> None:
     """An unconfigured app stays inspectable and tells chat callers what to configure."""
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
     client = TestClient(create_app(settings=Settings(_env_file=None)))
 
     assert client.get("/api/health").json() == {
@@ -125,7 +148,7 @@ def test_streams_incremental_text_and_uses_the_full_supplied_history() -> None:
     assert len(deltas) > 1
     history = model._seen_messages[0]
     assert [message.content for message in history] == [
-        SYSTEM_PROMPT,
+        BASE_SYSTEM_PROMPT,
         "First turn",
         "Prior answer",
         "Second turn",
@@ -182,6 +205,212 @@ def test_rejects_non_text_parts_and_unsupported_roles() -> None:
     assert tool.status_code == 422
 
 
+def test_uploads_serves_and_removes_validated_image_source() -> None:
+    """An uploaded source is addressable by ID and removal invalidates its link."""
+    client = TestClient(create_app(settings=configured_settings()))
+    source_id = str(uuid4())
+    png = b"\x89PNG\r\n\x1a\n" + b"image data"
+
+    upload = client.put(
+        f"/api/attachments/{source_id}",
+        content=png,
+        headers={"content-type": "image/png", "x-file-name": "notes%20page.png"},
+    )
+
+    assert upload.status_code == 200
+    assert upload.json() == {
+        "id": source_id,
+        "filename": "notes page.png",
+        "mediaType": "image/png",
+        "pageCount": 1,
+    }
+    served = client.get(f"/api/attachments/{source_id}?page=1")
+    assert served.content == png
+    assert served.headers["content-type"] == "image/png"
+    assert client.get(f"/api/attachments/{source_id}?page=2").status_code == 404
+    assert client.delete(f"/api/attachments/{source_id}").status_code == 204
+    assert client.get(f"/api/attachments/{source_id}").status_code == 404
+
+
+def test_attachment_is_available_to_apps_using_the_same_store() -> None:
+    store = MemoryAttachments()
+    first = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    source_id = str(uuid4())
+    png = b"\x89PNG\r\n\x1a\nimage data"
+    assert (
+        first.put(
+            f"/api/attachments/{source_id}",
+            content=png,
+            headers={"content-type": "image/png", "x-file-name": "image.png"},
+        ).status_code
+        == 200
+    )
+    second = TestClient(
+        create_app(settings=configured_settings(), attachment_store=store), cookies=first.cookies
+    )
+    assert second.get(f"/api/attachments/{source_id}").content == png
+    assert second.delete(f"/api/attachments/{source_id}").status_code == 204
+    assert first.get(f"/api/attachments/{source_id}").status_code == 404
+
+
+def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
+    monkeypatch.setenv("VERCEL", "1")
+    client = TestClient(create_app(settings=configured_settings()))
+    response = client.put(
+        f"/api/attachments/{uuid4()}",
+        content=b"\x89PNG\r\n\x1a\nimage data",
+        headers={"content-type": "image/png", "x-file-name": "image.png"},
+    )
+    assert response.status_code == 503
+    assert "not configured" in response.json()["detail"]
+
+
+def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
+    store = MemoryAttachments(max_bytes=20)
+    client = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    png = b"\x89PNG\r\n\x1a\n" + b"image data"
+    headers = {"content-type": "image/png", "x-file-name": "image.png"}
+    first = client.put(f"/api/attachments/{uuid4()}", content=png, headers=headers)
+    second = client.put(f"/api/attachments/{uuid4()}", content=png, headers=headers)
+    assert first.status_code == 200
+    assert second.status_code == 413
+
+
+def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
+    """Client-provided content types do not bypass the file signature check."""
+    client = TestClient(create_app(settings=configured_settings()))
+
+    response = client.put(
+        f"/api/attachments/{uuid4()}",
+        content=b"not a png",
+        headers={"content-type": "image/png", "x-file-name": "image.png"},
+    )
+
+    assert response.status_code == 422
+    assert "contents do not match" in response.json()["detail"]
+
+
+def test_chat_resolves_uploaded_image_and_validates_citation_pages() -> None:
+    """Chat receives image bytes from the shared source ID; only valid citations link."""
+    source_id = str(uuid4())
+    model = RecordingFakeChatModel(
+        responses=["I can see the image [[cite:S1:1]]. Invalid [[cite:S2:1]] and [[cite:S1:2]]."]
+    )
+    client = TestClient(create_app(settings=configured_settings(), model=model))
+    png = b"\x89PNG\r\n\x1a\n" + b"image data"
+    source = client.put(
+        f"/api/attachments/{source_id}",
+        content=png,
+        headers={"content-type": "image/png", "x-file-name": "diagram.png"},
+    )
+    assert source.status_code == 200
+
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Explain this."},
+                        {
+                            "type": "file",
+                            "data": source_id,
+                            "mimeType": "image/png",
+                            "filename": "diagram.png",
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    stream_text = "".join(
+        json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")
+    )
+    citation = f"[diagram.png, p. 1](/api/attachments/{source_id}?page=1#page=1)"
+    assert f"I can see the image {citation}." in stream_text
+    assert f"**Sources:** {citation}" in stream_text
+    assert "Invalid [source unavailable] and [source unavailable]." in stream_text
+    sent_content = model._seen_messages[0][-1].content
+    assert any(part.get("type") == "image_url" for part in sent_content)
+    assert any("[[cite:S1:1]]" in part.get("text", "") for part in sent_content)
+
+    uploaded_source = create_source(source_id, "diagram.png", "image/png", png)
+    sources = {source_id: uploaded_source}
+    assert _citation_link(source_id, 1, sources, {source_id}) == (
+        f"[diagram.png, p. 1](/api/attachments/{source_id}?page=1#page=1)"
+    )
+    assert _citation_link(source_id, 2, sources, {source_id}) == "[source unavailable]"
+    assert _citation_link(source_id, 1, sources, set()) == "[source unavailable]"
+
+
+def test_pdf_source_keeps_page_boundaries() -> None:
+    """Extracted PDF source records retain one text slot per original page."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_blank_page(width=100, height=100)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+
+    source = create_source(str(uuid4()), "lesson.pdf", "application/pdf", buffer.getvalue())
+
+    assert source.page_count == 2
+    assert source.pages == ("", "")
+
+
+def test_chat_does_not_invent_citations_from_word_overlap() -> None:
+    """Similar words do not establish that a source supports a claim."""
+    source_id = str(uuid4())
+    source = UploadedSource(
+        id=source_id,
+        filename="Carbohydrates_Review.pdf",
+        media_type="application/pdf",
+        data=b"%PDF-test",
+        pages=(
+            "Glucose provides quick energy for cellular respiration.",
+            "Cellulose is a structural polysaccharide in plant cell walls.",
+        ),
+    )
+    app = create_app(
+        settings=configured_settings(),
+        model=FakeListChatModel(responses=["Cellulose supports plant cell walls."]),
+    )
+    client = TestClient(app)
+    assert client.get("/api/session").status_code == 204
+    owner = sha256(client.cookies["tutor_guest"].encode()).hexdigest()
+    app.state.attachments.put(owner, source)
+
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "What is cellulose used for?"},
+                        {
+                            "type": "file",
+                            "data": source_id,
+                            "mimeType": "application/pdf",
+                            "filename": source.filename,
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+    stream_text = "".join(
+        json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")
+    )
+
+    assert response.status_code == 200
+    assert "Cellulose supports plant cell walls." in stream_text
+    assert "**Sources:**" not in stream_text
+    assert "/api/attachments/" not in stream_text
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -214,7 +443,16 @@ def test_graph_is_built_from_an_injected_langchain_model() -> None:
     response = asyncio.run(graph.ainvoke({"messages": [HumanMessage(content="A question")]}))
 
     assert response["messages"][-1].content == "A helpful answer"
-    assert len(SYSTEM_PROMPT) > 0
+    assert len(BASE_SYSTEM_PROMPT) > 0
+
+
+def test_json_is_literal_context_not_a_prompt_template(monkeypatch) -> None:
+    prompt = BASE_SYSTEM_PROMPT + '\nExample: {"step": "explain"}'
+    monkeypatch.setattr("app.graph.BASE_SYSTEM_PROMPT", prompt)
+    model = RecordingFakeChatModel(responses=["A hint"])
+    graph = create_graph(model)
+    asyncio.run(graph.ainvoke({"messages": [HumanMessage(content="Help me")]}))
+    assert model._seen_messages[0][0].content == prompt
 
 
 def test_model_adapter_uses_only_the_current_endpoint_configuration(monkeypatch) -> None:
@@ -267,11 +505,11 @@ def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
     builds = 0
     original_create_graph = create_graph
 
-    def count_graph_builds(selected_model):
+    def count_graph_builds(selected_model, *args, **kwargs):
         """Count graph construction while delegating to the real graph factory."""
         nonlocal builds
         builds += 1
-        return original_create_graph(selected_model)
+        return original_create_graph(selected_model, *args, **kwargs)
 
     monkeypatch.setattr("app.main.create_chat_model", lambda _settings: model)
     monkeypatch.setattr("app.main.create_graph", count_graph_builds)
@@ -347,8 +585,22 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert "".join(deltas) == "OpenAI-compatible stream works."
     assert len(deltas) > 1
     sent_messages = sent_requests[0]["messages"]
+    assert sent_messages[0]["role"] == "system"
+    recipe = Path(__file__).resolve().parents[2] / "training/tutor_rl/prompts.py"
+    training_prompt = runpy.run_path(str(recipe))["TUTOR_SYSTEM"]
+    system_prompt = sent_messages[0]["content"]
+    assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
+    assert training_prompt.format(problem="See the student's message.") in system_prompt
+    assert "First turn" not in system_prompt
+    assert "worked-example (invocation only):" in system_prompt
+    assert "socratic-questioning (preloaded):" in system_prompt
+    assert [tool["function"]["name"] for tool in sent_requests[0]["tools"]] == [
+        "load_skill",
+        "create_study_document",
+    ]
+    assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
-        SYSTEM_PROMPT,
+        BASE_SYSTEM_PROMPT,
         "First turn",
         "Prior answer",
         "Second turn",
@@ -380,13 +632,177 @@ def test_closing_a_stream_cancels_an_active_model_request() -> None:
 
     async def receive_one_chunk_and_close() -> bytes:
         """Read one response event, then close it as if the browser pressed Stop."""
-        response = await endpoint(ChatRequest(messages=[user_message("Stop this response")]))
+        response = await endpoint(
+            ChatRequest(
+                messages=[user_message("Stop this response")],
+                unstable_assistantMessageId="reply",
+            ),
+            owner="test-owner",
+        )
         stream = response.body_iterator
         first_chunk = await anext(stream)
+        assert [id for id, _ in application.state.model_requests.values()] == ["reply"]
         await stream.aclose()
+        assert not application.state.model_requests
         return first_chunk
 
     first_chunk = asyncio.run(receive_one_chunk_and_close())
 
     assert "0:" in first_chunk
     assert model._was_cancelled
+
+
+@pytest.mark.parametrize("query", ["recent math news", ""])
+def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(query, monkeypatch):
+    """Exercise web search in the new graph and load old conversations containing skill traces."""
+    source = {"id": "ab12cd34", "title": "Math news", "url": "https://example.invalid/math"}
+
+    @tool(response_format="content_and_artifact")
+    def web_search(query: str):
+        """Search for math news."""
+        if not query:
+            raise ToolException("Provide a search query.")
+        return ("A result for the student's question.", [source])
+
+    monkeypatch.setattr("app.graph.make_web_search", lambda *args, **kwargs: web_search)
+    requests = []
+
+    def event(delta, finish_reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            arguments = json.dumps({"query": query})
+            events = [
+                event(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "load-1",
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": arguments[:8]},
+                            }
+                        ],
+                    }
+                ),
+                event(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"arguments": arguments[8:]},
+                            }
+                        ]
+                    }
+                ),
+                event({}, "tool_calls"),
+            ]
+        else:
+            answer = "Read the update [[web:ab12cd34]]." if query else "Let's try a hint."
+            events = [event({"content": answer}), event({}, "stop")]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        use_responses_api=False,
+        stream_usage=False,
+        streaming=True,
+        http_async_client=http_client,
+    )
+    client = TestClient(
+        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
+    )
+    response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
+
+    assert len(requests) == 2
+    assert requests[0]["tools"][0]["function"]["name"] == "web_search"
+    assert requests[0]["stop"] == ["<end_of_conversation>"]
+    messages = requests[1]["messages"]
+    assert [message["role"] for message in messages] == ["system", "user", "assistant", "tool"]
+    assert messages[-1]["tool_call_id"] == "load-1"
+    assert ("A result" if query else "Provide a search query.") in messages[-1]["content"]
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    expected = (
+        'Read the update [example.invalid](https://example.invalid/math "web-citation").'
+        if query
+        else ("Let's try a hint.")
+    )
+    assert "".join(deltas) == expected
+
+    events = [
+        (line[0], json.loads(line[2:]))
+        for line in response.text.splitlines()
+        if line.startswith(("b:", "c:", "a:"))
+    ]
+    assert [kind for kind, _ in events] == ["b", "c", "a"]
+    assert all(event["toolCallId"] == "load-1" for _, event in events)
+    assert events[0][1]["toolName"] == "web_search"
+    assert json.loads(events[1][1]["argsTextDelta"]) == {"query": query}
+    assert events[2][1].get("isError", False) == (not query)
+
+    # The runtime serializes traces into history; keep the next turn text-only for the model.
+    followup = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                user_message("Solve the equation"),
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool-call",
+                            "toolCallId": "load-1",
+                            "toolName": "load_skill",
+                            "input": {"name": "worked-example"},
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "content": [
+                        {
+                            "type": "tool-result",
+                            "toolCallId": "load-1",
+                            "toolName": "load_skill",
+                            "output": {"type": "json", "value": {"loaded": True}},
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "The answer is x = 4."}],
+                },
+                user_message("Why?"),
+            ]
+        },
+    )
+    assert followup.status_code == 200
+    assert [message["role"] for message in requests[-1]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    asyncio.run(http_client.aclose())

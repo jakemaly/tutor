@@ -19,9 +19,9 @@ def create_chat_model(settings: Settings) -> BaseChatModel:
         base_url=settings.llm_base_url,
         # An empty callable lets the OpenAI client omit auth without a placeholder token.
         api_key=api_key or (lambda: ""),
-        # Use the widely supported Chat Completions endpoint and avoid extra usage calls.
+        # Ask for counts on the final stream chunk when tracing is configured.
         use_responses_api=False,
-        stream_usage=False,
+        stream_usage=bool(settings.langfuse_public_key and settings.langfuse_secret_key),
         # Streaming is what lets the browser render text before the full answer is complete.
         streaming=True,
     )
