@@ -3,7 +3,7 @@
 Usage (from the repository root; see docs/cold-start-benchmark.md):
 
     python deployment/cold_start_benchmark.py run --label baseline --trials 3
-    python deployment/cold_start_benchmark.py report docs/cold-start-results/*.json
+    python deployment/cold_start_benchmark.py report outputs/cold-start/*.json
 
 `run` places a local timing relay between the backend and Modal. The client and relay share
 one monotonic clock. Container events come from the app logs and are aligned by wall clock.
@@ -693,7 +693,7 @@ def main() -> None:
     run_parser.add_argument("--settle", type=float, default=10, help="Seconds after scale-down")
     run_parser.add_argument("--log-delay", type=float, default=20, help="Seconds before log fetch")
     run_parser.add_argument("--exclude-task", action="append", help="Task IDs seen earlier")
-    run_parser.add_argument("--out", default=str(ROOT / "docs" / "cold-start-results"))
+    run_parser.add_argument("--out", default=str(ROOT / "outputs" / "cold-start"))
     run_parser.set_defaults(handler=run)
     report_parser = commands.add_parser("report", help="Summarize saved trials")
     report_parser.add_argument("files", nargs="+")
