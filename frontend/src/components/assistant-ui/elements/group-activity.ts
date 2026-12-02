@@ -1,5 +1,11 @@
 // Follow-up suggestions render as buttons below the reply, not inside the tool activity group.
-const UNGROUPED_TOOLS = new Set(["suggest_next_prompts"]);
+const UNGROUPED_TOOLS = new Set([
+  "suggest_next_prompts",
+  "present_study_element",
+  "present_study_elements",
+  "present_html_preview",
+  "create_study_document",
+]);
 
 export function groupAdjacentTools(parts: readonly { type: string; toolName?: string }[]) {
   const groups: { groupKey: string | undefined; indices: number[] }[] = [];

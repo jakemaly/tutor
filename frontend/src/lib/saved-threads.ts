@@ -113,6 +113,22 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
     await this.change({ operation: "delete", ids: items.map(({ message }) => message.id) });
   }
 
+  async unstable_copy(
+    branch: Parameters<NonNullable<ThreadHistoryAdapter["unstable_copy"]>>[0],
+    messageIds: Parameters<NonNullable<ThreadHistoryAdapter["unstable_copy"]>>[1],
+  ) {
+    await Promise.all(
+      messageIds.map(async (messageId) => {
+        const index = branch.findIndex((message) => message.id === messageId);
+        if (index < 0) throw new Error("Could not save an updated conversation message.");
+        await this.update({
+          message: branch[index],
+          parentId: index === 0 ? null : branch[index - 1].id,
+        });
+      }),
+    );
+  }
+
   private async change(body: object) {
     // The first append can run before the remote ID has propagated to the view.
     const id = this.getThreadId() ?? await this.initialize();

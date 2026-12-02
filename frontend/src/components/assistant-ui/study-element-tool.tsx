@@ -71,9 +71,9 @@ function isStudyElement(value: unknown): value is StudyElement {
   if (element.kind === "true_false") {
     return (
       optionIds.length === 2 &&
-      new Set(element.options.map((option) => option.label.toLowerCase())).size === 2 &&
-      element.options.some((option) => option.label.toLowerCase() === "true") &&
-      element.options.some((option) => option.label.toLowerCase() === "false") &&
+      new Set(element.options.map((option) => option.label.trim().toLowerCase())).size === 2 &&
+      element.options.some((option) => option.label.trim().toLowerCase() === "true") &&
+      element.options.some((option) => option.label.trim().toLowerCase() === "false") &&
       correctIds.length === 1
     );
   }
@@ -93,11 +93,17 @@ function isStudySet(value: unknown): value is StudySetArgs {
   );
 }
 
-const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
+const StudyItem: FC<{
+  element: StudyElement;
+  recordInteraction?: (input: { type: "action"; payload: unknown }) => Promise<void>;
+  elementIndex: number;
+}> = ({ element, recordInteraction, elementIndex }) => {
   const id = useId();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [flipped, setFlipped] = useState(false);
   const [graded, setGraded] = useState<boolean | null>(null);
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [savingAnswer, setSavingAnswer] = useState(false);
   const isMultiSelect = element.kind === "multi_select";
   const correctIds = element.correct_option_ids ?? [];
 
@@ -112,8 +118,31 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
     });
   };
 
-  const submitAnswer = () => {
+  const submitAnswer = async () => {
     if (!selectedIds.length || graded !== null) return;
+    setSavingAnswer(true);
+    setSubmissionError(null);
+    try {
+      if (!recordInteraction) {
+        throw new Error("Your answer could not be saved to this conversation.");
+      }
+      await recordInteraction({
+        type: "action",
+        payload: {
+          study_element_index: elementIndex,
+          selected_option_ids: selectedIds,
+        },
+      });
+    } catch (cause) {
+      setSubmissionError(
+        cause instanceof Error
+          ? cause.message
+          : "Your answer could not be saved to this conversation.",
+      );
+      return;
+    } finally {
+      setSavingAnswer(false);
+    }
     const selected = new Set(selectedIds);
     setGraded(
       selected.size === correctIds.length &&
@@ -126,7 +155,11 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
       <button
         type="button"
         className={`study-flashcard${flipped ? " is-flipped" : ""}`}
-        aria-label={flipped ? "Show flashcard question" : "Reveal flashcard answer"}
+        aria-label={
+          flipped
+            ? `Answer: ${element.options[0].label}. Show flashcard question`
+            : `Question: ${element.question}. Reveal flashcard answer`
+        }
         aria-pressed={flipped}
         onClick={() => setFlipped((value) => !value)}
       >
@@ -163,7 +196,7 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
                 name={id}
                 value={option.id}
                 checked={selectedIds.includes(option.id)}
-                disabled={graded !== null}
+                        disabled={graded !== null || savingAnswer}
                 onChange={() => toggleOption(option.id)}
               />
               <span>{option.label}</span>
@@ -174,10 +207,10 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
       <button
         type="button"
         className="study-submit"
-        disabled={!selectedIds.length || graded !== null}
+        disabled={!selectedIds.length || graded !== null || savingAnswer}
         onClick={submitAnswer}
       >
-        {graded === null ? "Check answer" : "Answer checked"}
+        {graded === null ? (savingAnswer ? "Saving answer…" : "Check answer") : "Answer checked"}
       </button>
       {graded !== null && (
         <div
@@ -197,6 +230,7 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
           {element.explanation && <p>{element.explanation}</p>}
         </div>
       )}
+      {submissionError && <p className="study-tool-error" role="alert">{submissionError}</p>}
     </div>
   );
 };
@@ -204,7 +238,7 @@ const StudyItem: FC<{ element: StudyElement }> = ({ element }) => {
 const StudyElementTool: ToolCallMessagePartComponent<
   StudyElement,
   PresentedResult
-> = ({ args, status }) => {
+> = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
   if (status.type === "incomplete" && status.reason === "error") {
     return (
       <p className="study-tool-error" role="alert">
@@ -218,7 +252,7 @@ const StudyElementTool: ToolCallMessagePartComponent<
 
   return (
     <section className="study-element">
-      <StudyItem element={args} />
+      <StudyItem element={args} recordInteraction={recordInteraction} elementIndex={0} />
     </section>
   );
 };
@@ -226,7 +260,7 @@ const StudyElementTool: ToolCallMessagePartComponent<
 const StudySetTool: ToolCallMessagePartComponent<
   StudySetArgs,
   PresentedResult
-> = ({ args, status }) => {
+> = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
   const [activeIndex, setActiveIndex] = useState(0);
 
   if (status.type === "incomplete" && status.reason === "error") {
@@ -250,7 +284,7 @@ const StudySetTool: ToolCallMessagePartComponent<
       </header>
       {args.elements.map((element, index) => (
         <div key={`${index}-${element.question}`} hidden={activeIndex !== index}>
-          <StudyItem element={element} />
+          <StudyItem element={element} recordInteraction={recordInteraction} elementIndex={index} />
         </div>
       ))}
       <nav className="study-set-navigation" aria-label="Study set cards">

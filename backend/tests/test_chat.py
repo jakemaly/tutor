@@ -21,6 +21,7 @@ from pydantic import PrivateAttr
 from pypdf import PdfWriter
 
 from app.attachment_store import MemoryAttachments
+from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import BASE_SYSTEM_PROMPT, create_graph
@@ -157,8 +158,8 @@ def test_streams_incremental_text_and_uses_the_full_supplied_history() -> None:
     ]
 
 
-def test_study_tool_traces_are_omitted_but_answer_submissions_remain_learner_turns() -> None:
-    """Tool UI metadata does not pollute model history, while selections remain explicit."""
+def test_study_question_and_submitted_answer_are_preserved_in_model_history() -> None:
+    """The next turn receives the study prompt, key, and learner's selected answer."""
     messages = _messages_for_graph(
         [
             user_message("Quiz me on photosynthesis."),
@@ -173,7 +174,24 @@ def test_study_tool_traces_are_omitted_but_answer_submissions_remain_learner_tur
                         "input": {
                             "kind": "mcq",
                             "question": "Where does photosynthesis occur?",
-                            "options": [{"id": "a", "label": "Chloroplast"}],
+                            "options": [
+                                {"id": "a", "label": "Chloroplast"},
+                                {"id": "b", "label": "Mitochondrion"},
+                            ],
+                            "correct_option_ids": ["a"],
+                            "explanation": "Photosynthesis takes place in chloroplasts.",
+                        },
+                        "unstable_interactions": {
+                            "entries": [
+                                {
+                                    "type": "action",
+                                    "occurredAt": 1,
+                                    "payload": {
+                                        "study_element_index": 0,
+                                        "selected_option_ids": ["b"],
+                                    },
+                                }
+                            ]
                         },
                     },
                 ],
@@ -189,18 +207,72 @@ def test_study_tool_traces_are_omitted_but_answer_submissions_remain_learner_tur
                     }
                 ],
             },
-            {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "Your turn."}],
-            },
-            user_message(
-                "Study question: Where does photosynthesis occur?\nSelected option IDs: a"
-            ),
+            user_message("Why is B correct?"),
         ]
     )
 
-    assert [message.type for message in messages] == ["human", "ai", "ai", "human"]
-    assert messages[-1].content.endswith("Selected option IDs: a")
+    history = "\n".join(str(message.content) for message in messages)
+    assert "Where does photosynthesis occur?" in history
+    assert "Correct answer: Chloroplast" in history
+    assert "Explanation: Photosynthesis takes place in chloroplasts." in history
+    assert "Selected answers: Mitochondrion" in history
+    assert "Result: incorrect." in history
+    assert messages[-1].content == "Why is B correct?"
+
+
+def test_chat_completes_with_a_recorded_study_answer_in_history() -> None:
+    """Replaying a submitted study response through the chat endpoint still streams a reply."""
+    model = RecordingFakeChatModel(responses=["Because the discriminant is positive."])
+    client = TestClient(create_app(settings=configured_settings(), model=model))
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                user_message("Quiz me on the quadratic formula."),
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool-call",
+                            "toolCallId": "quadratic-1",
+                            "toolName": "present_study_element",
+                            "input": {
+                                "kind": "mcq",
+                                "question": "Which discriminant gives two real roots?",
+                                "options": [
+                                    {"id": "a", "label": "b² - 4ac > 0"},
+                                    {"id": "b", "label": "b² - 4ac < 0"},
+                                ],
+                                "correct_option_ids": ["a"],
+                            },
+                            "unstable_interactions": {
+                                "entries": [
+                                    {
+                                        "type": "action",
+                                        "occurredAt": 1,
+                                        "payload": {
+                                            "study_element_index": 0,
+                                            "selected_option_ids": ["b"],
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+                user_message("Why is B correct?"),
+                {"role": "assistant", "content": []},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "Because the discriminant is positive."
+    history = "\n".join(str(message.content) for message in model._seen_messages[0])
+    assert "Which discriminant gives two real roots?" in history
+    assert "Selected answers: b² - 4ac < 0" in history
+    assert "Result: incorrect." in history
 
 
 def test_empty_assistant_placeholder_is_removed_but_nonempty_history_is_kept() -> None:
@@ -900,6 +972,33 @@ def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     assert history[-1].content == "Latest question"
     # System prompt + handoff + the last three messages kept verbatim.
     assert len(history) == 5
+
+
+def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> None:
+    """Compacted conversation history does not replace the original attached source."""
+    source_text = "Distinctive source sentence: the blue enzyme binds substrate X."
+    messages = [
+        HumanMessage("Earlier question " + "x" * 500),
+        HumanMessage(
+            source_text,
+            additional_kwargs={"attachment_source": True},
+        ),
+        HumanMessage("What did the document say about enzyme X?"),
+    ]
+    settings = configured_settings(context_budget_tokens=100, compaction_keep_recent=1)
+
+    compacted = asyncio.run(
+        compact_messages(FakeListChatModel(responses=["Older chat summary"]), messages, settings)
+    )
+
+    source_messages = [
+        message
+        for message in compacted
+        if message.additional_kwargs.get("attachment_source") is True
+    ]
+    assert len(source_messages) == 1
+    assert source_messages[0].content == source_text
+    assert any("Older chat summary" in str(message.content) for message in compacted)
 
 
 def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
