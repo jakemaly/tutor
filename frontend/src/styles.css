@@ -127,7 +127,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .new-chat-button:hover { background: var(--color-surface-hover); }
 .new-chat-button:focus-visible,
 .error-dismiss:focus-visible,
-.aui-prompt-row button:focus-visible {
+.aui-prompt-row button:focus-visible,
+.aui-followup-suggestions button:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -185,7 +186,14 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-prompt-suggestions { flex-direction: column; }
 .aui-prompt-row { flex-wrap: wrap; }
-.aui-prompt-row button {
+.aui-followup-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.aui-prompt-row button,
+.aui-followup-suggestions button {
   min-height: 36px;
   padding: 7px 12px;
   border: 1px solid var(--color-border-subtle);
@@ -195,7 +203,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   font-size: var(--type-size-prompt);
   line-height: var(--type-line-prompt);
 }
-.aui-prompt-row button:hover {
+.aui-prompt-row button:hover,
+.aui-followup-suggestions button:hover {
   border-color: var(--color-border-accent-hover);
   background: var(--color-surface-accent-hover);
   color: var(--color-text-accent-hover);

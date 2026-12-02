@@ -46,12 +46,13 @@ from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
+from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = {"load_skill", "web_search", STUDY_DOCUMENT_TOOL}
+UI_ONLY_TOOLS = {"load_skill", "web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
 
@@ -354,9 +355,10 @@ async def _stream_graph(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     on_text=None,
-) -> None:
+) -> str:
     """Forward cited answer text and tool status, keeping skill text and file bytes server-side."""
     calls: dict[str, tuple[str, Any]] = {}
+    reply_parts: list[str] = []
     pending = ""
     cited_links: list[str] = []
     ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
@@ -393,6 +395,7 @@ async def _stream_graph(
                 if isinstance(chunk, AIMessageChunk):
                     text = _text_from_chunk(chunk)
                     if text:
+                        reply_parts.append(text)
                         append_text(text)
             elif mode == "updates":
                 for update in payload.values():
@@ -441,6 +444,19 @@ async def _stream_graph(
                 _finish_tool(name, tool, None, failed=True)
             except Exception:
                 logger.exception("Could not close tool call %s", name)
+    return "".join(reply_parts)
+
+
+async def _add_suggestions(
+    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+) -> None:
+    """Attach optional follow-up prompts as a UI-only tool call after the reply."""
+    prompts = await suggest_next_prompts(model, messages, reply)
+    if not prompts or controller.is_cancelled:
+        return
+    tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
+    tool.append_args_text(json.dumps({"prompts": prompts}))
+    tool.set_response({"shown": True})
 
 
 def create_app(
@@ -465,6 +481,7 @@ def create_app(
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
+    app.state.model = model
     app.state.artifacts = artifacts
     threads = (
         PostgresThreads(app_settings.database_url.get_secret_value())
@@ -632,8 +649,10 @@ def create_app(
                     detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
                 )
             # Build lazily so health/UI still work without credentials, then reuse the graph.
-            selected_graph = create_graph(create_chat_model(app_settings), app_settings, artifacts)
+            chat_model = create_chat_model(app_settings)
+            selected_graph = create_graph(chat_model, app_settings, artifacts)
             app.state.graph = selected_graph
+            app.state.model = chat_model
 
         allowed_source_ids = _source_ids_from_messages(request.messages)
         sources = {}
@@ -665,7 +684,7 @@ def create_app(
 
             with chat_turn(tracer, request.thread_id) as span:
                 try:
-                    await _stream_graph(
+                    reply = await _stream_graph(
                         selected_graph,
                         input_messages,
                         controller,
@@ -675,6 +694,8 @@ def create_app(
                     )
                     if controller.is_cancelled:
                         outcome = "cancelled"
+                    elif app_settings.suggested_prompts_enabled:
+                        await _add_suggestions(app.state.model, input_messages, reply, controller)
                 except asyncio.CancelledError:
                     # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"

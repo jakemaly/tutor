@@ -45,6 +45,8 @@ def configured_settings(**overrides: object) -> Settings:
     defaults: dict[str, object] = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
+        # Off by default so tests that count model calls are unaffected; suggestion tests opt in.
+        "suggested_prompts_enabled": False,
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)
@@ -806,3 +808,72 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
         "user",
     ]
     asyncio.run(http_client.aclose())
+
+
+def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
+    """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
+    model = FakeListChatModel(
+        responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
+    )
+    settings = configured_settings(suggested_prompts_enabled=True)
+    client = TestClient(create_app(settings=settings, model=model))
+
+    response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
+
+    assert response.status_code == 200
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "What rule applies here?"
+    assert "suggest_next_prompts" in response.text
+    assert "Give me a hint" in response.text and "Check my answer" in response.text
+
+
+def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
+    """An empty list or unparsable output adds nothing to the stream."""
+    for output in ["[]", "Sure! Here are some ideas."]:
+        model = FakeListChatModel(responses=["Hi there!", output])
+        settings = configured_settings(suggested_prompts_enabled=True)
+        client = TestClient(create_app(settings=settings, model=model))
+
+        response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
+
+        assert response.status_code == 200
+        assert "suggest_next_prompts" not in response.text
+
+
+def test_suggestion_parser_caps_count_and_length() -> None:
+    """At most three distinct, short prompts are kept."""
+    from app.suggestions import _parse
+
+    long = "x" * 200
+    assert _parse('["a", "b", "a", "c", "d"]') == ["a", "b", "c"]
+    assert _parse(f'["ok", "{long}", 5]') == ["ok"]
+    assert _parse("no list here") == []
+
+
+def test_suggestion_tool_parts_are_dropped_from_history() -> None:
+    """Follow-up prompt parts from earlier replies are not sent back to the model."""
+    messages = _messages_for_graph(
+        [
+            user_message("Question"),
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Earlier reply"},
+                    {
+                        "type": "tool-call",
+                        "toolCallId": "suggest-1",
+                        "toolName": "suggest_next_prompts",
+                        "args": {"prompts": ["Give me a hint"]},
+                        "result": {"shown": True},
+                    },
+                ],
+            },
+            user_message("Give me a hint"),
+        ]
+    )
+
+    assert [message.content for message in messages] == [
+        "Question",
+        "Earlier reply",
+        "Give me a hint",
+    ]
