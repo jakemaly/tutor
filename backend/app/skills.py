@@ -42,10 +42,12 @@ def discover_skills(directory: Path = SKILLS_DIR) -> dict[str, Skill]:
     return skills
 
 
-def build_system_prompt(skills: dict[str, Skill] | None = None) -> str:
+def build_system_prompt(
+    skills: dict[str, Skill] | None = None, base_prompt: str = BASE_PROMPT
+) -> str:
     """Expose every description, but only preload bodies with preload: true."""
     skills = discover_skills() if skills is None else skills
-    sections = [BASE_PROMPT, "Available skills:"]
+    sections = [base_prompt, "Available skills:"]
     sections.extend(
         f"- {name} ({'preloaded' if skill.preload else 'invocation only'}): {skill.description}"
         for name, skill in skills.items()

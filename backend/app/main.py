@@ -31,6 +31,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.artifacts import ArtifactBackend, ArtifactStore
 from app.attachment_store import (
     AttachmentStore,
     BlobAttachments,
@@ -40,19 +41,29 @@ from app.attachment_store import (
 from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
-from app.graph import create_graph
+from app.graph import create_graph, is_tool_call_rejection
 from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
+from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
+from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = {"load_skill", "web_search"}
+UI_ONLY_TOOLS = {"load_skill", "web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
+
+
+MODEL_FAILURE_MESSAGE = (
+    "The model request failed. Check LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, and the backend logs."
+)
+TOOL_REJECTION_MESSAGE = (
+    "The model could not produce a valid document. Try again, or ask for something shorter."
+)
 
 
 class ChatRequest(BaseModel):
@@ -72,7 +83,7 @@ def _message_text(message: dict[str, Any]) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        # Skill traces are display metadata, not model history or executable client tools.
+        # Tool traces are display metadata, not model history or executable client tools.
         if message.get("role") == "assistant":
             content = [
                 part
@@ -313,6 +324,17 @@ def _text_from_chunk(chunk: AIMessageChunk) -> str:
     return ""
 
 
+def _finish_tool(name: str, tool: Any, artifact: Any, failed: bool) -> None:
+    """Send a display-only tool's final state: artifact metadata or load status, never bytes."""
+    if name == STUDY_DOCUMENT_TOOL:
+        # Artifact metadata only: id, URL, title, outline. Never file bytes.
+        usable = not failed and isinstance(artifact, dict)
+        result = artifact if usable else {"error": "The document could not be created."}
+        tool.set_response(result, is_error=not usable)
+    else:
+        tool.set_response({"loaded": not failed}, is_error=failed)
+
+
 def _render_web_markers(text: str, web_sources: dict[str, dict[str, str]]) -> str:
     """Turn [[web:ID]] into a link, but only for sources returned in this run."""
 
@@ -334,9 +356,10 @@ async def _stream_graph(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     on_text=None,
-) -> None:
-    """Forward cited answer text and skill-call status, keeping skill instructions server-side."""
-    calls = {}
+) -> str:
+    """Forward cited answer text and tool status, keeping skill text and file bytes server-side."""
+    calls: dict[str, tuple[str, Any]] = {}
+    reply_parts: list[str] = []
     pending = ""
     cited_links: list[str] = []
     ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
@@ -362,65 +385,105 @@ async def _stream_graph(
                 on_text()
             controller.append_text(complete)
 
-    async for mode, payload in graph.astream(
-        {"messages": messages}, stream_mode=["messages", "updates"]
-    ):
-        if controller.is_cancelled:
-            break
-        if mode == "messages":
-            chunk, _metadata = payload
-            if isinstance(chunk, AIMessageChunk):
-                text = _text_from_chunk(chunk)
-                if text:
-                    append_text(text)
-        elif mode == "updates":
-            for update in payload.values():
-                for message in update.get("messages", []):
-                    if isinstance(message, AIMessage):
-                        for call in message.tool_calls:
-                            if call["name"] in UI_ONLY_TOOLS:
-                                tool = await controller.add_tool_call(call["name"], call["id"])
-                                tool.append_args_text(json.dumps(call["args"]))
-                                calls[call["id"]] = tool
-                    elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
-                        failed = message.status == "error"
-                        if message.name == "web_search":
-                            artifact = (
-                                message.artifact if isinstance(message.artifact, list) else []
-                            )
-                            for source in artifact:
-                                existing = web_sources.get(source["id"])
-                                if existing is None or existing["url"] == source["url"]:
-                                    web_sources[source["id"]] = source
-                            response = {
-                                "results": [
-                                    {"title": s["title"], "url": s["url"]} for s in artifact
-                                ],
-                                "skipped": message.artifact is None and not failed,
-                            }
-                        else:
-                            response = {"loaded": not failed}
-                        calls.pop(message.tool_call_id).set_response(response, is_error=failed)
+    try:
+        async for mode, payload in graph.astream(
+            {"messages": messages}, stream_mode=["messages", "updates"]
+        ):
+            if controller.is_cancelled:
+                break
+            if mode == "messages":
+                chunk, _metadata = payload
+                if isinstance(chunk, AIMessageChunk):
+                    text = _text_from_chunk(chunk)
+                    if text:
+                        reply_parts.append(text)
+                        append_text(text)
+            elif mode == "updates":
+                for update in payload.values():
+                    for message in update.get("messages", []):
+                        if isinstance(message, AIMessage):
+                            for call in message.tool_calls:
+                                if call["name"] in UI_ONLY_TOOLS:
+                                    tool = await controller.add_tool_call(call["name"], call["id"])
+                                    # The document body is large and not needed by the browser.
+                                    args = (
+                                        {"format": call["args"].get("format")}
+                                        if call["name"] == STUDY_DOCUMENT_TOOL
+                                        else call["args"]
+                                    )
+                                    tool.append_args_text(json.dumps(args))
+                                    calls[call["id"]] = (call["name"], tool)
+                        elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
+                            name, tool = calls.pop(message.tool_call_id)
+                            failed = message.status == "error"
+                            if name == "web_search":
+                                artifact = (
+                                    message.artifact if isinstance(message.artifact, list) else []
+                                )
+                                for source in artifact:
+                                    existing = web_sources.get(source["id"])
+                                    if existing is None or existing["url"] == source["url"]:
+                                        web_sources[source["id"]] = source
+                                tool.set_response(
+                                    {
+                                        "results": [
+                                            {"title": s["title"], "url": s["url"]} for s in artifact
+                                        ],
+                                        "skipped": message.artifact is None and not failed,
+                                    },
+                                    is_error=failed,
+                                )
+                            else:
+                                _finish_tool(name, tool, message.artifact, failed)
+        append_text("", final=True)
+        if cited_links:
+            controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
+    finally:
+        # A failed or cancelled run must not leave a tool card spinning forever.
+        for name, tool in calls.values():
+            try:
+                _finish_tool(name, tool, None, failed=True)
+            except Exception:
+                logger.exception("Could not close tool call %s", name)
+    return "".join(reply_parts)
 
-    append_text("", final=True)
-    if cited_links:
-        controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
+
+async def _add_suggestions(
+    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+) -> None:
+    """Attach optional follow-up prompts as a UI-only tool call after the reply."""
+    prompts = await suggest_next_prompts(model, messages, reply)
+    if not prompts or controller.is_cancelled:
+        return
+    tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
+    tool.append_args_text(json.dumps({"prompts": prompts}))
+    tool.set_response({"shown": True})
 
 
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
+    artifacts: ArtifactBackend | None = None,
     attachment_store: AttachmentStore | None = None,
 ) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
+    if artifacts is None:
+        artifacts = ArtifactStore()
+        if os.environ.get("VERCEL"):
+            logger.warning(
+                "Generated documents are kept in this instance's memory, but this deployment "
+                "may run several instances, so downloads can 404. Pass a shared store to "
+                "create_app(artifacts=...); see docs/study-documents.md."
+            )
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
-    graph = create_graph(model, app_settings) if model is not None else None
+    graph = create_graph(model, app_settings, artifacts) if model is not None else None
 
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
     app.state.model = model
+    app.state.artifacts = artifacts
     threads = (
         PostgresThreads(app_settings.database_url.get_secret_value())
         if app_settings.database_url
@@ -491,6 +554,24 @@ def create_app(
             "status": "ok",
             "model_configured": app_settings.model_configured or model is not None,
         }
+
+    @app.get("/api/artifacts/{artifact_id}")
+    async def artifact(artifact_id: str, inline: bool = False) -> Response:
+        """Serve a generated file by its unguessable id until it expires."""
+        found = artifacts.get(artifact_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="This file has expired. Ask for it again.")
+        # Only PDFs are safe to display in the page; Word files always download.
+        disposition = "inline" if inline and found.media_type == "application/pdf" else "attachment"
+        return Response(
+            found.data,
+            media_type=found.media_type,
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{found.filename}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.put("/api/attachments/{source_id}")
     async def upload_attachment(source_id: str, request: Request, owner: Owner) -> dict[str, Any]:
@@ -570,7 +651,7 @@ def create_app(
                 )
             # Build lazily so health/UI still work without credentials, then reuse the graph.
             chat_model = create_chat_model(app_settings)
-            selected_graph = create_graph(chat_model, app_settings)
+            selected_graph = create_graph(chat_model, app_settings, artifacts)
             app.state.graph = selected_graph
             app.state.model = chat_model
 
@@ -589,6 +670,7 @@ def create_app(
         request_token = uuid4().hex
 
         async def run(controller: RunController) -> None:
+            """Forward graph text to the stream and translate failures into safe UI errors."""
             app.state.model_requests[request_token] = (
                 request.unstable_assistantMessageId,
                 time.time(),
@@ -607,7 +689,7 @@ def create_app(
                     graph_messages = await compact_messages(
                         app.state.model, input_messages, app_settings
                     )
-                    await _stream_graph(
+                    reply = await _stream_graph(
                         selected_graph,
                         graph_messages,
                         controller,
@@ -617,16 +699,21 @@ def create_app(
                     )
                     if controller.is_cancelled:
                         outcome = "cancelled"
+                    elif app_settings.suggested_prompts_enabled:
+                        await _add_suggestions(app.state.model, input_messages, reply, controller)
                 except asyncio.CancelledError:
+                    # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"
                     raise
                 except Exception as error:
                     outcome = "error"
+                    # Keep provider details out of logs; the browser gets an actionable message.
                     logger.error("Chat model request failed (%s)", type(error).__name__)
                     report_error(error_client, "chat", error)
                     controller.add_error(
-                        "The model request failed. Check LLM_BASE_URL, LLM_MODEL, "
-                        "LLM_API_KEY, and the backend logs."
+                        TOOL_REJECTION_MESSAGE
+                        if is_tool_call_rejection(error)
+                        else MODEL_FAILURE_MESSAGE
                     )
                 finally:
                     app.state.model_requests.pop(request_token, None)

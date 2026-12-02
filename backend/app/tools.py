@@ -9,7 +9,6 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import ToolException, tool
 from langgraph.prebuilt import InjectedState
 
-MAX_RESULTS = 5
 MAX_SNIPPET_CHARS = 300
 
 

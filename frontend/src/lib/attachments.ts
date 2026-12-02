@@ -79,7 +79,7 @@ async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
   if (failure) throw failure;
 }
 
-export const attachmentAdapter: AttachmentAdapter = {
+export const attachmentAdapter = {
   accept: "application/pdf,image/jpeg,image/png,image/webp",
 
   async *add({ file }) {
@@ -162,4 +162,14 @@ export const attachmentAdapter: AttachmentAdapter = {
     });
     if (!response.ok) throw new Error("Could not remove the uploaded attachment.");
   },
-};
+} satisfies AttachmentAdapter;
+
+export async function uploadAttachment(file: File): Promise<CompleteAttachment> {
+  let uploaded: PendingAttachment | undefined;
+  for await (const attachment of attachmentAdapter.add({ file })) uploaded = attachment;
+  if (!uploaded) throw new Error("Upload failed. Please try again.");
+  if (uploaded.status.type === "incomplete") {
+    throw new Error(uploaded.status.message || "Upload failed. Please try again.");
+  }
+  return attachmentAdapter.send(uploaded);
+}

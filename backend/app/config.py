@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     context_budget_tokens: int = 24000
     # Number of newest messages always sent verbatim when compacting.
     compaction_keep_recent: int = 6
+    # Offer up to three one-tap follow-up prompts after each tutor reply.
+    suggested_prompts_enabled: bool = True
 
     @property
     def model_configured(self) -> bool:
