@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     langfuse_base_url: str | None = None
     sentry_dsn: SecretStr | None = None
 
+    # Older turns are summarized when the history exceeds this many (approximate) tokens.
+    context_budget_tokens: int = 24000
+    # Number of newest messages always sent verbatim when compacting.
+    compaction_keep_recent: int = 6
     # Offer up to three one-tap follow-up prompts after each tutor reply.
     suggested_prompts_enabled: bool = True
 

@@ -38,6 +38,7 @@ from app.attachment_store import (
     MemoryAttachments,
     UnavailableAttachments,
 )
+from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import create_graph, is_tool_call_rejection
@@ -684,9 +685,13 @@ def create_app(
 
             with chat_turn(tracer, request.thread_id) as span:
                 try:
+                    # Summarize older turns when over budget; the visible transcript is unchanged.
+                    graph_messages = await compact_messages(
+                        app.state.model, input_messages, app_settings
+                    )
                     reply = await _stream_graph(
                         selected_graph,
-                        input_messages,
+                        graph_messages,
                         controller,
                         sources,
                         allowed_source_ids,
