@@ -93,7 +93,13 @@ def test_tool_call_creates_a_downloadable_pdf_without_bytes_in_the_stream() -> N
     response = client.post("/api/chat", json={"messages": [user_message("Make this a PDF")]})
 
     names = {tool["function"]["name"] for tool in requests[0]["tools"]}
-    assert names == {"load_skill", "create_study_document"}
+    assert names == {
+        "load_skill",
+        "create_study_document",
+        "present_study_element",
+        "present_study_elements",
+        "present_html_preview",
+    }
     kinds = tool_events(response.text)
     assert [kind for kind, _ in kinds] == ["b", "c", "a"]
     assert json.loads(kinds[1][1]["argsTextDelta"]) == {"format": "pdf"}
