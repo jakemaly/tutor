@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from langchain_core.tools import ToolException
 
+from app.graph import SYSTEM_PROMPT
 from app.skills import SKILLS_DIR, build_system_prompt, discover_skills, make_load_skill
 
 
