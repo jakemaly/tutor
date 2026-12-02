@@ -59,6 +59,8 @@ def _transcript(messages: list[BaseMessage]) -> str:
 
 def _trim(messages: list[BaseMessage], budget: int) -> list[BaseMessage]:
     """Fallback: keep the newest messages that fit, starting on a user turn."""
+    if budget <= 0:
+        return messages[_split_index(messages, 1) :]
     trimmed = trim_messages(
         messages,
         max_tokens=budget,
@@ -70,6 +72,10 @@ def _trim(messages: list[BaseMessage], budget: int) -> list[BaseMessage]:
     return trimmed or messages[_split_index(messages, 1) :]
 
 
+def _is_source_context(message: BaseMessage) -> bool:
+    return message.additional_kwargs.get("attachment_source") is True
+
+
 async def compact_messages(
     model: BaseChatModel, messages: list[BaseMessage], settings: Settings
 ) -> list[BaseMessage]:
@@ -78,11 +84,17 @@ async def compact_messages(
     if budget <= 0 or count_tokens_approximately(messages) <= budget:
         return messages
 
-    split = _split_index(messages, settings.compaction_keep_recent)
-    if split == 0:
-        return _trim(messages, budget)
+    source_context = [message for message in messages if _is_source_context(message)]
+    conversation = [message for message in messages if not _is_source_context(message)]
+    if not conversation:
+        return source_context
 
-    older, recent = messages[:split], messages[split:]
+    conversation_budget = max(0, budget - count_tokens_approximately(source_context))
+    split = _split_index(conversation, settings.compaction_keep_recent)
+    if split == 0:
+        return [*source_context, *_trim(conversation, conversation_budget)]
+
+    older, recent = conversation[:split], conversation[split:]
     try:
         # A plain call outside the graph, so the summary is never streamed to the learner.
         summary = await model.ainvoke(
@@ -90,7 +102,7 @@ async def compact_messages(
         )
     except Exception:
         logger.warning("Context compaction failed; trimming history instead", exc_info=True)
-        return _trim(messages, budget)
+        return [*source_context, *_trim(conversation, conversation_budget)]
 
     handoff = HumanMessage(f"{HANDOFF_LABEL}\n\n{summary.text}")
-    return [handoff, *recent]
+    return [handoff, *source_context, *recent]

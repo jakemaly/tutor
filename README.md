@@ -33,6 +33,10 @@ The chat accepts PDF, JPEG, PNG, and WebP files up to 10 MB. PDFs are text-extra
 
 Open **Whiteboard** in the top bar to get a single-user [tldraw](https://tldraw.dev) canvas, saved in the browser. Select shapes, type a question, and choose **Ask tutor**: the selection is sent to the chat as a PNG attachment, with any text from the selected shapes, so the model must support vision. The tutor can only read the board, not change it. tldraw needs a license key in production builds; add `VITE_TLDRAW_LICENSE_KEY` to the root `.env` (and to the build environment when deploying). Local development works without one.
 
+## Study elements and previews
+
+Ask for a flashcard, multiple-choice, true/false, or multi-select question to get an interactive native study element. Submitted choices are graded inline; requests for multiple items appear together in a navigable study deck. HTML previews are available only when requested and render in Safe Content Frame, isolated from the app's DOM and origin.
+
 ## Checks
 
 To add tutor skills or preview the exact model system prompt, see [Authoring tutor skills](docs/skills.md).

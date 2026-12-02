@@ -51,9 +51,15 @@ from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
+BACKEND_TOOL_NAMES = {
+    "load_skill",
+    "present_study_element",
+    "present_study_elements",
+    "present_html_preview",
+}
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = {"load_skill", "web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
+UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
 
@@ -64,6 +70,11 @@ MODEL_FAILURE_MESSAGE = (
 TOOL_REJECTION_MESSAGE = (
     "The model could not produce a valid document. Try again, or ask for something shorter."
 )
+
+
+def _is_backend_tool_name(value: object) -> bool:
+    """Match only known tool names without hashing untrusted input values."""
+    return isinstance(value, str) and value in UI_ONLY_TOOLS
 
 
 class ChatRequest(BaseModel):
@@ -83,7 +94,7 @@ def _message_text(message: dict[str, Any]) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        # Tool traces are display metadata, not model history or executable client tools.
+        # Backend tool traces are display metadata, not plain text model history.
         if message.get("role") == "assistant":
             content = [
                 part
@@ -91,7 +102,7 @@ def _message_text(message: dict[str, Any]) -> str:
                 if not (
                     isinstance(part, dict)
                     and part.get("type") == "tool-call"
-                    and part.get("toolName") in UI_ONLY_TOOLS
+                    and _is_backend_tool_name(part.get("toolName"))
                 )
             ]
         if any(
@@ -106,7 +117,8 @@ def _message_text(message: dict[str, Any]) -> str:
 
 
 def _messages_for_graph(
-    messages: list[dict[str, Any]], sources: dict[str, UploadedSource] | None = None
+    messages: list[dict[str, Any]],
+    sources: dict[str, UploadedSource] | None = None,
 ) -> list[BaseMessage]:
     """Convert frontend messages to LangChain messages, dropping an empty run stub."""
     sources = sources or {}
@@ -128,17 +140,43 @@ def _messages_for_graph(
             and all(
                 isinstance(part, dict)
                 and part.get("type") == "tool-result"
-                and part.get("toolName") in UI_ONLY_TOOLS
+                and _is_backend_tool_name(part.get("toolName"))
                 for part in content
             )
         ):
             continue
         if role == "user":
-            result.append(_user_message_for_graph(message, sources, citation_labels))
+            result.extend(_user_message_for_graph(message, sources, citation_labels))
         elif role == "assistant":
             text = _message_text(message)
             if text.strip():
                 result.append(AIMessage(content=text))
+            for part in content if isinstance(content, list) else []:
+                if (
+                    not isinstance(part, dict)
+                    or part.get("type") != "tool-call"
+                    or part.get("toolName")
+                    not in {"present_study_element", "present_study_elements"}
+                ):
+                    continue
+                args = part.get("input", part.get("args"))
+                if not isinstance(args, dict):
+                    continue
+                elements = (
+                    [args] if part["toolName"] == "present_study_element" else args.get("elements")
+                )
+                if not isinstance(elements, list):
+                    continue
+                for element_index, element in enumerate(elements):
+                    if not isinstance(element, dict):
+                        continue
+                    study_context = _study_element_context(element)
+                    if study_context:
+                        result.append(AIMessage(content=study_context))
+                    selected_ids = _study_response_selection(part, element_index)
+                    learner_response = _study_response_context(element, selected_ids)
+                    if learner_response:
+                        result.append(HumanMessage(content=learner_response))
         else:
             raise HTTPException(
                 status_code=422, detail="Only user and assistant messages are supported."
@@ -236,7 +274,7 @@ def _user_message_for_graph(
     message: dict[str, Any],
     sources: dict[str, UploadedSource],
     citation_labels: dict[str, str],
-) -> HumanMessage:
+) -> list[HumanMessage]:
     """Convert text and source-ID file parts to LangChain text/image content."""
     content = message.get("content")
     if isinstance(content, str):
@@ -304,8 +342,99 @@ def _user_message_for_graph(
     if not text.strip() and not parts:
         raise HTTPException(status_code=422, detail="User messages must contain text or a file.")
     if not parts:
-        return HumanMessage(content=text)
-    return HumanMessage(content=([{"type": "text", "text": text}] if text else []) + parts)
+        return [HumanMessage(content=text)]
+    result = [HumanMessage(content=text)] if text.strip() else []
+    result.append(HumanMessage(content=parts, additional_kwargs={"attachment_source": True}))
+    return result
+
+
+def _study_element_context(element: dict[str, Any]) -> str:
+    """Render a compact, explicit representation of the study element for model history."""
+    question = element.get("question")
+    options = element.get("options")
+    if not isinstance(question, str) or not isinstance(options, list):
+        return ""
+    formatted_options = [
+        f"{option.get('id')}: {option.get('label')}"
+        for option in options
+        if isinstance(option, dict)
+        and isinstance(option.get("id"), str)
+        and isinstance(option.get("label"), str)
+    ]
+    if not formatted_options:
+        return ""
+    correct_ids = element.get("correct_option_ids")
+    correct_labels = [
+        option["label"]
+        for option in options
+        if isinstance(correct_ids, list)
+        and isinstance(option, dict)
+        and option.get("id") in correct_ids
+        and isinstance(option.get("label"), str)
+    ]
+    context = (
+        f"Study element presented ({element.get('kind', 'question')}): {question}\n"
+        f"Options: {'; '.join(formatted_options)}"
+    )
+    if correct_labels:
+        context += f"\nCorrect answer: {', '.join(correct_labels)}"
+    explanation = element.get("explanation")
+    if isinstance(explanation, str) and explanation.strip():
+        context += f"\nExplanation: {explanation}"
+    return f"Study element context for the tutor:\n{context}"
+
+
+def _study_response_context(element: dict[str, Any], selected_ids: list[str] | None) -> str:
+    """Resolve a saved selection against the original element before adding it to history."""
+    if not selected_ids:
+        return ""
+    options = element.get("options")
+    correct_ids = element.get("correct_option_ids")
+    if not isinstance(options, list):
+        return ""
+    option_by_id = {
+        option["id"]: option["label"]
+        for option in options
+        if isinstance(option, dict)
+        and isinstance(option.get("id"), str)
+        and isinstance(option.get("label"), str)
+    }
+    if not set(selected_ids).issubset(option_by_id):
+        return ""
+    selected_labels = [option_by_id[option_id] for option_id in selected_ids]
+    correct = isinstance(correct_ids, list) and set(selected_ids) == set(correct_ids)
+    return (
+        f"Learner submitted an answer to: {element.get('question', 'the study question')}\n"
+        f"Selected option IDs: {', '.join(selected_ids)}\n"
+        f"Selected answers: {', '.join(selected_labels)}\n"
+        f"Result: {'correct' if correct else 'incorrect'}."
+    )
+
+
+def _study_response_selection(tool_call: dict[str, Any], element_index: int) -> list[str] | None:
+    """Read the latest validated choice recorded by the frontend on this tool call."""
+    interaction_log = tool_call.get("unstable_interactions")
+    if not isinstance(interaction_log, dict):
+        return None
+    entries = interaction_log.get("entries")
+    if not isinstance(entries, list):
+        return None
+    for interaction in reversed(entries):
+        if not isinstance(interaction, dict) or interaction.get("type") != "action":
+            continue
+        payload = interaction.get("payload")
+        if not isinstance(payload, dict) or payload.get("study_element_index") != element_index:
+            continue
+        selected_ids = payload.get("selected_option_ids")
+        if (
+            isinstance(selected_ids, list)
+            and selected_ids
+            and len(selected_ids) <= 8
+            and all(isinstance(option_id, str) for option_id in selected_ids)
+            and len(set(selected_ids)) == len(selected_ids)
+        ):
+            return selected_ids
+    return None
 
 
 def _text_from_chunk(chunk: AIMessageChunk) -> str:
@@ -331,6 +460,12 @@ def _finish_tool(name: str, tool: Any, artifact: Any, failed: bool) -> None:
         usable = not failed and isinstance(artifact, dict)
         result = artifact if usable else {"error": "The document could not be created."}
         tool.set_response(result, is_error=not usable)
+    elif name in {
+        "present_study_element",
+        "present_study_elements",
+        "present_html_preview",
+    }:
+        tool.set_response({"presented": not failed}, is_error=failed)
     else:
         tool.set_response({"loaded": not failed}, is_error=failed)
 

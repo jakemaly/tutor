@@ -13,6 +13,11 @@ from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
+from app.study_elements import (
+    make_present_html_preview,
+    make_present_study_element,
+    make_present_study_elements,
+)
 from app.tools import make_web_search
 from app.tutor_prompt import END_TOKEN
 from app.tutor_prompt import SYSTEM_PROMPT as TUTOR_SYSTEM_PROMPT
@@ -26,6 +31,17 @@ When an attached source supports a claim, copy the exact citation marker shown b
 its page, such as [[cite:S1:2]]. Use only markers shown in the attachment context.
 When no attached source supports the claim, omit the citation."""
 )
+SYSTEM_PROMPT += """
+
+For one flashcard or practice question, call present_study_element. For a requested set
+of two or more, call present_study_elements once with all items so they appear together
+in a navigable study deck. Use only the supported study element kinds, include correct
+option IDs for every question, and add a concise explanation when helpful. Answers are
+graded in the card; do not expect or request another learner turn. Call present_html_preview
+only when the learner explicitly requests a visual HTML preview; all generated HTML
+must go through that isolated preview tool, never into application markup or a markdown
+code path."""
+
 BASE_SYSTEM_PROMPT = SYSTEM_PROMPT
 
 # Some providers (for example Groq) check tool arguments against the schema themselves and abort
@@ -62,9 +78,15 @@ def create_graph(
     settings: Settings | None = None,
     artifacts: ArtifactBackend | None = None,
 ):
-    """Let the model load skills, create documents and search the web, then stream its answer."""
+    """Let the model load skills, create study materials, search the web, and answer."""
     artifacts = artifacts if artifacts is not None else ArtifactStore()
-    tools = [make_load_skill(SKILLS), make_create_study_document(artifacts)]
+    tools = [
+        make_load_skill(SKILLS),
+        make_create_study_document(artifacts),
+        make_present_study_element(),
+        make_present_study_elements(),
+        make_present_html_preview(),
+    ]
     system_prompt = BASE_SYSTEM_PROMPT
     if settings is not None and settings.searxng_url:
         tools.insert(

@@ -10,7 +10,9 @@ import {
 } from "react";
 import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
+  AuiConfig,
   AssistantRuntimeProvider,
+  Tools,
   useAui,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
@@ -29,6 +31,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { backendToolToolkit } from "@/components/assistant-ui/study-element-tool";
 
 // tldraw is large, so it loads only when the learner opens the whiteboard.
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
@@ -48,6 +51,10 @@ export default function App() {
   );
   const workspaceRef = useRef<HTMLDivElement>(null);
   const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
+  const config = useMemo(
+    () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
+    [],
+  );
   const adapter = useMemo(
     () =>
       Object.assign(new SavedThreadListAdapter(), {
@@ -132,7 +139,7 @@ export default function App() {
   };
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
+    <AssistantRuntimeProvider runtime={runtime} config={config}>
       <TooltipProvider>
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />

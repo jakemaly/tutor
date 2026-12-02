@@ -25,6 +25,22 @@ describe("assistant activity", () => {
     ]);
   });
 
+  it("keeps learner-facing study and document tools outside collapsed activity groups", () => {
+    expect(groupAdjacentTools([
+      { type: "tool-call", toolName: "present_study_element" },
+      { type: "tool-call", toolName: "present_html_preview" },
+      { type: "tool-call", toolName: "create_study_document" },
+      { type: "tool-call", toolName: "load_skill" },
+      { type: "tool-call", toolName: "suggest_next_prompts" },
+    ])).toEqual([
+      { groupKey: undefined, indices: [0] },
+      { groupKey: undefined, indices: [1] },
+      { groupKey: undefined, indices: [2] },
+      { groupKey: "tools", indices: [3] },
+      { groupKey: undefined, indices: [4] },
+    ]);
+  });
+
   it("labels cancelled tools as cancelled, not failed", () => {
     const cancelled = { type: "incomplete", reason: "cancelled" };
     render(<><SkillToolStatus {...({ args: { name: "example" }, status: cancelled } as never)} /><WebSearchToolStatus {...({ args: { query: "test" }, status: cancelled } as never)} /></>);

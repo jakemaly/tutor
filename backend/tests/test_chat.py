@@ -21,6 +21,7 @@ from pydantic import PrivateAttr
 from pypdf import PdfWriter
 
 from app.attachment_store import MemoryAttachments
+from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import UploadedSource, create_source
 from app.graph import BASE_SYSTEM_PROMPT, create_graph
@@ -155,6 +156,123 @@ def test_streams_incremental_text_and_uses_the_full_supplied_history() -> None:
         "Prior answer",
         "Second turn",
     ]
+
+
+def test_study_question_and_submitted_answer_are_preserved_in_model_history() -> None:
+    """The next turn receives the study prompt, key, and learner's selected answer."""
+    messages = _messages_for_graph(
+        [
+            user_message("Quiz me on photosynthesis."),
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Choose an answer."},
+                    {
+                        "type": "tool-call",
+                        "toolCallId": "study-1",
+                        "toolName": "present_study_element",
+                        "input": {
+                            "kind": "mcq",
+                            "question": "Where does photosynthesis occur?",
+                            "options": [
+                                {"id": "a", "label": "Chloroplast"},
+                                {"id": "b", "label": "Mitochondrion"},
+                            ],
+                            "correct_option_ids": ["a"],
+                            "explanation": "Photosynthesis takes place in chloroplasts.",
+                        },
+                        "unstable_interactions": {
+                            "entries": [
+                                {
+                                    "type": "action",
+                                    "occurredAt": 1,
+                                    "payload": {
+                                        "study_element_index": 0,
+                                        "selected_option_ids": ["b"],
+                                    },
+                                }
+                            ]
+                        },
+                    },
+                ],
+            },
+            {
+                "role": "tool",
+                "content": [
+                    {
+                        "type": "tool-result",
+                        "toolCallId": "study-1",
+                        "toolName": "present_study_element",
+                        "output": {"type": "json", "value": {"presented": True}},
+                    }
+                ],
+            },
+            user_message("Why is B correct?"),
+        ]
+    )
+
+    history = "\n".join(str(message.content) for message in messages)
+    assert "Where does photosynthesis occur?" in history
+    assert "Correct answer: Chloroplast" in history
+    assert "Explanation: Photosynthesis takes place in chloroplasts." in history
+    assert "Selected answers: Mitochondrion" in history
+    assert "Result: incorrect." in history
+    assert messages[-1].content == "Why is B correct?"
+
+
+def test_chat_completes_with_a_recorded_study_answer_in_history() -> None:
+    """Replaying a submitted study response through the chat endpoint still streams a reply."""
+    model = RecordingFakeChatModel(responses=["Because the discriminant is positive."])
+    client = TestClient(create_app(settings=configured_settings(), model=model))
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                user_message("Quiz me on the quadratic formula."),
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool-call",
+                            "toolCallId": "quadratic-1",
+                            "toolName": "present_study_element",
+                            "input": {
+                                "kind": "mcq",
+                                "question": "Which discriminant gives two real roots?",
+                                "options": [
+                                    {"id": "a", "label": "b² - 4ac > 0"},
+                                    {"id": "b", "label": "b² - 4ac < 0"},
+                                ],
+                                "correct_option_ids": ["a"],
+                            },
+                            "unstable_interactions": {
+                                "entries": [
+                                    {
+                                        "type": "action",
+                                        "occurredAt": 1,
+                                        "payload": {
+                                            "study_element_index": 0,
+                                            "selected_option_ids": ["b"],
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+                user_message("Why is B correct?"),
+                {"role": "assistant", "content": []},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "Because the discriminant is positive."
+    history = "\n".join(str(message.content) for message in model._seen_messages[0])
+    assert "Which discriminant gives two real roots?" in history
+    assert "Selected answers: b² - 4ac < 0" in history
+    assert "Result: incorrect." in history
 
 
 def test_empty_assistant_placeholder_is_removed_but_nonempty_history_is_kept() -> None:
@@ -599,6 +717,9 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert [tool["function"]["name"] for tool in sent_requests[0]["tools"]] == [
         "load_skill",
         "create_study_document",
+        "present_study_element",
+        "present_study_elements",
+        "present_html_preview",
     ]
     assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
@@ -853,6 +974,33 @@ def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     assert len(history) == 5
 
 
+def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> None:
+    """Compacted conversation history does not replace the original attached source."""
+    source_text = "Distinctive source sentence: the blue enzyme binds substrate X."
+    messages = [
+        HumanMessage("Earlier question " + "x" * 500),
+        HumanMessage(
+            source_text,
+            additional_kwargs={"attachment_source": True},
+        ),
+        HumanMessage("What did the document say about enzyme X?"),
+    ]
+    settings = configured_settings(context_budget_tokens=100, compaction_keep_recent=1)
+
+    compacted = asyncio.run(
+        compact_messages(FakeListChatModel(responses=["Older chat summary"]), messages, settings)
+    )
+
+    source_messages = [
+        message
+        for message in compacted
+        if message.additional_kwargs.get("attachment_source") is True
+    ]
+    assert len(source_messages) == 1
+    assert source_messages[0].content == source_text
+    assert any("Older chat summary" in str(message.content) for message in compacted)
+
+
 def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
     """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
     model = FakeListChatModel(
@@ -920,3 +1068,101 @@ def test_suggestion_tool_parts_are_dropped_from_history() -> None:
         "Earlier reply",
         "Give me a hint",
     ]
+
+
+def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
+    """The graph executes a validated study tool and emits assistant-stream tool events."""
+    requests = []
+    args = {
+        "kind": "mcq",
+        "question": "Where does photosynthesis occur?",
+        "correct_option_ids": ["a"],
+        "options": [
+            {"id": "a", "label": "Chloroplast"},
+            {"id": "b", "label": "Mitochondrion"},
+        ],
+    }
+
+    def event(delta, finish_reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            events = [
+                event(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "study-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "present_study_element",
+                                    "arguments": json.dumps(args),
+                                },
+                            }
+                        ],
+                    }
+                ),
+                event({}, "tool_calls"),
+            ]
+        else:
+            events = [event({"content": "Choose an answer."}), event({}, "stop")]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        use_responses_api=False,
+        stream_usage=False,
+        streaming=True,
+        http_async_client=http_client,
+    )
+    client = TestClient(create_app(settings=configured_settings(), model=model))
+
+    response = client.post(
+        "/api/chat",
+        json={"messages": [user_message("Quiz me on photosynthesis.")]},
+    )
+    asyncio.run(http_client.aclose())
+
+    assert response.status_code == 200
+    tool_names = {tool["function"]["name"] for tool in requests[0]["tools"]}
+    assert {
+        "load_skill",
+        "present_study_element",
+        "present_study_elements",
+        "present_html_preview",
+    } <= tool_names
+    assert requests[1]["messages"][-1]["role"] == "tool"
+    assert json.loads(requests[1]["messages"][-1]["content"]) == {"presented": True}
+
+    events = [
+        (line[0], json.loads(line[2:]))
+        for line in response.text.splitlines()
+        if line.startswith(("b:", "c:", "a:"))
+    ]
+    assert [kind for kind, _ in events] == ["b", "c", "a"]
+    assert events[0][1]["toolName"] == "present_study_element"
+    assert json.loads(events[1][1]["argsTextDelta"]) == args
+    assert events[2][1]["result"] == {"presented": True}
