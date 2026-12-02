@@ -51,9 +51,15 @@ from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
+BACKEND_TOOL_NAMES = {
+    "load_skill",
+    "present_study_element",
+    "present_study_elements",
+    "present_html_preview",
+}
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = {"load_skill", "web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
+UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
 
@@ -64,6 +70,11 @@ MODEL_FAILURE_MESSAGE = (
 TOOL_REJECTION_MESSAGE = (
     "The model could not produce a valid document. Try again, or ask for something shorter."
 )
+
+
+def _is_backend_tool_name(value: object) -> bool:
+    """Match only known tool names without hashing untrusted input values."""
+    return isinstance(value, str) and value in UI_ONLY_TOOLS
 
 
 class ChatRequest(BaseModel):
@@ -83,7 +94,7 @@ def _message_text(message: dict[str, Any]) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        # Tool traces are display metadata, not model history or executable client tools.
+        # Backend tool traces are display metadata, not plain text model history.
         if message.get("role") == "assistant":
             content = [
                 part
@@ -91,7 +102,7 @@ def _message_text(message: dict[str, Any]) -> str:
                 if not (
                     isinstance(part, dict)
                     and part.get("type") == "tool-call"
-                    and part.get("toolName") in UI_ONLY_TOOLS
+                    and _is_backend_tool_name(part.get("toolName"))
                 )
             ]
         if any(
@@ -128,7 +139,7 @@ def _messages_for_graph(
             and all(
                 isinstance(part, dict)
                 and part.get("type") == "tool-result"
-                and part.get("toolName") in UI_ONLY_TOOLS
+                and _is_backend_tool_name(part.get("toolName"))
                 for part in content
             )
         ):
@@ -331,6 +342,12 @@ def _finish_tool(name: str, tool: Any, artifact: Any, failed: bool) -> None:
         usable = not failed and isinstance(artifact, dict)
         result = artifact if usable else {"error": "The document could not be created."}
         tool.set_response(result, is_error=not usable)
+    elif name in {
+        "present_study_element",
+        "present_study_elements",
+        "present_html_preview",
+    }:
+        tool.set_response({"presented": not failed}, is_error=failed)
     else:
         tool.set_response({"loaded": not failed}, is_error=failed)
 
@@ -446,7 +463,6 @@ async def _stream_graph(
             except Exception:
                 logger.exception("Could not close tool call %s", name)
     return "".join(reply_parts)
-
 
 async def _add_suggestions(
     model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
