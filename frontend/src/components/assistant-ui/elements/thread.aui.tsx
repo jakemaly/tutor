@@ -9,6 +9,7 @@ import {
 } from "@/components/day-separator";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
+import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
 import attachmentIcon from "@/assets/attachment.svg";
 import microphoneIcon from "@/assets/microphone.svg";
@@ -320,7 +321,7 @@ const AssistantMessage: FC = () => {
         data-slot="aui_assistant-message-content"
         className="wrap-break-word"
       >
-        <MessageTimestamp />
+     <MessageTimestamp />
         <MessagePrimitive.Unstable_PartsGrouped
           groupingFunction={groupAdjacentTools}
           components={{
@@ -329,6 +330,7 @@ const AssistantMessage: FC = () => {
             tools: {
               by_name: {
                 load_skill: SkillToolStatus,
+                create_study_document: DocumentCard,
                 web_search: WebSearchToolStatus,
                 suggest_next_prompts: FollowupSuggestions,
               },
