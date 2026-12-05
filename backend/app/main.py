@@ -5,10 +5,12 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import time
 from contextlib import aclosing
+from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
@@ -18,6 +20,7 @@ from uuid import UUID, uuid4
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -26,11 +29,20 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
+from app.admission import (
+    LEASE_GRACE_S,
+    AdmissionStore,
+    AdmissionUnavailable,
+    Decision,
+    MemoryAdmissions,
+    PostgresAdmissions,
+    UnavailableAdmissions,
+)
 from app.artifacts import ArtifactBackend, ArtifactStore
 from app.attachment_store import (
     AttachmentStore,
@@ -70,6 +82,10 @@ MODEL_FAILURE_MESSAGE = (
 TOOL_REJECTION_MESSAGE = (
     "The model could not produce a valid document. Try again, or ask for something shorter."
 )
+TIMEOUT_MESSAGE = (
+    "The reply took too long and was stopped. Try again, or ask for something shorter."
+)
+ADMISSION_UNAVAILABLE_MESSAGE = "Chat is temporarily unavailable. Try again shortly."
 
 
 def _is_backend_tool_name(value: object) -> bool:
@@ -86,6 +102,37 @@ class ChatRequest(BaseModel):
     messages: list[dict[str, Any]]
     thread_id: UUID | None = None
     unstable_assistantMessageId: str | None = None
+    # Client-generated per Send/Regenerate and reused on retry so a retry is admitted only once.
+    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _limit_response(decision: Decision) -> JSONResponse:
+    """Render the 429 contract consumed by the composer (#78)."""
+    if decision.reason == "daily_limit":
+        reset_at = decision.reset_at
+        retry_after = max(1, math.ceil((reset_at - datetime.now(UTC)).total_seconds()))
+        return JSONResponse(
+            {
+                "reason": "daily_limit",
+                "limit": decision.limit,
+                "reset_at": reset_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "detail": "Daily reply limit reached.",
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    if decision.reason == "duplicate_request":
+        return JSONResponse(
+            {
+                "reason": "duplicate_request",
+                "detail": "This request was already retried. Send it again as a new message.",
+            },
+            status_code=409,
+        )
+    return JSONResponse(
+        {"reason": "concurrent_limit", "detail": "A reply is already running."},
+        status_code=429,
+    )
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -600,6 +647,7 @@ def create_app(
     model: BaseChatModel | None = None,
     artifacts: ArtifactBackend | None = None,
     attachment_store: AttachmentStore | None = None,
+    admissions: AdmissionStore | None = None,
 ) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
@@ -636,6 +684,23 @@ def create_app(
         attachments = UnavailableAttachments()
     else:
         attachments = MemoryAttachments()
+    if admissions is None:
+        lease_s = app_settings.chat_max_runtime_s + LEASE_GRACE_S
+        if app_settings.database_url:
+            admissions = PostgresAdmissions(
+                app_settings.database_url.get_secret_value(),
+                app_settings.chat_daily_limit,
+                app_settings.chat_max_concurrent,
+                lease_s,
+            )
+        elif os.environ.get("VERCEL"):
+            # Per-instance memory can't enforce shared limits, so stop new generations instead.
+            admissions = UnavailableAdmissions()
+        else:
+            admissions = MemoryAdmissions(
+                app_settings.chat_daily_limit, app_settings.chat_max_concurrent, lease_s
+            )
+    app.state.admissions = admissions
     app.include_router(thread_routes(threads))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
@@ -650,6 +715,17 @@ def create_app(
             if error_client:
                 await run_in_threadpool(safe_trace, error_client.flush, timeout=2)
             raise
+
+    @app.middleware("http")
+    async def bound_chat_request(request: Request, call_next):
+        """Reject oversized chat bodies before they are read or parsed."""
+        if request.url.path == "/api/chat" and request.method == "POST":
+            length = request.headers.get("content-length")
+            if length is None or not length.isdigit():
+                return JSONResponse({"detail": "Content-Length is required."}, status_code=411)
+            if int(length) > app_settings.chat_max_request_bytes:
+                return JSONResponse({"detail": "This chat request is too large."}, status_code=413)
+        return await call_next(request)
 
     app.state.model_requests = {}
 
@@ -775,6 +851,8 @@ def create_app(
     async def chat(request: ChatRequest, owner: Owner) -> DataStreamResponse:
         """Validate supplied history, run the graph, and return assistant-ui stream events."""
         started = perf_counter()
+        if len(request.messages) > app_settings.chat_max_messages:
+            raise HTTPException(status_code=413, detail="This chat has too many messages.")
         if request.thread_id is not None:
             await run_in_threadpool(threads.get, owner, request.thread_id)
         selected_graph = app.state.graph
@@ -790,14 +868,40 @@ def create_app(
             app.state.graph = selected_graph
             app.state.model = chat_model
 
-        allowed_source_ids = _source_ids_from_messages(request.messages)
-        sources = {}
-        for source_id in allowed_source_ids:
-            source = await run_in_threadpool(attachments.get, owner, source_id)
-            if source is not None:
-                sources[source_id] = source
-        input_messages = _messages_for_graph(request.messages, sources)
+        # Admit through the shared store before reading attachments or calling the model.
+        request_id = request.request_id or request.unstable_assistantMessageId or uuid4().hex
+        try:
+            decision = await run_in_threadpool(admissions.admit, owner, request_id)
+        except AdmissionUnavailable:
+            logger.error("Chat admission storage is unavailable")
+            raise HTTPException(status_code=503, detail=ADMISSION_UNAVAILABLE_MESSAGE) from None
+        if not decision.admitted:
+            return _limit_response(decision)
+
+        async def release() -> None:
+            try:
+                await run_in_threadpool(admissions.release, owner, request_id)
+            except Exception as error:
+                # The lease expires on its own, so a failed release only delays the slot.
+                logger.error("Could not release chat admission (%s)", type(error).__name__)
+
+        try:
+            allowed_source_ids = _source_ids_from_messages(request.messages)
+            sources = {}
+            for source_id in allowed_source_ids:
+                source = await run_in_threadpool(attachments.get, owner, source_id)
+                if source is not None:
+                    sources[source_id] = source
+            input_messages = _messages_for_graph(request.messages, sources)
+        except HTTPException:
+            # Invalid input is rejected without using the guest's allowance.
+            await run_in_threadpool(admissions.discard, owner, request_id)
+            raise
+        except BaseException:
+            await release()
+            raise
         if not input_messages:
+            await run_in_threadpool(admissions.discard, owner, request_id)
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
@@ -820,22 +924,29 @@ def create_app(
 
             with chat_turn(tracer, request.thread_id) as span:
                 try:
-                    # Summarize older turns when over budget; the visible transcript is unchanged.
-                    graph_messages = await compact_messages(
-                        app.state.model, input_messages, app_settings
-                    )
-                    reply = await _stream_graph(
-                        selected_graph,
-                        graph_messages,
-                        controller,
-                        sources,
-                        allowed_source_ids,
-                        saw_text,
-                    )
-                    if controller.is_cancelled:
-                        outcome = "cancelled"
-                    elif app_settings.suggested_prompts_enabled:
-                        await _add_suggestions(app.state.model, input_messages, reply, controller)
+                    async with asyncio.timeout(app_settings.chat_max_runtime_s):
+                        # Summarize older turns when over budget; the transcript is unchanged.
+                        graph_messages = await compact_messages(
+                            app.state.model, input_messages, app_settings
+                        )
+                        reply = await _stream_graph(
+                            selected_graph,
+                            graph_messages,
+                            controller,
+                            sources,
+                            allowed_source_ids,
+                            saw_text,
+                        )
+                        if controller.is_cancelled:
+                            outcome = "cancelled"
+                        elif app_settings.suggested_prompts_enabled:
+                            await _add_suggestions(
+                                app.state.model, input_messages, reply, controller
+                            )
+                except TimeoutError:
+                    # Text already streamed stays in the reply; the guest sees why it stopped.
+                    outcome = "timeout"
+                    controller.add_error(TIMEOUT_MESSAGE)
                 except asyncio.CancelledError:
                     # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"
@@ -852,6 +963,7 @@ def create_app(
                     )
                 finally:
                     app.state.model_requests.pop(request_token, None)
+                    await release()
                     if span:
                         metadata = {
                             "outcome": outcome,
