@@ -74,7 +74,7 @@ export default function App() {
         onResponse: (response) => {
           if (response.ok) setError(null);
         },
-        onError: (cause) => setError(cause.message),
+        // Chat failures (including 429 limits) are shown in the message's error popup, not here.
       });
     },
   });

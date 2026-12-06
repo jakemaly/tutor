@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
+import { describeChatError } from "@/lib/chat-error";
 import attachmentIcon from "@/assets/attachment.svg";
 import microphoneIcon from "@/assets/microphone.svg";
 import {
@@ -363,16 +364,13 @@ const AssistantError: FC = () => {
       : undefined,
   );
 
-  const detail =
-    typeof error === "string" && error.trim().length > 0
-      ? error
-      : "The response could not be completed. Please try again.";
+  const { title, detail } = describeChatError(error);
 
   return (
     <MessagePrimitive.Error>
       <div className="mt-2">
         <ErrorState
-          title="Something went wrong"
+          title={title}
           detail={detail}
           retrying={isRunning}
           onRetry={() => aui.message().reload()}

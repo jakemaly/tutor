@@ -24,4 +24,6 @@ def create_chat_model(settings: Settings) -> BaseChatModel:
         stream_usage=bool(settings.langfuse_public_key and settings.langfuse_secret_key),
         # Streaming is what lets the browser render text before the full answer is complete.
         streaming=True,
+        # Bound the cost of a single admitted reply.
+        max_tokens=settings.chat_max_output_tokens,
     )
