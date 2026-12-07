@@ -46,6 +46,7 @@ import {
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
 import { uploadAttachment } from "@/lib/attachments";
+import { useDailyLimitReached } from "@/lib/chat-limits";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
 
@@ -217,13 +218,15 @@ export default function WhiteboardPanel() {
 function AskBar({ editor }: { editor: Editor }) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
+  // Asking about the board sends a message, so it follows the daily limit like Send.
+  const dailyLimited = useDailyLimitReached();
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const hasSelection = selectedIds.length > 0;
-  const disabled = !hasSelection || isRunning || sending;
+  const disabled = !hasSelection || isRunning || sending || dailyLimited;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

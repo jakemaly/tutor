@@ -12,6 +12,8 @@ export interface ErrorStateProps extends Omit<
   title: string;
   detail: string;
   retrying: boolean;
+  /** Keep the error readable but stop Retry, e.g. while the daily reply limit applies. */
+  retryDisabled?: boolean;
   onRetry: () => void;
 }
 
@@ -19,6 +21,7 @@ export function ErrorState({
   title,
   detail,
   retrying,
+  retryDisabled = false,
   onRetry,
   className,
   ...props
@@ -66,7 +69,8 @@ export function ErrorState({
       <button
         type="button"
         onClick={onRetry}
-        className="ms-auto flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400"
+        disabled={retryDisabled}
+        className="ms-auto flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-500/10 disabled:pointer-events-none disabled:opacity-50 dark:text-red-400"
       >
         <RefreshCwIcon className="size-3" />
         Retry

@@ -21,9 +21,12 @@ import { attachmentAdapter } from "@/lib/attachments";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
+  ensureGuest,
+  resetGuest,
   SavedThreadHistoryAdapter,
   SavedThreadListAdapter,
 } from "@/lib/saved-threads";
+import { recordChatResponse } from "@/lib/chat-limits";
 import {
   SidebarInset,
   SidebarProvider,
@@ -69,10 +72,21 @@ export default function App() {
       return useDataStreamRuntime({
         api: "/api/chat",
         protocol: "data-stream",
-        body: async () => ({ thread_id: (await aui.threadListItem.initialize()).remoteId }),
+        body: async () => {
+          // Chat needs the signed guest credential from /api/session (#78).
+          await ensureGuest();
+          return {
+            thread_id: (await aui.threadListItem.initialize()).remoteId,
+            // Fresh per Send/Regenerate so the server admits each attempt once (#84).
+            request_id: newRequestId(),
+          };
+        },
         adapters: { attachments: attachmentAdapter },
-        onResponse: (response) => {
+        onResponse: async (response) => {
           if (response.ok) setError(null);
+          // A missing or expired credential: renew it before the guest presses Retry.
+          if (response.status === 401) resetGuest();
+          await recordChatResponse(response);
         },
         // Chat failures (including 429 limits) are shown in the message's error popup, not here.
       });
@@ -223,6 +237,13 @@ function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNew
       </button>
     </header>
   );
+}
+
+function newRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // randomUUID needs a secure context; LAN development over plain HTTP falls back here.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function useSavedRuntimeAdapters() {

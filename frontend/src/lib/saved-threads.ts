@@ -27,6 +27,11 @@ export function ensureGuest() {
   return guestReady;
 }
 
+/** Forget the cached session so the next request renews the guest's signed credential. */
+export function resetGuest() {
+  guestReady = undefined;
+}
+
 async function request(path: string, method = "GET", body?: object) {
   await ensureGuest();
   const response = await fetch(`/api/threads${path}`, {

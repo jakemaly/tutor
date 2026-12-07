@@ -11,7 +11,14 @@ import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
-import { describeChatError } from "@/lib/chat-error";
+import { describeChatError, formatReset } from "@/lib/chat-error";
+import {
+  clearConcurrentLimit,
+  recordChatError,
+  setChatLimit,
+  useChatLimit,
+  useDailyLimitReached,
+} from "@/lib/chat-limits";
 import attachmentIcon from "@/assets/attachment.svg";
 import microphoneIcon from "@/assets/microphone.svg";
 import {
@@ -44,7 +51,17 @@ import {
   SquareIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState, type FC, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FC,
+  type KeyboardEvent,
+  type MouseEvent,
+  type Ref,
+} from "react";
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -58,6 +75,54 @@ const isHistoryLoadingView = (s: AssistantState) =>
   s.thread.isLoading &&
   !s.thread.isDisabled &&
   !s.threads.isLoading;
+
+// Long enough for a send to show up as a pending submission or a running reply.
+const SEND_GUARD_FALLBACK_MS = 1500;
+// Stop takes Send's place; the second click of a double-click must not land on it.
+const STOP_GRACE_MS = 500;
+
+interface SendGuard {
+  /** True for the first click/Enter of a send; false for repeats while it is pending. */
+  claim: () => boolean;
+  /** True just after a send, when a Stop click is the tail of a double-click. */
+  justSent: () => boolean;
+}
+
+/**
+ * One request per click or Enter: repeats are ignored until the reply (or the pending
+ * submission) ends, and Stop returns `busy` to false so the composer is usable again.
+ */
+function useSendGuard(busySelector: (s: AssistantState) => boolean): SendGuard {
+  const busy = useAuiState(busySelector);
+  const busyRef = useRef(busy);
+  const pending = useRef(false);
+  const claimedAt = useRef(0);
+  const fallback = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    busyRef.current = busy;
+    if (!busy) pending.current = false;
+  }, [busy]);
+  useEffect(() => () => clearTimeout(fallback.current), []);
+
+  const claim = useCallback(() => {
+    if (pending.current) return false;
+    pending.current = true;
+    claimedAt.current = Date.now();
+    clearTimeout(fallback.current);
+    // A send that never started (nothing to send) must not block the next one.
+    fallback.current = setTimeout(() => {
+      if (!busyRef.current) pending.current = false;
+    }, SEND_GUARD_FALLBACK_MS);
+    return true;
+  }, []);
+  const justSent = useCallback(() => Date.now() - claimedAt.current < STOP_GRACE_MS, []);
+  return useMemo(() => ({ claim, justSent }), [claim, justSent]);
+}
+
+const isComposerBusy = (s: AssistantState) =>
+  s.thread.isRunning || s.composer.submission !== undefined;
+const isThreadRunning = (s: AssistantState) => s.thread.isRunning;
 
 const ThreadHistorySkeleton: FC = () => (
   <div
@@ -191,8 +256,30 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
   isEmpty,
   inputRef,
 }) => {
+  const dailyLimited = useDailyLimitReached();
+  const composerEmpty = useAuiState((s) => s.composer.isEmpty);
+  const sendGuard = useSendGuard(isComposerBusy);
+
+  const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (dailyLimited) {
+      event.preventDefault();
+      return;
+    }
+    if (composerEmpty) return;
+    if (sendGuard.claim()) clearConcurrentLimit();
+    else event.preventDefault();
+  };
+
   return (
-    <ComposerPrimitive.Root className="aui-composer-root">
+    <ComposerPrimitive.Root
+      className="aui-composer-root"
+      onSubmit={(event) => {
+        // Covers any other submit path while Send is disabled.
+        if (dailyLimited) event.preventDefault();
+      }}
+    >
+      <ComposerLimitNotice />
       <div data-slot="aui_composer-shell" className="aui-composer-shell">
         <ComposerPrimitive.Attachments>
           {({ attachment }) => (
@@ -221,8 +308,9 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
           className="aui-composer-input"
           rows={1}
           aria-label="Message Tutor"
+          onKeyDown={onInputKeyDown}
         />
-        <ComposerAction />
+        <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
       </div>
     </ComposerPrimitive.Root>
   );
@@ -235,7 +323,51 @@ const AttachmentAddError: FC = () => {
   return error ? <p className="px-2 text-xs text-destructive" role="alert">{error}</p> : null;
 };
 
-const ComposerAction: FC = () => {
+const ComposerLimitNotice: FC = () => {
+  const limit = useChatLimit();
+  if (!limit) return null;
+
+  if (limit.reason === "daily_limit") {
+    const when = formatReset(limit.resetAt);
+    return (
+      <div className="aui-composer-notice" role="status" data-reason="daily_limit">
+        <div>
+          <p className="aui-composer-notice-title">
+            {limit.limit
+              ? `You've used all ${limit.limit} replies for today.`
+              : "You've reached today's reply limit."}
+          </p>
+          <p>
+            {when ? `Chat is available again ${when}.` : "Chat is available again tomorrow."}{" "}
+            Your saved chats and files are still here.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="aui-composer-notice" role="status" data-reason="concurrent_limit">
+      <div>
+        <p className="aui-composer-notice-title">A reply is already running.</p>
+        <p>Wait for it to finish in your other tab or window, then send again.</p>
+      </div>
+      <button
+        type="button"
+        className="aui-composer-notice-dismiss"
+        onClick={() => setChatLimit(null)}
+        aria-label="Dismiss notice"
+      >
+        ×
+      </button>
+    </div>
+  );
+};
+
+const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
+  dailyLimited,
+  sendGuard,
+}) => {
   // Submission may be pending before the model run starts.
   const isSending = useAuiState(
     (s) =>
@@ -272,9 +404,16 @@ const ComposerAction: FC = () => {
               s.composer.submission === undefined)
           }
         >
-          <ComposerPrimitive.Send asChild>
+          <ComposerPrimitive.Send
+            asChild
+            disabled={dailyLimited}
+            onClick={(event: MouseEvent<HTMLButtonElement>) => {
+              if (sendGuard.claim()) clearConcurrentLimit();
+              else event.preventDefault();
+            }}
+          >
             <TooltipIconButton
-              tooltip="Send message"
+              tooltip={dailyLimited ? "Daily reply limit reached" : "Send message"}
               side="top"
               type="button"
               variant="default"
@@ -293,7 +432,12 @@ const ComposerAction: FC = () => {
               s.composer.submission !== undefined)
           }
         >
-          <ComposerPrimitive.Cancel asChild>
+          <ComposerPrimitive.Cancel
+            asChild
+            onClick={(event: MouseEvent<HTMLButtonElement>) => {
+              if (sendGuard.justSent()) event.preventDefault();
+            }}
+          >
             <Button
               type="button"
               variant="default"
@@ -364,7 +508,13 @@ const AssistantError: FC = () => {
       : undefined,
   );
 
+  const dailyLimited = useDailyLimitReached();
+  const retryGuard = useSendGuard(isThreadRunning);
   const { title, detail } = describeChatError(error);
+
+  useEffect(() => {
+    if (error !== undefined) recordChatError(error);
+  }, [error]);
 
   return (
     <MessagePrimitive.Error>
@@ -373,7 +523,13 @@ const AssistantError: FC = () => {
           title={title}
           detail={detail}
           retrying={isRunning}
-          onRetry={() => aui.message().reload()}
+          // Retry regenerates the reply, so it follows the same daily limit as Regenerate.
+          retryDisabled={dailyLimited}
+          onRetry={() => {
+            if (dailyLimited || !retryGuard.claim()) return;
+            clearConcurrentLimit();
+            aui.message().reload();
+          }}
         />
       </div>
     </MessagePrimitive.Error>
@@ -381,6 +537,9 @@ const AssistantError: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
+  const dailyLimited = useDailyLimitReached();
+  const regenerateGuard = useSendGuard(isThreadRunning);
+
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -398,7 +557,14 @@ const AssistantActionBar: FC = () => {
           <span aria-hidden="true">Copy</span>
         </TooltipIconButton>
       </ActionBarPrimitive.Copy>
-      <ActionBarPrimitive.Reload asChild>
+      <ActionBarPrimitive.Reload
+        asChild
+        disabled={dailyLimited}
+        onClick={(event: MouseEvent<HTMLButtonElement>) => {
+          if (regenerateGuard.claim()) clearConcurrentLimit();
+          else event.preventDefault();
+        }}
+      >
         <TooltipIconButton tooltip="Regenerate response" className="aui-message-action">
           <RefreshCwIcon />
           <span aria-hidden="true">Regenerate</span>
@@ -487,6 +653,9 @@ const UserActionBar: FC = () => {
 };
 
 const EditComposer: FC = () => {
+  // Saving an edit sends it as a new message, so it follows the daily limit too.
+  const dailyLimited = useDailyLimitReached();
+
   return (
     <MessagePrimitive.Root
       data-slot="aui_edit-composer-wrapper"
@@ -496,6 +665,9 @@ const EditComposer: FC = () => {
         <ComposerPrimitive.Input
           aria-label="Edit message"
           name="edited-message"
+          onKeyDown={(event) => {
+            if (dailyLimited && event.key === "Enter" && !event.shiftKey) event.preventDefault();
+          }}
           className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
           autoFocus
         />
@@ -505,7 +677,7 @@ const EditComposer: FC = () => {
               Cancel
             </Button>
           </ComposerPrimitive.Cancel>
-          <ComposerPrimitive.Send asChild>
+          <ComposerPrimitive.Send asChild disabled={dailyLimited}>
             <Button size="sm" className="h-8 px-3">
               Save
             </Button>

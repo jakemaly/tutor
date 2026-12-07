@@ -22,7 +22,8 @@ function errorMessage(error: unknown): string | undefined {
   return undefined;
 }
 
-function formatReset(resetAt: string): string | undefined {
+/** Local, human time at which a daily limit resets (the server sends a UTC timestamp). */
+export function formatReset(resetAt: string | number): string | undefined {
   const date = new Date(resetAt);
   if (Number.isNaN(date.getTime())) return undefined;
   return date.toLocaleString(undefined, {
@@ -60,6 +61,13 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
     return {
       title: body.detail || "A reply is already running.",
       detail: "Wait for it to finish, then try again.",
+    };
+  }
+  if (response[1] === "401") {
+    // The runtime refreshes the guest session after a 401, so Retry starts the reply.
+    return {
+      title: "Your session needed refreshing.",
+      detail: "Press Retry to continue. Your saved chats are safe.",
     };
   }
   return {
