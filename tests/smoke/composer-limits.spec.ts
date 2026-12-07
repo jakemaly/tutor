@@ -69,12 +69,14 @@ test("the daily limit disables Send and Regenerate until reset, saved chats stay
     }),
   );
 
-  await page.getByRole("button", { name: "Regenerate response" }).click();
+  // A new Send (not Regenerate) hits the limit, so the saved answer stays on the visible branch.
+  await page.getByRole("textbox", { name: "Message Tutor" }).fill("One more question");
+  await page.getByRole("button", { name: "Send message" }).click();
 
   const notice = page.locator('.aui-composer-notice[data-reason="daily_limit"]');
   await expect(notice).toContainText("You've used all 3 replies for today.");
   await expect(notice).toContainText("Chat is available again");
-  await page.getByRole("textbox", { name: "Message Tutor" }).fill("One more question");
+  await page.getByRole("textbox", { name: "Message Tutor" }).fill("Another question");
   await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Regenerate response" }).first()).toBeDisabled();
 
