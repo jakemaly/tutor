@@ -6,10 +6,9 @@ import logging
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
-from test_chat import StaticEventStream, configured_settings, user_message
+from test_chat import StaticEventStream, configured_settings, guest_client, user_message
 
 from app.artifacts import ArtifactStore
 from app.graph import MAX_TOOL_CALL_RETRIES
@@ -77,7 +76,7 @@ def make_client(arguments: dict[str, object]):
         streaming=True,
         http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )
-    return TestClient(create_app(settings=configured_settings(), model=model)), requests
+    return guest_client(create_app(settings=configured_settings(), model=model)), requests
 
 
 def tool_events(text: str):
@@ -227,7 +226,7 @@ def scripted_client(scripts: list[list[str]]):
         streaming=True,
         http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )
-    return TestClient(create_app(settings=configured_settings(), model=model)), requests
+    return guest_client(create_app(settings=configured_settings(), model=model)), requests
 
 
 def test_provider_rejected_tool_call_is_retried_with_the_providers_feedback() -> None:
@@ -338,7 +337,7 @@ def test_downloads_are_never_cached_or_sniffed() -> None:
 
 def test_an_injected_store_serves_downloads() -> None:
     store = ArtifactStore()
-    client = TestClient(create_app(settings=configured_settings(), artifacts=store))
+    client = guest_client(create_app(settings=configured_settings(), artifacts=store))
     artifact = store.put("note.pdf", "application/pdf", b"%PDF-test")
 
     served = client.get(f"/api/artifacts/{artifact.id}")

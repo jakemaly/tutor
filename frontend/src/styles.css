@@ -270,6 +270,22 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   background: var(--color-action-neutral);
   opacity: 1;
 }
+.aui-composer-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-composer);
+  background: var(--color-surface-student);
+  color: var(--muted-foreground);
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+.aui-composer-notice-title { color: var(--foreground); font-weight: 500; }
+.aui-composer-notice-dismiss { flex-shrink: 0; padding: 0 3px; font-size: 1.2rem; line-height: 1; }
 
 .aui-message-group { display: flex; flex-direction: column; gap: 44px; padding-bottom: 24px; }
 .aui-message-group:empty { display: none; }

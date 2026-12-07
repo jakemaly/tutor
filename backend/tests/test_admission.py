@@ -63,6 +63,10 @@ def guest_client(app) -> tuple[TestClient, str]:
     token = secrets.token_urlsafe(32)
     client = TestClient(app)
     client.cookies.set("tutor_guest", token)
+    # /api/session signs the browser's existing token, so the owner key is unchanged.
+    signed = client.get("/api/session").cookies["tutor_guest"]
+    client.cookies.clear()
+    client.cookies.set("tutor_guest", signed)
     return client, sha256(token.encode()).hexdigest()
 
 

@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import time
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -54,6 +55,7 @@ from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import create_graph, is_tool_call_rejection
+from app.guest import GuestSessions, VerifiedOwner
 from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
@@ -701,6 +703,18 @@ def create_app(
                 app_settings.chat_daily_limit, app_settings.chat_max_concurrent, lease_s
             )
     app.state.admissions = admissions
+    guest_secret: bytes | None
+    if app_settings.guest_session_secret:
+        guest_secret = app_settings.guest_session_secret.get_secret_value().encode()
+        if len(guest_secret) < 32:
+            logger.warning("GUEST_SESSION_SECRET should be at least 32 characters long.")
+    elif os.environ.get("VERCEL"):
+        # Instances would reject each other's credentials, so chat fails closed until it is set.
+        logger.error("GUEST_SESSION_SECRET is not set; chat is unavailable on this deployment.")
+        guest_secret = None
+    else:
+        guest_secret = secrets.token_bytes(32)
+    app.state.guests = GuestSessions(guest_secret, app_settings.guest_session_ttl_s)
     app.include_router(thread_routes(threads))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
@@ -848,7 +862,7 @@ def create_app(
         )
 
     @app.post("/api/chat")
-    async def chat(request: ChatRequest, owner: Owner) -> DataStreamResponse:
+    async def chat(request: ChatRequest, owner: VerifiedOwner) -> DataStreamResponse:
         """Validate supplied history, run the graph, and return assistant-ui stream events."""
         started = perf_counter()
         if len(request.messages) > app_settings.chat_max_messages:

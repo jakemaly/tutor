@@ -30,6 +30,15 @@ describe("chat error popup text", () => {
     expect(display.title).toBe("A reply is already running.");
   });
 
+  it("tells the guest to retry after a missing or expired session", () => {
+    const display = describeChatError(
+      rejected(401, { detail: "Your guest session is missing or has expired." }),
+    );
+
+    expect(display.title).toBe("Your session needed refreshing.");
+    expect(display.detail).toContain("Retry");
+  });
+
   it("keeps the generic title for stream errors and unknown failures", () => {
     expect(describeChatError("The reply took too long and was stopped.")).toEqual({
       title: "Something went wrong",

@@ -58,6 +58,19 @@ def user_message(text: str) -> dict[str, object]:
     return {"role": "user", "content": [{"type": "text", "text": text}]}
 
 
+def guest_client(app, **kwargs) -> TestClient:
+    """A browser that has opened the app, so it holds the signed guest credential chat requires."""
+    client = TestClient(app, **kwargs)
+    assert client.get("/api/session").status_code == 204
+    return client
+
+
+def guest_owner_key(client: TestClient) -> str:
+    """The owner key the server derives from this browser's guest token."""
+    token = client.cookies["tutor_guest"].split(".")[1]
+    return sha256(token.encode()).hexdigest()
+
+
 class RecordingFakeChatModel(FakeListChatModel):
     """Fake streaming model that records the history sent to the model."""
 
@@ -103,7 +116,7 @@ class StaticEventStream(httpx.AsyncByteStream):
 
 def test_health_reports_configuration_without_disclosing_it() -> None:
     """Health is available and reveals configured status without returning endpoint details."""
-    client = TestClient(create_app(settings=configured_settings()))
+    client = guest_client(create_app(settings=configured_settings()))
 
     response = client.get("/api/health")
 
@@ -115,7 +128,7 @@ def test_missing_configuration_keeps_health_available_and_chat_actionable(monkey
     """An unconfigured app stays inspectable and tells chat callers what to configure."""
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
-    client = TestClient(create_app(settings=Settings(_env_file=None)))
+    client = guest_client(create_app(settings=Settings(_env_file=None)))
 
     assert client.get("/api/health").json() == {
         "status": "ok",
@@ -130,7 +143,7 @@ def test_missing_configuration_keeps_health_available_and_chat_actionable(monkey
 def test_streams_incremental_text_and_uses_the_full_supplied_history() -> None:
     """The bridge streams deltas and forwards prior turns while dropping the empty run stub."""
     model = RecordingFakeChatModel(responses=["Hello from the model."])
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     response = client.post(
         "/api/chat",
@@ -223,7 +236,7 @@ def test_study_question_and_submitted_answer_are_preserved_in_model_history() ->
 def test_chat_completes_with_a_recorded_study_answer_in_history() -> None:
     """Replaying a submitted study response through the chat endpoint still streams a reply."""
     model = RecordingFakeChatModel(responses=["Because the discriminant is positive."])
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
     response = client.post(
         "/api/chat",
         json={
@@ -291,7 +304,7 @@ def test_empty_assistant_placeholder_is_removed_but_nonempty_history_is_kept() -
 def test_conversations_are_independent_when_each_request_supplies_its_history() -> None:
     """Separate requests use their own browser-supplied histories rather than server memory."""
     model = FakeListChatModel(responses=["First answer", "Other conversation"])
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     first = client.post("/api/chat", json={"messages": [user_message("A")]})
     second = client.post("/api/chat", json={"messages": [user_message("B")]})
@@ -308,7 +321,7 @@ def test_conversations_are_independent_when_each_request_supplies_its_history() 
 
 def test_rejects_non_text_parts_and_unsupported_roles() -> None:
     """The text-only API rejects image/file content and roles the graph cannot represent."""
-    client = TestClient(
+    client = guest_client(
         create_app(
             settings=configured_settings(),
             model=FakeListChatModel(responses=["unused"]),
@@ -327,7 +340,7 @@ def test_rejects_non_text_parts_and_unsupported_roles() -> None:
 
 def test_uploads_serves_and_removes_validated_image_source() -> None:
     """An uploaded source is addressable by ID and removal invalidates its link."""
-    client = TestClient(create_app(settings=configured_settings()))
+    client = guest_client(create_app(settings=configured_settings()))
     source_id = str(uuid4())
     png = b"\x89PNG\r\n\x1a\n" + b"image data"
 
@@ -354,7 +367,7 @@ def test_uploads_serves_and_removes_validated_image_source() -> None:
 
 def test_attachment_is_available_to_apps_using_the_same_store() -> None:
     store = MemoryAttachments()
-    first = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    first = guest_client(create_app(settings=configured_settings(), attachment_store=store))
     source_id = str(uuid4())
     png = b"\x89PNG\r\n\x1a\nimage data"
     assert (
@@ -365,7 +378,7 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
         ).status_code
         == 200
     )
-    second = TestClient(
+    second = guest_client(
         create_app(settings=configured_settings(), attachment_store=store), cookies=first.cookies
     )
     assert second.get(f"/api/attachments/{source_id}").content == png
@@ -375,7 +388,7 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
 
 def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    client = TestClient(create_app(settings=configured_settings()))
+    client = guest_client(create_app(settings=configured_settings()))
     response = client.put(
         f"/api/attachments/{uuid4()}",
         content=b"\x89PNG\r\n\x1a\nimage data",
@@ -387,7 +400,7 @@ def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
 
 def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
     store = MemoryAttachments(max_bytes=20)
-    client = TestClient(create_app(settings=configured_settings(), attachment_store=store))
+    client = guest_client(create_app(settings=configured_settings(), attachment_store=store))
     png = b"\x89PNG\r\n\x1a\n" + b"image data"
     headers = {"content-type": "image/png", "x-file-name": "image.png"}
     first = client.put(f"/api/attachments/{uuid4()}", content=png, headers=headers)
@@ -398,7 +411,7 @@ def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
 
 def test_upload_rejects_mismatched_mime_type_and_file_signature() -> None:
     """Client-provided content types do not bypass the file signature check."""
-    client = TestClient(create_app(settings=configured_settings()))
+    client = guest_client(create_app(settings=configured_settings()))
 
     response = client.put(
         f"/api/attachments/{uuid4()}",
@@ -416,7 +429,7 @@ def test_chat_resolves_uploaded_image_and_validates_citation_pages() -> None:
     model = RecordingFakeChatModel(
         responses=["I can see the image [[cite:S1:1]]. Invalid [[cite:S2:1]] and [[cite:S1:2]]."]
     )
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
     png = b"\x89PNG\r\n\x1a\n" + b"image data"
     source = client.put(
         f"/api/attachments/{source_id}",
@@ -497,9 +510,8 @@ def test_chat_does_not_invent_citations_from_word_overlap() -> None:
         settings=configured_settings(),
         model=FakeListChatModel(responses=["Cellulose supports plant cell walls."]),
     )
-    client = TestClient(app)
-    assert client.get("/api/session").status_code == 204
-    owner = sha256(client.cookies["tutor_guest"].encode()).hexdigest()
+    client = guest_client(app)
+    owner = guest_owner_key(client)
     app.state.attachments.put(owner, source)
 
     response = client.post(
@@ -543,7 +555,7 @@ def test_chat_does_not_invent_citations_from_word_overlap() -> None:
 )
 def test_rejects_blank_or_malformed_user_messages(message: dict[str, object]) -> None:
     """Malformed or whitespace-only user input fails validation before reaching a model."""
-    client = TestClient(
+    client = guest_client(
         create_app(
             settings=configured_settings(),
             model=FakeListChatModel(responses=["unused"]),
@@ -633,7 +645,7 @@ def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
 
     monkeypatch.setattr("app.main.create_chat_model", lambda _settings: model)
     monkeypatch.setattr("app.main.create_graph", count_graph_builds)
-    client = TestClient(create_app(settings=configured_settings()))
+    client = guest_client(create_app(settings=configured_settings()))
 
     first = client.post("/api/chat", json={"messages": [user_message("A")]})
     second = client.post("/api/chat", json={"messages": [user_message("B")]})
@@ -685,7 +697,7 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
         streaming=True,
         http_async_client=model_http_client,
     )
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     response = client.post(
         "/api/chat",
@@ -733,7 +745,7 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
 def test_model_failure_keeps_partial_text_and_reports_a_safe_actionable_error() -> None:
     """A failed stream retains text already sent and avoids exposing endpoint details."""
     model = FakeListChatModel(responses=["partial response"], error_on_chunk_number=7)
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     response = client.post("/api/chat", json={"messages": [user_message("Hi")]})
 
@@ -854,7 +866,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
         streaming=True,
         http_async_client=http_client,
     )
-    client = TestClient(
+    client = guest_client(
         create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
     )
     response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
@@ -945,7 +957,7 @@ def long_history(turns: int) -> list[dict[str, object]]:
 def test_short_chat_is_sent_unchanged() -> None:
     """Under budget, compaction makes no extra model call and changes nothing."""
     model = RecordingFakeChatModel(responses=["Reply."])
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     response = client.post("/api/chat", json={"messages": [user_message("Hi")]})
 
@@ -957,7 +969,7 @@ def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     """Over budget, older turns become one handoff; recent turns stay verbatim."""
     model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
     settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
-    client = TestClient(create_app(settings=settings, model=model))
+    client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": long_history(5)})
 
@@ -1007,7 +1019,7 @@ def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
         responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
     )
     settings = configured_settings(suggested_prompts_enabled=True)
-    client = TestClient(create_app(settings=settings, model=model))
+    client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
 
@@ -1023,7 +1035,7 @@ def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
     for output in ["[]", "Sure! Here are some ideas."]:
         model = FakeListChatModel(responses=["Hi there!", output])
         settings = configured_settings(suggested_prompts_enabled=True)
-        client = TestClient(create_app(settings=settings, model=model))
+        client = guest_client(create_app(settings=settings, model=model))
 
         response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
 
@@ -1138,7 +1150,7 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
         streaming=True,
         http_async_client=http_client,
     )
-    client = TestClient(create_app(settings=configured_settings(), model=model))
+    client = guest_client(create_app(settings=configured_settings(), model=model))
 
     response = client.post(
         "/api/chat",
