@@ -141,8 +141,8 @@ export function subscribeChatLimit(listener: () => void) {
 /** Feed every `/api/chat` response here before the runtime reads its body. */
 export async function recordChatResponse(response: Response) {
   if (response.ok) {
-    // An admitted reply means no limit applies now (for example after a reset or a raised limit).
-    if (getChatLimit()) setChatLimit(null);
+    // A response to an earlier request can arrive after a daily-limit rejection in another tab.
+    if (getChatLimit()?.reason === "concurrent_limit") setChatLimit(null);
     return;
   }
   if (response.status !== 429) return;

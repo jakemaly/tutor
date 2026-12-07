@@ -139,6 +139,18 @@ describe("chat limit store", () => {
     expect(limits.getChatLimit()).toBeNull();
   });
 
+  it("keeps a daily limit when an earlier admitted reply arrives late", async () => {
+    const limits = await load();
+    await limits.recordChatResponse(
+      limitResponse({ reason: "daily_limit", limit: 3, reset_at: RESET }),
+    );
+
+    await limits.recordChatResponse(new Response("", { status: 200 }));
+
+    expect(limits.getChatLimit()?.reason).toBe("daily_limit");
+    expect(window.localStorage.getItem("tutor.dailyChatLimit")).not.toBeNull();
+  });
+
   it("does not let a concurrent response hide an active daily limit", async () => {
     const limits = await load();
     await limits.recordChatResponse(
