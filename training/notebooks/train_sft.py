@@ -152,7 +152,7 @@ def _(mo):
     mo.md(r"""
     ## A. Generate and filter dialogues
 
-    Starts teacher (45%), student (15%) and judge (15%) servers, then works through the problems in batches. Every dialogue is saved with its rubric and keep/drop reason, so a restarted session continues where it stopped.
+    Starts teacher (45%), student (15%) and judge (15%) servers, then works through the problems in batches. Every dialogue is saved with its rubric and keep/drop reason, so a restarted session continues where it stopped. Problems are the high school + university mix from `[data]` (Big-Math school sources + WebInstruct-verified maths, physics and chemistry); each simulated student is told its level.
     """)
     return
 
@@ -166,74 +166,87 @@ def _(mo):
 
 @app.cell
 def _(cfg, gen_button, gen_cfg, hub, mo, openers, problems, run_dir):
-    mo.stop(not gen_button.value, mo.md("*Click to generate (skip this in a session that only trains).*"))
-    from tutor_rl.episode import run_episodes
-    from tutor_rl.nb import append_jsonl, read_jsonl
-    from tutor_rl.openai_chat import OpenAIChatModel, model_from_section
-    from tutor_rl.sft import FilterConfig, filter_episodes, filter_summary, notes_for, teacher_plans
-    from tutor_rl.simulator import sample_scripts
-    from tutor_rl.vllm_server import (
-        ensure_vllm_env,
-        export_env,
-        gpu_report,
-        start_server,
-        start_student_and_judge,
-    )
+    # Returns gen_count so the dialogue view below re-reads the file only after generation ends.
+    # Without a click nothing runs, and a session that only trains uses the dialogues on disk.
+    gen_count = 0
+    if gen_button.value:
+        from tutor_rl.episode import run_episodes
+        from tutor_rl.nb import append_jsonl, read_jsonl
+        from tutor_rl.openai_chat import OpenAIChatModel, model_from_section
+        from tutor_rl.sft import (
+            FilterConfig,
+            filter_episodes,
+            filter_summary,
+            notes_for,
+            teacher_plans,
+        )
+        from tutor_rl.simulator import sample_scripts
+        from tutor_rl.vllm_server import (
+            ensure_vllm_env,
+            export_env,
+            gpu_report,
+            start_server,
+            start_student_and_judge,
+        )
 
-    _vllm = ensure_vllm_env(run_dir.parent.parent / "vllm-env")
-    with mo.status.spinner(title="Starting student, judge and teacher (downloads on first run)…"):
-        gen_servers = start_student_and_judge(cfg, _vllm, run_dir / "logs")
-        _teacher_srv = start_server(_vllm, "teacher", cfg.raw["teacher"], run_dir / "logs")
-        export_env(_teacher_srv, cfg.raw["teacher"]["env_prefix"])
-        gen_servers.append(_teacher_srv)
-    mo.output.append(mo.md(gpu_report()))
-    _t = cfg.raw["teacher"]
-    teacher = OpenAIChatModel.from_env(_t["env_prefix"], temperature=_t["temperature"], max_tokens=_t["max_tokens_per_turn"], max_workers=96)
-    planner = OpenAIChatModel.from_env(_t["env_prefix"], temperature=0.2, max_tokens=_t["max_tokens_plan"], max_workers=96)
-    student = model_from_section(cfg.student)
-    student.max_workers = 96
-    final_student = model_from_section(cfg.student, max_tokens_key="max_tokens_final")
-    judge = model_from_section(cfg.judge)
-    _f = cfg.raw["filter"]
-    filt = FilterConfig(min_scores={k: v for k, v in _f.items() if k != "max_talk_ratio"}, max_talk_ratio=_f["max_talk_ratio"])
+        _vllm = ensure_vllm_env(run_dir.parent.parent / "vllm-env")
+        with mo.status.spinner(title="Starting student, judge and teacher (downloads on first run)…"):
+            gen_servers = start_student_and_judge(cfg, _vllm, run_dir / "logs")
+            _teacher_srv = start_server(_vllm, "teacher", cfg.raw["teacher"], run_dir / "logs")
+            export_env(_teacher_srv, cfg.raw["teacher"]["env_prefix"])
+            gen_servers.append(_teacher_srv)
+        mo.output.append(mo.md(gpu_report()))
+        _t = cfg.raw["teacher"]
+        teacher = OpenAIChatModel.from_env(_t["env_prefix"], temperature=_t["temperature"], max_tokens=_t["max_tokens_per_turn"], max_workers=96)
+        planner = OpenAIChatModel.from_env(_t["env_prefix"], temperature=0.2, max_tokens=_t["max_tokens_plan"], max_workers=96)
+        student = model_from_section(cfg.student)
+        student.max_workers = 96
+        final_student = model_from_section(cfg.student, max_tokens_key="max_tokens_final")
+        judge = model_from_section(cfg.judge)
+        _f = cfg.raw["filter"]
+        filt = FilterConfig(min_scores={k: v for k, v in _f.items() if k != "max_talk_ratio"}, max_talk_ratio=_f["max_talk_ratio"])
 
-    _out = run_dir / "gen" / "dialogues.jsonl"
-    _done = {r["problem"]["id"] for r in read_jsonl(_out)}
-    _todo = [p for p in problems if p.id not in _done]
-    _rng = random.Random(cfg.seed + len(_done))
-    _b = gen_cfg["batch"]
-    for _i in range(0, len(_todo), _b):
-        _chunk = _todo[_i : _i + _b]
-        _plans = teacher_plans(planner, _chunk)
-        _ok = [(p, pl) for p, pl in zip(_chunk, _plans) if pl]
-        _skipped = [{"problem": vars(p), "kept": False, "why": "teacher plan wrong", "turns": []} for p, pl in zip(_chunk, _plans) if not pl]
-        if _ok:
-            _eps = run_episodes(
-                [p for p, _ in _ok], teacher, student, cfg.episode,
-                scripts=sample_scripts(len(_ok), _rng, mix=cfg.episode.personas, max_turns=cfg.episode.max_turns, wildchat_openers=openers),
-                private_notes=[notes_for(p, pl) for p, pl in _ok], final_student=final_student,
-            )
-            append_jsonl(_out, filter_episodes(_eps, judge, filt))
-        append_jsonl(_out, _skipped)
-        _rows = read_jsonl(_out)
-        _s = filter_summary([r for r in _rows if r.get("turns")])
-        mo.output.replace(mo.md(
-            f"{len(_rows)}/{len(problems)} problems · kept **{_s['kept']}** dialogues ({100 * _s['keep_rate']:.0f}%) · "
-            f"drops: {_s['drop_reasons']}"
-        ))
+        _out = run_dir / "gen" / "dialogues.jsonl"
+        _done = {r["problem"]["id"] for r in read_jsonl(_out)}
+        _todo = [p for p in problems if p.id not in _done]
+        _rng = random.Random(cfg.seed + len(_done))
+        _b = gen_cfg["batch"]
+        for _i in range(0, len(_todo), _b):
+            _chunk = _todo[_i : _i + _b]
+            _plans = teacher_plans(planner, _chunk)
+            _ok = [(p, pl) for p, pl in zip(_chunk, _plans) if pl]
+            _skipped = [{"problem": vars(p), "kept": False, "why": "teacher plan wrong", "turns": []} for p, pl in zip(_chunk, _plans) if not pl]
+            if _ok:
+                _eps = run_episodes(
+                    [p for p, _ in _ok], teacher, student, cfg.episode,
+                    scripts=sample_scripts(len(_ok), _rng, mix=cfg.episode.personas, max_turns=cfg.episode.max_turns, wildchat_openers=openers),
+                    private_notes=[notes_for(p, pl) for p, pl in _ok], final_student=final_student,
+                )
+                append_jsonl(_out, filter_episodes(_eps, judge, filt))
+            append_jsonl(_out, _skipped)
+            _rows = read_jsonl(_out)
+            _s = filter_summary([r for r in _rows if r.get("turns")])
+            mo.output.replace(mo.md(
+                f"{len(_rows)}/{len(problems)} problems · kept **{_s['kept']}** dialogues ({100 * _s['keep_rate']:.0f}%) · "
+                f"drops: {_s['drop_reasons']}"
+            ))
+            if hub is not None:
+                hub.upload_run(run_dir, include=["gen/**", "data/**"], message=f"Dialogues {len(_rows)}")
+        for _srv in gen_servers:
+            _srv.stop()
         if hub is not None:
-            hub.upload_run(run_dir, include=["gen/**", "data/**"], message=f"Dialogues {len(_rows)}")
-    for _srv in gen_servers:
-        _srv.stop()
-    if hub is not None:
-        hub.wait()
-    mo.md("Generation finished; servers stopped (the GPU is free for SFT).")
-    return
+            hub.wait()
+        gen_count = len(read_jsonl(run_dir / "gen" / "dialogues.jsonl"))
+        _status = mo.md("Generation finished; servers stopped (the GPU is free for SFT).")
+    else:
+        _status = mo.md("*Click to generate (skip this in a session that only trains).*")
+    _status
+    return (gen_count,)
 
 
 @app.cell
-def _(gen_button, mo, run_dir):
-    gen_button.value
+def _(gen_count, mo, run_dir):
+    gen_count  # re-read once generation has finished
     from tutor_rl.nb import dialogue_md as _dmd
     from tutor_rl.nb import read_jsonl as _read
     from tutor_rl.sft import filter_summary as _summary

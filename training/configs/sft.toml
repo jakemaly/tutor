@@ -87,7 +87,7 @@ adversarial = 1.5
 template = true  # only used for logging here
 
 [gen]
-problems = 2400              # Big-Math train problems the teacher tutors (one dialogue each)
+problems = 2400              # train problems (high school + university mix) the teacher tutors, one dialogue each
 wildchat_openers = 2000      # real first messages used as opener style examples
 batch = 96                   # dialogues generated together
 
