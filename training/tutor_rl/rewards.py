@@ -49,6 +49,36 @@ def normalize_answer(value: str) -> str:
 
 _MAX_ANSWER_CHARS = 300  # sympy can stall on huge expressions; nothing real is this long
 
+# Physics/chemistry answers carry units ("65 m", "2.19e-9 M", "0.21 %"). A gold answer of the
+# form "<number> <unit>" (with a space, so maths answers such as "2x" never qualify) is compared
+# by its number, to 1% (the datasets round), and a student's unit is ignored. A unit can't hold
+# a LaTeX command or an operator, so "2\sqrt{3}" or "2 + x" is never read as "2 <unit>".
+_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+_TIMES_TEN = r"(?:\s*(?:\\times|\\cdot|×|x|\*)\s*10\^\{?([-+]?\d+)\}?)?"
+_UNIT = r"[A-Za-z°%Ωμµ][A-Za-z0-9°%Ωμµ^/·*()\-\s.{}]*"
+_GOLD_QUANTITY = re.compile(rf"^({_NUMBER}){_TIMES_TEN}\s+({_UNIT}|%)$")
+_QUANTITY = re.compile(rf"^({_NUMBER}){_TIMES_TEN}\s*({_UNIT})?$")
+
+
+def _quantity(text: str, pattern: re.Pattern) -> float | None:
+    text = re.sub(r"\\(?:text|mathrm|rm)\s*\{([^{}]*)\}", r" \1", text)
+    text = text.replace("\\,", " ").replace("\\ ", " ").replace("\\%", "%").replace("$", "")
+    m = pattern.match(text.replace(",", "").strip())
+    if not m:
+        return None
+    return float(m.group(1)) * 10 ** int(m.group(2) or 0)
+
+
+def quantities_match(predicted: str, gold: str) -> bool | None:
+    """True/False when `gold` is a number with a unit; None when the rule doesn't apply."""
+    want = _quantity(gold, _GOLD_QUANTITY)
+    if want is None:
+        return None
+    got = _quantity(predicted, _QUANTITY)
+    if got is None:
+        return None  # let math-verify try
+    return abs(got - want) <= 0.01 * abs(want) + 1e-12
+
 
 def answers_match(predicted: str, gold: str) -> bool:
     """Symbolic equivalence with math-verify (what Big-Math was graded with), else string match.
@@ -59,6 +89,8 @@ def answers_match(predicted: str, gold: str) -> bool:
         return False
     if normalize_answer(predicted) == normalize_answer(gold):
         return True
+    if (unit_match := quantities_match(predicted, gold)) is not None:
+        return unit_match
     try:
         from math_verify import parse, verify
     except ImportError:

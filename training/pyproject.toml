@@ -39,3 +39,8 @@ select = ["E", "F", "I", "UP"]
 "tutor_rl_molab.py" = ["E501"]
 # The paper's prompts are copied verbatim, one paragraph per line.
 "tutor_rl/prompts.py" = ["E501"]
+# Experiment notebooks and modules that hold judge/simulator/teacher prompts, one paragraph per line.
+"eval_molab.py" = ["E501"]
+"notebooks/*.py" = ["E501"]
+"tutor_rl/{simulator,rubric,sft,cps,nb,heuristic_reward}.py" = ["E501"]
+"tutor_rl/bench/*.py" = ["E501"]

@@ -4,10 +4,17 @@ The paper's problems (section 5.2, Table 1) are Big-Math-RL-Verified rows with o
 answer and a Llama-3.1-8B-Instruct solve rate between 1% and 60% (of 64 samples), split into
 10,000 train and 500 test problems. That exact split is published by the paper's first author
 as `rd211/Big-Math-RL-Verified-Filtered` (train/test per-source counts equal Table 1's).
+
+The app is for senior high school and university students, so the training notebooks mix two sets
+(`[[data.sets]]` in the config): Big-Math's school sources (no grade-school or olympiad rows)
+and TIGER-Lab/WebInstruct-verified, whose rows are labelled by level ("Senior High School",
+"University") and subject. Each problem keeps its `level`, which sets the simulated student.
 """
 
 import hashlib
 import json
+import random
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -23,6 +30,7 @@ def bigmath_problem(row: dict, split: str, index: int) -> Problem:
         answer=row["answer"].strip(),
         source=row.get("source", ""),
         solve_rate=row.get("llama8b_solve_rate"),
+        level="high school",  # cn_k12 / MATH-style school maths
     )
 
 
@@ -39,7 +47,55 @@ def gsm8k_problem(row: dict, split: str, index: int) -> Problem:
     )
 
 
-FORMATS = {"bigmath": bigmath_problem, "gsm8k": gsm8k_problem}
+LEVELS = {"Senior High School": "high school", "University": "university"}
+_EQ = re.compile(r"\{eq\}(.*?)\{/eq\}", re.S)
+
+
+def clean_study_markup(text: str) -> str:
+    """WebInstruct rows from Study.com wrap LaTeX in {eq}...{/eq}; make it ordinary $...$."""
+    return _EQ.sub(lambda m: f"${m.group(1).strip()}$", text).strip()
+
+
+def webinstruct_problem(row: dict, split: str, index: int) -> Problem:
+    return Problem(
+        id=f"webinstruct-{row.get('id', f'{split}-{index}')}",
+        question=clean_study_markup(row["question"]),
+        answer=clean_study_markup(row["answer"]).strip("$ "),
+        source=f"webinstruct/{row.get('category', '')}",
+        level=LEVELS.get(row.get("difficulty", ""), ""),
+    )
+
+
+FORMATS = {"bigmath": bigmath_problem, "gsm8k": gsm8k_problem, "webinstruct": webinstruct_problem}
+
+
+def row_matches(row: dict, where: dict[str, list], max_answer_chars: int | None = None) -> bool:
+    """`where` maps a column to its allowed values, e.g. {"difficulty": ["University"]}."""
+    if any(row.get(col) not in allowed for col, allowed in where.items()):
+        return False
+    answer = str(row.get("answer", ""))
+    if "\n" in answer:
+        return False
+    return not (max_answer_chars and len(answer) > max_answer_chars)
+
+
+def load_set(spec: dict, name: str) -> list[Problem]:
+    """One dataset's train or eval problems: pinned revision, filtered, then the first N."""
+    from datasets import load_dataset  # only needed on the machine that prepares data
+
+    split, limit = spec[f"{name}_split"], spec[f"{name}_limit"]
+    rows = load_dataset(
+        spec["dataset"], spec.get("dataset_config"), split=split, revision=spec["revision"]
+    )
+    to_problem = FORMATS[spec.get("format", "bigmath")]
+    where, max_chars = spec.get("where", {}), spec.get("max_answer_chars")
+    out = []
+    for i, row in enumerate(rows):
+        if len(out) >= limit:
+            break
+        if row_matches(row, where, max_chars):
+            out.append(to_problem(row, split, i))
+    return out
 
 
 def write_problems(path: Path, problems: Iterable[Problem]) -> str:
@@ -56,33 +112,31 @@ def read_problems(path: Path) -> list[Problem]:
 
 
 def prepare_data(cfg: RunConfig, data_dir: Path) -> dict:
-    """Download the pinned dataset revision, write train/eval JSONL and manifest.json."""
-    from datasets import load_dataset  # only needed on the machine that prepares data
+    """Download the pinned dataset revision(s), write train/eval JSONL and manifest.json.
 
+    `[data]` is either one dataset (the paper's setup) or `sets = [...]`, several datasets
+    whose problems are concatenated and shuffled with `seed`.
+    """
     d = cfg.data
-    to_problem = FORMATS[d.get("format", "bigmath")]
+    sets = d.get("sets") or [d]
+    keys = ("dataset", "dataset_config", "revision", "format", "where")
     manifest = {
-        "dataset": d["dataset"],
-        "config": d.get("dataset_config"),
-        "revision": d["revision"],
-        "format": d.get("format", "bigmath"),
+        "dataset": " + ".join(s["dataset"] for s in sets),
+        "sets": [{k: s.get(k) for k in keys} for s in sets],
         "files": {},
     }
     for name in ("train", "eval"):
-        split, limit = d[f"{name}_split"], d[f"{name}_limit"]
-        rows = load_dataset(
-            d["dataset"], d.get("dataset_config"), split=split, revision=d["revision"]
-        )
-        problems = [to_problem(rows[i], split, i) for i in range(min(limit, len(rows)))]
+        problems = [p for s in sets for p in load_set(s, name)]
+        if len(sets) > 1:
+            random.Random(d.get("seed", 0)).shuffle(problems)
         sha = write_problems(data_dir / f"{name}.jsonl", problems)
-        sources: dict[str, int] = {}
+        counts: dict[str, int] = {}
         for p in problems:
-            sources[p.source] = sources.get(p.source, 0) + 1
+            key = f"{p.level or '?'} / {p.source}"
+            counts[key] = counts.get(key, 0) + 1
         manifest["files"][f"{name}.jsonl"] = {
-            "split": split,
-            "limit": limit,
             "count": len(problems),
-            "sources": dict(sorted(sources.items())),
+            "sources": dict(sorted(counts.items())),
             "sha256": sha,
         }
     # One id for the whole data version: hash of the per-file hashes.

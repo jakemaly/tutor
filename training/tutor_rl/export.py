@@ -34,7 +34,10 @@ def provenance(cfg, repo_dir: Path | None = None, extra: dict | None = None) -> 
                 ("judge", cfg.judge),
             )
         },
-        "dataset": {k: cfg.data[k] for k in ("dataset", "dataset_config", "revision")},
+        "dataset": [
+            {k: s.get(k) for k in ("dataset", "dataset_config", "revision", "where")}
+            for s in cfg.data.get("sets") or [cfg.data]
+        ],
         "packages": {p: version(p) for p in PACKAGES},
         "python": platform.python_version(),
     }

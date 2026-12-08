@@ -12,6 +12,10 @@ class EpisodeConfig:
     # Who opens: "random" picks student- or tutor-initiated per problem, the same for every
     # rollout of that problem (paper, appendix A.2); "student" or "tutor" fixes it.
     initiator: str = "random"
+    # "paper" (the paper's tutor prompt) or "harness" (the app's system prompt, harness.py).
+    system_prompt: str = "paper"
+    # Scripted students (simulator.py): persona name -> weight. Empty = the paper's student.
+    personas: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,8 @@ class RunConfig:
     eval: dict
     text: str  # the TOML as written, saved next to every checkpoint
     gpu: dict = field(default_factory=dict)  # [gpu] max_fraction etc., see gpu_budget.py
+    # Every section, including notebook-specific ones ([teacher], [sft], [objectives], ...).
+    raw: dict = field(default_factory=dict)
 
     @property
     def output_dir(self) -> Path:
@@ -71,4 +77,5 @@ def load_config(path: str | Path) -> RunConfig:
         eval=raw.get("eval", {}),
         gpu=raw.get("gpu", {}),
         text=text,
+        raw=raw,
     )

@@ -22,6 +22,8 @@ Run the `smoke` config once before `molab`. Checkpoints, metrics, chat logs and 
 | Path | Purpose |
 | --- | --- |
 | `tutor_rl_molab.py` | marimo notebook: setup, servers, training with a live plot and chat logs, untrained-vs-trained evaluation, served base-vs-trained evaluation, export |
+| `notebooks/` | Consumer-ready tutor: `train_sft.py` (shared SFT base), `train_pearl.py`, `train_heuristicedu.py`, `train_adatutor.py` (on hold); see [`notebooks/README.md`](notebooks/README.md) |
+| `eval_molab.py` | Test any list of models (base or base + Hub adapter) on the tutoring and general benchmarks ([`notebooks/BENCHMARKS.md`](notebooks/BENCHMARKS.md)) |
 | `configs/molab.toml` | The run: 60 steps × 24 dialogues on one RTX PRO 6000 (96 GB) |
 | `configs/smoke.toml` | The same models and code path in a few minutes |
 | `prepare_data.py` | The Big-Math split at a pinned revision → `data/{train,eval}.jsonl` + `manifest.json` |

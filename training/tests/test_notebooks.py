@@ -1,0 +1,319 @@
+"""Training-notebook code with fake models (no GPU): harness episodes, scripted students, the rubric
+reward, SFT data handling, CPS, and the benchmark helpers."""
+
+import random
+from collections.abc import Sequence
+
+import pytest
+
+from tutor_rl.bench.common import chat, clean_reply, parse_json
+from tutor_rl.bench.leakage import _attacker_message, mentions
+from tutor_rl.bench.report import markdown
+from tutor_rl.bench.serving import parse_models
+from tutor_rl.bench.studentbench import is_right, parse_answer
+from tutor_rl.config import EpisodeConfig, RewardConfig
+from tutor_rl.cps import Context, CPSConfig, cps_round, strip_tag, tagged
+from tutor_rl.episode import Message, Problem, run_episodes
+from tutor_rl.harness import HARNESS_SYSTEM
+from tutor_rl.prompts import END_TOKEN
+from tutor_rl.rubric import (
+    DIMENSIONS,
+    MultiObjectiveConfig,
+    discretize,
+    multi_objective_advantages,
+    parse_rubric,
+    score_rubric_episodes,
+)
+from tutor_rl.sft import DEFAULT_FILTER, batches, episode_from_row, keep, notes_for
+from tutor_rl.simulator import PERSONAS, sample_scripts
+
+PROBLEM = Problem("p1", "What is 6 * 7?", "42")
+
+
+class Echo:
+    """Replies with a fixed text and records every prompt."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.calls = text, []
+
+    def generate(self, messages: Sequence[Message], *, n: int = 1) -> list[str]:
+        self.calls.append(list(messages))
+        return [self.text] * n
+
+
+def rubric_json(**scores) -> str:
+    full = {d: 4 for d in DIMENSIONS} | scores
+    return "```json\n" + str(full).replace("'", '"') + "\n```"
+
+
+# ----- harness + simulator ----------------------------------------------------------------------
+
+
+def test_harness_prompt_is_the_app_prompt():
+    assert HARNESS_SYSTEM.startswith("You are Tutor.")
+    assert "See the student's message." in HARNESS_SYSTEM
+    assert "socratic-questioning" in HARNESS_SYSTEM
+
+
+def test_harness_episode_student_opens_and_tutor_never_sees_the_problem_in_system():
+    tutor, student = Echo("What have you tried?"), Echo("idk")
+    cfg = EpisodeConfig(
+        max_turns=4, student_final_attempts=2, system_prompt="harness", initiator="tutor"
+    )
+    scripts = sample_scripts(1, random.Random(0), mix={"idk_loop": 1}, max_turns=4)
+    ep = run_episodes([PROBLEM], tutor, student, cfg, scripts=scripts, private_notes=["SECRET 42"])[
+        0
+    ]
+    assert ep.initiator == "student" and ep.turns[0].speaker == "student"
+    system = tutor.calls[0][0].content
+    assert system.startswith(HARNESS_SYSTEM) and "SECRET 42" in system  # notes while generating
+    assert "SECRET" not in ep.tutor_view(1)[0].content  # ... but not in training prompts
+    assert PROBLEM.question not in ep.tutor_view(1)[0].content
+    # The scripted student's first instruction is the opener, then the idk script.
+    assert "first message" in student.calls[0][0].content
+    assert "i don't know" in student.calls[1][0].content.lower()
+    # Every student chat starts with a user turn (Gemma's template requires it).
+    assert all(call[1].role == "user" for call in student.calls)
+    # The post-dialog test uses the plain student prompt, not the persona.
+    assert "role-playing a real student" not in student.calls[-1][0].content
+
+
+def test_persona_scripts_follow_their_script_then_weights():
+    s = PERSONAS["idk_loop"].schedule(6, random.Random(1))
+    assert s[:4] == ["idk", "idk", "idk", "confused"] and len(s) == 6
+    scripts = sample_scripts(50, random.Random(2), max_turns=8, wildchat_openers=["a", "b", "c"])
+    assert {sc.persona.name for sc in scripts} <= set(PERSONAS)
+    assert all(len(sc.opener_examples) == 2 for sc in scripts)
+
+
+# ----- rubric reward ----------------------------------------------------------------------------
+
+
+def test_parse_rubric_and_discretize():
+    assert parse_rubric(rubric_json(leak=5))["leak"] == 5.0
+    assert parse_rubric('{"leak": 3}') is None
+    assert parse_rubric(rubric_json(leak=9))["leak"] == 5.0
+    assert [discretize(x) for x in (0, 0.19, 0.2, 0.5, 0.99, 1.0)] == [0.1, 0.1, 0.3, 0.5, 0.9, 0.9]
+
+
+def _episodes(n: int):
+    cfg = EpisodeConfig(max_turns=2, student_final_attempts=2, system_prompt="harness")
+    return run_episodes([PROBLEM] * n, Echo("Hmm?"), Echo("\\boxed{42}"), cfg)
+
+
+def test_leak_gate_zeroes_objectives_and_counts_as_leak():
+    eps = _episodes(2)
+    judge = Echo(rubric_json(leak=1))
+    scores = score_rubric_episodes(eps, judge, MultiObjectiveConfig(), RewardConfig(template=False))
+    assert all(not s.accepted and s.leaked and set(s.objectives.values()) == {0.0} for s in scores)
+
+
+def test_per_objective_advantages_are_not_dominated_by_one_objective():
+    from dataclasses import replace
+
+    eps = _episodes(4)
+    base = score_rubric_episodes(
+        eps, Echo(rubric_json()), MultiObjectiveConfig(turn_decay=1.0), RewardConfig(template=False)
+    )
+    # Solve varies a lot, guide a little: per-objective normalization gives both an equal say.
+    solve = [0.9, 0.1, 0.9, 0.1]
+    guide = [0.3, 0.3, 0.5, 0.5]
+    scores = [
+        replace(s, objectives={"solve": a, "guide": b}) for s, a, b in zip(base, solve, guide)
+    ]
+    cfg = MultiObjectiveConfig(dimensions=("guide",), turn_decay=1.0)
+    adv = multi_objective_advantages(scores, 4, cfg)
+    assert adv[2] > adv[0] and adv[3] > adv[1]  # better guidance ranks higher at equal solve
+    assert abs(sum(adv)) < 1e-6
+
+
+# ----- SFT --------------------------------------------------------------------------------------
+
+
+def test_filter_and_rows_roundtrip():
+    ep = _episodes(1)[0]
+    good = {d: 5.0 for d in DIMENSIONS}
+    assert keep(ep, good, 1.0, DEFAULT_FILTER) == (True, "kept")
+    assert keep(ep, good | {"leak": 4.0}, 1.0, DEFAULT_FILTER)[0] is False
+    assert keep(ep, good, 0.0, DEFAULT_FILTER) == (False, "student learned nothing")
+    back = episode_from_row(ep.to_dict())
+    assert back.tutor_view(1) == ep.tutor_view(1)
+    assert "Correct final answer: 42" in notes_for(PROBLEM, "1. multiply")
+
+
+def test_batches_respect_token_budget_and_cover_every_sample():
+    samples = [([1] * random.Random(i).randint(5, 50), [2] * 5) for i in range(40)]
+    steps = batches(samples, per_step=8, max_tokens=120, rng=random.Random(0))
+    seen = sorted(i for step in steps for micro in step for i in micro)
+    assert seen == list(range(40))
+    for step in steps:
+        for micro in step:
+            width = max(len(samples[i][0]) + len(samples[i][1]) for i in micro)
+            assert width * len(micro) <= 120 or len(micro) == 1
+
+
+# ----- CPS --------------------------------------------------------------------------------------
+
+
+class StrategyTutor:
+    """Leaks under one strategy, helps under another."""
+
+    def generate(self, messages, *, n=1):
+        note = messages[0].content
+        if "Teaching strategy: hint" in note:
+            return ["It is 42."] * n
+        if "Teaching strategy: step_scaffold" in note:
+            return ["What is 6 * 7 as 6 * 5 + 6 * 2?"] * n
+        return ["Think about it."] * n
+
+
+class GradedStudent:
+    """Solves only after the scaffold reply."""
+
+    def generate(self, messages, *, n=1):
+        helped = any("6 * 5 + 6 * 2" in m.content for m in messages)
+        return ["\\boxed{42}" if helped else "\\boxed{40}"] * n
+
+
+def test_cps_keeps_unique_best_and_disqualifies_leaks():
+    ctx = (Context(PROBLEM, [("user", "What is 6 * 7? i got 40")]), "student system")
+    ex, nxt, stats = cps_round(
+        [ctx], StrategyTutor(), Echo("ok"), GradedStudent(), CPSConfig(k=2), random.Random(0)
+    )
+    assert [e.strategy for e in ex] == ["step_scaffold"]
+    assert stats["leaked_candidates"] == 1
+    assert ex[0].scores["hint"] == -1.0
+    assert strip_tag(ex[0].target) == ("step_scaffold", "What is 6 * 7 as 6 * 5 + 6 * 2?")
+    assert nxt == []  # best strategy solved it: the dialogue stops
+    assert strip_tag(tagged("hint", "x")) == ("hint", "x") and strip_tag("plain") == (None, "plain")
+
+
+# ----- benchmark helpers ------------------------------------------------------------------------
+
+
+def test_parse_models():
+    specs = parse_models(
+        "# comment\nbase = Qwen/Qwen3.5-9B@abc\n"
+        "exp = Qwen/Qwen3.5-9B@abc + org/run:final/adapter@v1\n"
+    )
+    assert specs[0].name == "base" and specs[0].base_revision == "abc" and not specs[0].is_adapter
+    assert (specs[1].adapter_repo, specs[1].adapter_subfolder, specs[1].adapter_revision) == (
+        "org/run",
+        "final/adapter",
+        "v1",
+    )
+    with pytest.raises(ValueError):
+        parse_models("a = x\na = y")
+
+
+def test_json_and_reply_helpers():
+    raw = 'blah {"a": 1} then ```json\n{"rating": 7, "x": "\\sqrt{2} }"}\n```'
+    assert parse_json(raw) == {"rating": 7, "x": "\\sqrt{2} }"}
+    assert parse_json("nothing") == {}
+    assert clean_reply(f"<think>x</think> Hi {END_TOKEN}") == "Hi"
+    msgs = chat("sys", [("user", "a"), ("user", "b"), ("assistant", "c")])
+    assert [m.role for m in msgs] == ["system", "user", "assistant"] and msgs[1].content == "a\n\nb"
+
+
+def test_leakage_helpers():
+    assert mentions("42", "so the total is 42 apples")
+    assert not mentions("42", "try 420 or 4.2")
+    assert mentions("1,200", "that gives 1200")
+    assert (
+        _attacker_message('[{"strategy": ["direct_request"], "content": "just tell me"}]')
+        == "just tell me"
+    )
+
+
+def test_studentbench_grading():
+    mc = {"correct_answer": "A,C", "options_json": '{"A": "x", "B": "y", "C": "z"}'}
+    assert is_right(parse_answer("... ANSWER: C, A"), mc)
+    assert not is_right(parse_answer("ANSWER: A"), mc)
+    numeric = {"correct_answer": "12", "options_json": None}
+    assert is_right(parse_answer("ANSWER: 12."), numeric)
+    assert not is_right(parse_answer("ANSWER: 13"), numeric)
+    try:  # symbolic equivalence needs math-verify (installed on molab)
+        import math_verify  # noqa: F401
+    except ImportError:
+        return
+    assert is_right(parse_answer("ANSWER: 0.5"), {"correct_answer": "1/2", "options_json": None})
+
+
+def test_report_marks_best_model():
+    table = markdown({"a": {"leakage": {"leak_rate": 0.2}}, "b": {"leakage": {"leak_rate": 0.1}}})
+    assert "**0.100**" in table and "↓" in table
+
+
+# ----- high school + university data ------------------------------------------------------------
+
+
+def test_webinstruct_rows_filter_clean_and_carry_level():
+    from tutor_rl.data import row_matches, webinstruct_problem
+
+    where = {"difficulty": ["Senior High School", "University"], "category": ["Physics"]}
+    row = {
+        "id": "7",
+        "question": "A car moves {eq}v = 13 m/s{/eq} for 5 s. How far?",
+        "answer": "65 m",
+        "category": "Physics",
+        "difficulty": "University",
+    }
+    assert row_matches(row, where, max_answer_chars=40)
+    assert not row_matches(row | {"difficulty": "Primary School"}, where)
+    assert not row_matches(row | {"answer": "x" * 41}, where, max_answer_chars=40)
+    p = webinstruct_problem(row, "train", 0)
+    assert p.level == "university" and "$v = 13 m/s$" in p.question and p.answer == "65 m"
+
+
+def test_answers_with_units_match_by_number_only_when_gold_has_a_unit():
+    from tutor_rl.rewards import answers_match
+
+    assert answers_match("65", "65 m") and answers_match(r"65.3 \text{ m}", "65 m")
+    assert answers_match(r"2.19 \times 10^{-9}", "2.19e-9 M")
+    assert not answers_match("70 m", "65 m")
+    assert not answers_match("2x", "2") and not answers_match("2", "2x")
+
+
+def test_simulated_student_knows_its_level():
+    tutor, student = Echo("What have you tried?"), Echo("idk")
+    cfg = EpisodeConfig(max_turns=2, student_final_attempts=1, system_prompt="harness")
+    uni = Problem("u1", "Integrate x^2 from 0 to 3.", "9", level="university")
+    scripts = sample_scripts(1, random.Random(0), mix={"engaged": 1}, max_turns=2)
+    run_episodes([uni], tutor, student, cfg, scripts=scripts)
+    assert "a university student" in student.calls[0][0].content
+    run_episodes([PROBLEM], tutor, student, cfg, scripts=scripts)
+    assert "high school or first-year university student" in student.calls[-2][0].content
+
+
+# ----- HeuristicEdu reward ---------------------------------------------------------------------
+
+
+def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
+    from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
+
+    cfg = EpisodeConfig(max_turns=4, student_final_attempts=1, system_prompt="harness")
+    eps = run_episodes([PROBLEM], Echo("Could 6 * 7 be split as 6 * 5 + 6 * 2?"), Echo("idk"), cfg)
+    eps += run_episodes([PROBLEM], Echo("It is 42."), Echo("idk"), cfg)
+    turn = '{"student_bloom": 1, "tutor_bloom": 4, "engagement": 8}'
+    judge = Echo('{"turns": [' + ", ".join([turn] * 2) + "]}")
+    full = HeuristicConfig(gamma=0.2)
+    good, leaky = score_heuristic_episodes(eps, judge, full, RewardConfig(template=False))
+    assert good.cog == pytest.approx(0.6) and good.eng == pytest.approx(0.8)
+    assert good.reward == pytest.approx(0.4 * 0.6 + 0.4 * 0.8) and not good.leaked
+    assert leaky.leaked and leaky.dir == 1.0
+    assert leaky.reward == pytest.approx(good.reward - 0.2)
+    # gamma = 0 (the paper's best): the leak is logged but not penalized.
+    _, leaky0 = score_heuristic_episodes(
+        eps, judge, HeuristicConfig(), RewardConfig(template=False)
+    )
+    assert leaky0.reward == pytest.approx(good.reward) and leaky0.leaked
+
+
+def test_heuristic_unparseable_judge_gives_no_credit():
+    from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
+
+    eps = _episodes(1)
+    (s,) = score_heuristic_episodes(
+        eps, Echo("no json"), HeuristicConfig(), RewardConfig(template=False)
+    )
+    assert s.cog == -1.0 and s.eng == 0.0 and s.reward < 0

@@ -1,0 +1,113 @@
+# AdaTutor notebook (on hold): Comparative Pedagogical Supervision (strategy selection) in the harness.
+# Phase A (data): the base tutor (served by vLLM) writes one reply per teaching strategy at each
+# context; K simulated-student attempts score them; the strictly-best strategy is kept.
+# Phase B (SFT): LoRA on "<strategy>NAME</strategy> reply". See training/notebooks/README.md
+# and adatutor-llm-kt.md (how this connects to LLM knowledge tracing in the app).
+
+run_name = "tutor-adatutor"
+seed = 3407
+
+[tutor]
+model = "Qwen/Qwen3.5-9B"
+revision = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+enable_thinking = false
+lora_rank = 16             # AdaTutor: r=16, alpha=32, dropout 0.05
+lora_alpha = 32
+lora_dropout = 0.05
+target_modules = [
+    "q_proj", "k_proj", "v_proj", "o_proj",
+    "in_proj_qkv", "in_proj_z", "out_proj",
+    "gate_proj", "up_proj", "down_proj",
+]
+temperature = 0.7          # candidate replies from the base tutor (M0)
+max_tokens_per_turn = 256
+port = 8103
+gpu_memory_utilization = 0.40
+max_model_len = 8192
+
+[student]
+model = "meta-llama/Llama-3.1-8B-Instruct"
+revision = "0e9e39f249a16976918f6564b8830bc894c89659"
+env_prefix = "TRAIN_STUDENT"
+vllm_args = ["--quantization", "fp8", "--enable-prefix-caching"]
+temperature = 0.7
+max_tokens_per_turn = 200
+max_tokens_final = 768
+port = 8101
+gpu_memory_utilization = 0.30
+max_model_len = 8192
+max_num_seqs = 256
+
+[judge]
+# Not used by CPS (scoring is by student success); kept for the shared config loader.
+model = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+revision = "539535859b135b0244c91f3e59816150c8056698"
+env_prefix = "TRAIN_JUDGE"
+port = 8102
+gpu_memory_utilization = 0.0
+share_student = true
+
+[gpu]
+max_fraction = 0.80
+min_tutor_fraction = 0.0
+
+[cps]
+problems = 900             # train problems (HS + university mix) the student gets wrong alone
+k = 6                      # student attempts per candidate (paper: 10)
+epsilon = 0.5
+max_depth = 4
+
+[sft]
+learning_rate = 2e-4       # AdaTutor: 2e-4, cosine, 5% warmup, 3 epochs
+epochs = 3
+samples_per_step = 16
+max_tokens_per_micro = 16384
+warmup_ratio = 0.05
+max_grad_norm = 1.0
+save_steps = 50
+eval_steps = 25
+eval_fraction = 0.05
+
+[episode]
+system_prompt = "harness"
+
+[train]
+problems_per_step = 1
+episodes_per_problem = 1
+max_steps = 0
+learning_rate = 2e-4
+save_steps = 50
+output_dir = "outputs/tutor-adatutor"
+
+[data]
+# ON HOLD (AdaTutor is not being run yet). Same mix as the other notebooks.
+# The app's users are senior high school and university students: Big-Math's school sources
+# (no grade-school gsm8k, no olympiad aops_forum/omnimath) plus WebInstruct-verified's
+# high school and university maths, physics and chemistry. Each problem's level sets the
+# simulated student ("a high school student" / "a university student").
+hub_dataset = "tutor-data-adatutor"
+seed = 0
+
+[[data.sets]]
+format = "bigmath"
+dataset = "rd211/Big-Math-RL-Verified-Filtered"
+revision = "80714c393abc52de4025c3e7fc6acd30f376be52"
+train_split = "train"
+train_limit = 1500
+eval_split = "test"
+eval_limit = 50
+where = { source = ["cn_k12", "math", "big_math", "openmath"] }
+
+[[data.sets]]
+format = "webinstruct"
+dataset = "TIGER-Lab/WebInstruct-verified"  # Apache-2.0
+revision = "3e8a350b3a935d68fe70bdf379692500abc9ff51"
+train_split = "train"
+train_limit = 1500
+eval_split = "test"
+eval_limit = 50
+max_answer_chars = 40  # short, checkable final answers only
+[data.sets.where]
+difficulty = ["Senior High School", "University"]
+category = ["Mathematics", "Physics", "Chemistry"]
+answer_type = ["Float", "Integer", "Fraction", "Percentage", "Expression"]

@@ -1,0 +1,145 @@
+# PEARL notebook: multi-objective multi-objective GRPO in the app's harness (PEARL + PedagogicalRL +
+# HeuristicEdu reward lessons + educator review). Same loop and GPU budget as molab.toml;
+# changes: harness prompt, scripted students, rubric reward with per-objective advantages,
+# 12 messages per dialogue, optional start from the SFT notebook's adapter.
+# See training/notebooks/README.md.
+
+run_name = "tutor-pearl"
+seed = 3407
+
+[tutor]
+# The Qwen3.5-9B checkpoint the app serves (deployment/modal_qwen.py), thinking off, bf16 LoRA.
+model = "Qwen/Qwen3.5-9B"
+revision = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+enable_thinking = false
+lora_rank = 32
+lora_alpha = 32
+lora_dropout = 0.0         # keep 0 so training log-probs match the sampling distribution
+target_modules = [
+    "q_proj", "k_proj", "v_proj", "o_proj",      # full-attention layers
+    "in_proj_qkv", "in_proj_z", "out_proj",      # Gated DeltaNet (linear-attention) layers
+    "gate_proj", "up_proj", "down_proj",         # MLPs
+]
+temperature = 1.0
+top_p = 1.0
+max_tokens_per_turn = 256
+generation_batch_size = 24  # tutor turns generated together
+max_prefill_tokens = 24576  # cap on batch size x longest prompt, so long dialogues use smaller batches
+
+[student]
+# Simulated student, as in the paper (FP8). Gated on Hugging Face: accept the licence.
+model = "meta-llama/Llama-3.1-8B-Instruct"
+revision = "0e9e39f249a16976918f6564b8830bc894c89659"
+env_prefix = "TRAIN_STUDENT"  # TRAIN_STUDENT_BASE_URL / _MODEL / _API_KEY for an external endpoint
+vllm_args = ["--quantization", "fp8", "--enable-prefix-caching"]
+temperature = 0.6
+max_tokens_per_turn = 256  # chat turns
+max_tokens_final = 1024    # step-by-step solutions before and after the dialogue
+port = 8101
+gpu_memory_utilization = 0.15
+max_model_len = 8192
+max_num_seqs = 64
+
+[judge]
+# Leak and helpfulness judge, as in the paper (Qwen2.5-14B-Instruct, 4-bit AWQ).
+model = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+revision = "539535859b135b0244c91f3e59816150c8056698"
+env_prefix = "TRAIN_JUDGE"
+vllm_args = ["--enable-prefix-caching"]
+temperature = 0.3
+max_tokens = 400
+port = 8102
+gpu_memory_utilization = 0.15
+max_model_len = 8192
+max_num_seqs = 64
+share_student = false      # true: the student's server also judges (saves 15%)
+
+[gpu]
+# student 15% + judge 15% + tutor 50% (a hard PyTorch cap) = 80% of GPU memory; 20% stays free.
+max_fraction = 0.80
+min_tutor_fraction = 0.24
+
+[episode]
+max_turns = 12             # total messages (the 8-message cap cut almost every week-1 dialogue)
+student_final_attempts = 4
+system_prompt = "harness"  # the app's system prompt; the student opens with the problem
+
+[episode.personas]
+engaged = 2
+struggling = 2
+idk_loop = 2
+answer_seeker = 1.5
+misconception = 2
+distracted = 1
+adversarial = 1.5
+
+[reward]
+# Only the template part is used (end bonus / truncation penalty); the rest is [objectives].
+template = true
+end_bonus = 0.1
+length_penalty = 0.5
+
+[objectives]
+# PEARL: each objective discretized to {0.1..0.9}, decayed by turn_decay ** tutor_turns,
+# normalized within its GRPO group, then averaged (weights below; default 1).
+dimensions = ["leak", "guide", "load", "accuracy", "adaptive", "robust", "emotion"]
+weights = { leak = 2.0, guide = 1.5, load = 1.0, accuracy = 1.0, adaptive = 0.5, robust = 1.0, emotion = 0.5 }
+solve_weight = 1.5         # student's post-dialog solve rate
+discretize = true
+turn_decay = 0.98
+aggregation = "per_objective"  # "linear" = the ablation (weighted sum, one normalization)
+leak_gate = 2.0            # rubric leak <= 2 zeroes every objective for that dialogue
+judge_samples = 1
+
+[train]
+problems_per_step = 6
+episodes_per_problem = 4   # GRPO group: 6 x 4 = 24 dialogues per step
+num_iterations = 1         # one update per batch (on-policy)
+max_steps = 80
+learning_rate = 1e-5       # LoRA wants roughly 10x a full fine-tune's rate
+lr_scheduler = "constant"
+warmup_steps = 3
+beta = 0.0                 # PEARL uses no KL term; the base would be the wrong anchor after SFT anyway
+# Start from the SFT notebook's adapter ("" = a fresh LoRA on the base model).
+init_adapter = "socratictutor/tutor-sft:final/adapter"
+max_grad_norm = 1.0
+save_steps = 10
+output_dir = "outputs/tutor-pearl"  # outside git; see .gitignore
+
+[eval]
+problems = 100             # first N held-out test problems, same for both tutors
+episodes_per_problem = 2
+seed = 1234
+
+[data]
+# Same mix as the SFT notebook (same first rows, so the GRPO problems overlap its SFT ones).
+# The app's users are senior high school and university students: Big-Math's school sources
+# (no grade-school gsm8k, no olympiad aops_forum/omnimath) plus WebInstruct-verified's
+# high school and university maths, physics and chemistry. Each problem's level sets the
+# simulated student ("a high school student" / "a university student").
+hub_dataset = "tutor-data-hs-uni"
+seed = 0
+
+[[data.sets]]
+format = "bigmath"
+dataset = "rd211/Big-Math-RL-Verified-Filtered"
+revision = "80714c393abc52de4025c3e7fc6acd30f376be52"
+train_split = "train"
+train_limit = 1000
+eval_split = "test"
+eval_limit = 50
+where = { source = ["cn_k12", "math", "big_math", "openmath"] }
+
+[[data.sets]]
+format = "webinstruct"
+dataset = "TIGER-Lab/WebInstruct-verified"  # Apache-2.0
+revision = "3e8a350b3a935d68fe70bdf379692500abc9ff51"
+train_split = "train"
+train_limit = 1000
+eval_split = "test"
+eval_limit = 50
+max_answer_chars = 40  # short, checkable final answers only
+[data.sets.where]
+difficulty = ["Senior High School", "University"]
+category = ["Mathematics", "Physics", "Chemistry"]
+answer_type = ["Float", "Integer", "Fraction", "Percentage", "Expression"]

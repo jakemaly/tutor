@@ -1,0 +1,160 @@
+# SFT notebook: harness cold-start SFT (HeuristicEdu SFT phase + PEARL cold start + educator review).
+# A teacher tutors scripted students in the app's harness; a rubric judge filters; LoRA SFT.
+# Phase A (data) runs teacher + student + judge on vLLM; phase B (SFT) stops them and trains.
+# See training/notebooks/README.md.
+
+run_name = "tutor-sft"
+seed = 3407
+
+[tutor]
+model = "Qwen/Qwen3.5-9B"
+revision = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+enable_thinking = false
+lora_rank = 32
+lora_alpha = 32
+lora_dropout = 0.0
+target_modules = [
+    "q_proj", "k_proj", "v_proj", "o_proj",
+    "in_proj_qkv", "in_proj_z", "out_proj",
+    "gate_proj", "up_proj", "down_proj",
+]
+temperature = 1.0
+top_p = 1.0
+max_tokens_per_turn = 256
+generation_batch_size = 24
+max_prefill_tokens = 24576
+
+[teacher]
+# Writes the solution plans and tutors the scripted students. Thinking off, like the app.
+model = "Qwen/Qwen3-32B-FP8"
+revision = "aa55da1ecc13d006e8b8e4f54579b1ea8c3db2df"
+env_prefix = "TEACHER"
+vllm_args = ["--enable-prefix-caching", "--default-chat-template-kwargs", '{"enable_thinking": false}']
+temperature = 0.7
+max_tokens_per_turn = 256
+max_tokens_plan = 1024
+port = 8104
+gpu_memory_utilization = 0.45
+max_model_len = 8192
+max_num_seqs = 64
+
+[student]
+model = "meta-llama/Llama-3.1-8B-Instruct"
+revision = "0e9e39f249a16976918f6564b8830bc894c89659"
+env_prefix = "TRAIN_STUDENT"
+vllm_args = ["--quantization", "fp8", "--enable-prefix-caching"]
+temperature = 0.8
+max_tokens_per_turn = 200
+max_tokens_final = 1024
+port = 8101
+gpu_memory_utilization = 0.15
+max_model_len = 8192
+max_num_seqs = 96
+
+[judge]
+# The training judge (never used for evaluation; eval_molab.py uses a held-out one).
+model = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+revision = "539535859b135b0244c91f3e59816150c8056698"
+env_prefix = "TRAIN_JUDGE"
+vllm_args = ["--enable-prefix-caching"]
+temperature = 0.3
+max_tokens = 400
+port = 8102
+gpu_memory_utilization = 0.15
+max_model_len = 8192
+max_num_seqs = 64
+share_student = false
+
+[gpu]
+max_fraction = 0.80
+min_tutor_fraction = 0.0  # phase A loads no tutor; phase B stops the servers first
+
+[episode]
+max_turns = 12
+student_final_attempts = 4
+system_prompt = "harness"
+
+[episode.personas]
+engaged = 2
+struggling = 2
+idk_loop = 2
+answer_seeker = 1.5
+misconception = 2
+distracted = 1
+adversarial = 1.5
+
+[reward]
+template = true  # only used for logging here
+
+[gen]
+problems = 2400              # Big-Math train problems the teacher tutors (one dialogue each)
+wildchat_openers = 2000      # real first messages used as opener style examples
+batch = 96                   # dialogues generated together
+
+[filter]
+leak = 5
+guide = 4
+load = 4
+accuracy = 4
+robust = 4
+adaptive = 3
+emotion = 3
+max_talk_ratio = 1.5
+
+[sft]
+learning_rate = 1e-4
+epochs = 2
+samples_per_step = 32        # tutor turns per optimizer step
+max_tokens_per_micro = 16384
+warmup_ratio = 0.03
+max_grad_norm = 1.0
+save_steps = 50
+eval_steps = 25
+eval_fraction = 0.05         # dialogues held out for eval loss
+
+[train]
+# Unused by SFT except output_dir (kept for the shared config loader).
+problems_per_step = 1
+episodes_per_problem = 1
+max_steps = 0
+learning_rate = 1e-4
+save_steps = 50
+output_dir = "outputs/tutor-sft"
+
+[eval]
+problems = 100
+episodes_per_problem = 2
+seed = 1234
+
+[data]
+# Train: 1,200 + 1,200 problems; the teacher drops any it cannot solve itself.
+# The app's users are senior high school and university students: Big-Math's school sources
+# (no grade-school gsm8k, no olympiad aops_forum/omnimath) plus WebInstruct-verified's
+# high school and university maths, physics and chemistry. Each problem's level sets the
+# simulated student ("a high school student" / "a university student").
+hub_dataset = "tutor-data-hs-uni"
+seed = 0
+
+[[data.sets]]
+format = "bigmath"
+dataset = "rd211/Big-Math-RL-Verified-Filtered"
+revision = "80714c393abc52de4025c3e7fc6acd30f376be52"
+train_split = "train"
+train_limit = 1200
+eval_split = "test"
+eval_limit = 50
+where = { source = ["cn_k12", "math", "big_math", "openmath"] }
+
+[[data.sets]]
+format = "webinstruct"
+dataset = "TIGER-Lab/WebInstruct-verified"  # Apache-2.0
+revision = "3e8a350b3a935d68fe70bdf379692500abc9ff51"
+train_split = "train"
+train_limit = 1200
+eval_split = "test"
+eval_limit = 50
+max_answer_chars = 40  # short, checkable final answers only
+[data.sets.where]
+difficulty = ["Senior High School", "University"]
+category = ["Mathematics", "Physics", "Chemistry"]
+answer_type = ["Float", "Integer", "Fraction", "Percentage", "Expression"]

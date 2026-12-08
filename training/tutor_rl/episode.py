@@ -19,15 +19,17 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from tutor_rl.config import EpisodeConfig
+from tutor_rl.harness import tutor_system
 from tutor_rl.prompts import (
     END_TOKEN,
     STUDENT_FINAL,
     STUDENT_PRE_DIALOG,
     STUDENT_SYSTEM,
-    TUTOR_SYSTEM,
 )
+from tutor_rl.simulator import StudentScript
 
 Role = Literal["system", "user", "assistant"]
+STUDENT_CUE = "(You open the chat with the tutor.)"
 Speaker = Literal["tutor", "student"]
 
 
@@ -66,6 +68,7 @@ class Problem:
     answer: str  # ground-truth final answer as written in the dataset (LaTeX allowed)
     source: str = ""  # Big-Math sub-source, e.g. "cn_k12"
     solve_rate: float | None = None  # dataset's Llama-3.1-8B solve rate (64 samples)
+    level: str = ""  # "high school" or "university": who the simulated student is
 
 
 @dataclass
@@ -97,24 +100,53 @@ class Episode:
     ended_by_tutor: bool = False
     final_attempts: list[str] = field(default_factory=list)
     tutor_steps: list[TutorStep] = field(default_factory=list)
+    # "paper": the paper's tutor prompt with the problem in it; "harness": the app's prompt,
+    # where the problem only arrives in the student's opener (harness.py).
+    system_mode: str = "paper"
+    # A scripted student (simulator.py): persona, opener style, per-turn intents. None = the
+    # paper's plain student prompt.
+    script: StudentScript | None = None
+    # Private notes for a *teacher* model generating training data (e.g. its own step-by-step
+    # solution and tutoring rules). Shown only while generating, never in training samples.
+    tutor_private: str = ""
 
-    def tutor_view(self, context_turns: int | None = None) -> list[Message]:
+    def tutor_view(
+        self, context_turns: int | None = None, *, private: bool = False
+    ) -> list[Message]:
         """The tutor sees itself as the assistant; this is what the trainer optimizes."""
         turns = self.turns if context_turns is None else self.turns[:context_turns]
-        msgs = [Message("system", TUTOR_SYSTEM.format(problem=self.problem.question))]
+        system = tutor_system(self.system_mode, self.problem.question)
+        if private and self.tutor_private:
+            system = f"{system}\n\n{self.tutor_private}"
+        msgs = [Message("system", system)]
         msgs += [Message("assistant" if t.speaker == "tutor" else "user", t.content) for t in turns]
         return msgs
 
-    def student_view(self) -> list[Message]:
-        msgs = [Message("system", STUDENT_SYSTEM.format(problem=self.problem.question))]
+    def student_view(self, *, scripted: bool = True) -> list[Message]:
+        """The student's chat. A scripted student's system prompt carries its next intent."""
+        if scripted and self.script is not None:
+            student_turns = sum(t.speaker == "student" for t in self.turns)
+            system = self.script.system(
+                self.problem.question, student_turns, stage=self.problem.level
+            )
+        else:
+            system = STUDENT_SYSTEM.format(problem=self.problem.question)
+        msgs = [Message("system", system)]
         msgs += [
             Message("assistant" if t.speaker == "student" else "user", t.content)
             for t in self.turns
         ]
+        # Some chat templates (Gemma) need a user turn first; the paper's setup is left as it was.
+        if (self.script is not None or self.system_mode == "harness") and (
+            len(msgs) == 1 or msgs[1].role == "assistant"
+        ):
+            msgs.insert(1, Message("user", STUDENT_CUE))
         return msgs
 
     def final_prompt(self) -> list[Message]:
-        return self.student_view() + [Message("user", STUDENT_FINAL)]
+        """The post-dialog test always uses the plain student, so a persona that refuses to
+        work (answer_seeker, adversarial) still shows what the dialogue taught."""
+        return self.student_view(scripted=False) + [Message("user", STUDENT_FINAL)]
 
     def transcript(self) -> str:
         """The judges' format, as in the paper's judge examples ("- Student: ...")."""
@@ -129,6 +161,8 @@ class Episode:
             "ended_by_tutor": self.ended_by_tutor,
             "final_attempts": self.final_attempts,
             "tutor_steps": [vars(s) for s in self.tutor_steps],
+            "system_mode": self.system_mode,
+            "student_script": self.script.to_dict() if self.script else None,
         }
 
 
@@ -176,16 +210,27 @@ def run_episodes(
     *,
     initiators: Sequence[Speaker] | None = None,
     final_student: ChatModel | None = None,
+    scripts: Sequence[StudentScript | None] | None = None,
+    private_notes: Sequence[str] | None = None,
 ) -> list[Episode]:
     """Roll out one dialogue per problem, in lockstep.
 
     `initiators` gives who opens each dialogue (default: the student, unless the config fixes
     it). `final_student` answers the post-dialog test (default: `student`); it exists so the
-    final solutions can have a larger token budget than the chat turns.
+    final solutions can have a larger token budget than the chat turns. `scripts` gives each
+    dialogue a scripted student (simulator.py). In the harness the student always opens.
     """
-    if initiators is None:
+    if cfg.system_prompt == "harness":  # in the app the student always opens
+        initiators = ["student"] * len(problems)
+    elif initiators is None:
         initiators = [cfg.initiator if cfg.initiator == "tutor" else "student"] * len(problems)
-    episodes = [Episode(p, initiator=who) for p, who in zip(problems, initiators, strict=True)]
+    scripts = list(scripts) if scripts is not None else [None] * len(problems)
+    episodes = [
+        Episode(p, initiator=who, system_mode=cfg.system_prompt, script=sc, tutor_private=note)
+        for p, who, sc, note in zip(
+            problems, initiators, scripts, private_notes or [""] * len(problems), strict=True
+        )
+    ]
     open_eps = list(episodes)
     truncated = getattr(tutor, "was_truncated", None)
     for turn_index in range(cfg.max_turns):
@@ -201,7 +246,7 @@ def run_episodes(
                 for ep, reply in zip(due, replies, strict=True):
                     ep.turns.append(Turn("student", reply[0]))
                 continue
-            views = [ep.tutor_view() for ep in due]
+            views = [ep.tutor_view(private=True) for ep in due]
             replies = generate_many(tutor, views)
             for ep, view, reply in zip(due, views, replies, strict=True):
                 raw = reply[0]

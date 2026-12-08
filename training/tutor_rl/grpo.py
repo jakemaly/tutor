@@ -27,6 +27,7 @@ from tutor_rl.config import RunConfig
 from tutor_rl.episode import ChatModel, Episode, Problem, pick_initiators, run_episodes
 from tutor_rl.policy import HFTutorPolicy, load_adapter_weights
 from tutor_rl.rewards import group_advantages, score_dict, score_episodes, summarize
+from tutor_rl.simulator import sample_scripts
 
 
 @dataclass
@@ -94,9 +95,11 @@ class GRPOTrainer:
         run_dir: Path,
         data_dir: Path | None = None,
         final_student: ChatModel | None = None,
+        openers: list[str] | None = None,
     ) -> None:
         self.cfg, self.policy, self.student, self.judge = cfg, policy, student, judge
         self.final_student = final_student
+        self.openers = openers or []  # real chat openers as style examples (simulator.py)
         self.problems = train_problems
         self.run_dir = Path(run_dir)
         self.data_dir = Path(data_dir) if data_dir else self.run_dir / "data"
@@ -160,12 +163,10 @@ class GRPOTrainer:
             self.cfg.episode,
             initiators=initiators,
             final_student=self.final_student,
+            scripts=self.student_scripts(len(unique), group, rng),
         )
         dialog_time = time.time() - start
-        scores = score_episodes(episodes, self.judge, self.cfg.reward)
-        advantages = []
-        for g in range(0, len(scores), group):
-            advantages += group_advantages([s.reward for s in scores[g : g + group]])
+        scores, advantages = self.score(episodes, group)
         rollout_time = time.time() - start
 
         samples = build_samples(self.policy, episodes, advantages)
@@ -175,6 +176,7 @@ class GRPOTrainer:
         metrics = {
             "step": self.step_count,
             **summarize(episodes, scores),
+            **self.extra_metrics(scores),
             "reward_std_within_group": statistics.fmean(
                 statistics.pstdev([s.reward for s in scores[g : g + group]])
                 for g in range(0, len(scores), group)
@@ -198,6 +200,30 @@ class GRPOTrainer:
         }
         self._log(metrics, episodes, scores, advantages)
         return metrics
+
+    def student_scripts(self, n_problems: int, group: int, rng: random.Random):
+        """Scripted students (simulator.py) if the config lists personas: one per problem,
+        shared by its whole GRPO group so rollouts differ only by the tutor's sampling."""
+        mix = self.cfg.episode.personas
+        if not mix:
+            return None
+        turns = self.cfg.episode.max_turns
+        scripts = sample_scripts(
+            n_problems, rng, mix=mix, max_turns=turns, wildchat_openers=self.openers
+        )
+        return [s for s in scripts for _ in range(group)]
+
+    def score(self, episodes: list[Episode], group: int):
+        """Rewards and GRPO advantages (PedagogicalRL). Subclasses change the reward."""
+        scores = score_episodes(episodes, self.judge, self.cfg.reward)
+        advantages = []
+        for g in range(0, len(scores), group):
+            advantages += group_advantages([s.reward for s in scores[g : g + group]])
+        return scores, advantages
+
+    def extra_metrics(self, scores) -> dict:
+        """More per-step metrics for metrics.jsonl (subclasses)."""
+        return {}
 
     def _update(self, samples: list[Sample]) -> dict:
         """`num_iterations` optimizer steps over the whole batch (one full-batch step each)."""

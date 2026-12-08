@@ -169,7 +169,9 @@ def test_dataset_rows_and_problem_files(tmp_path) -> None:
         "llama8b_solve_rate": 0.15625,
     }
     bm = bigmath_problem(big, "test", 3)
-    assert bm == Problem("bigmath-test-3", "Find $d$.", r"\frac{1}{2}", "cn_k12", 0.15625)
+    assert bm == Problem(
+        "bigmath-test-3", "Find $d$.", r"\frac{1}{2}", "cn_k12", 0.15625, "high school"
+    )
     sha = write_problems(tmp_path / "train.jsonl", [problem, bm])
     assert len(sha) == 64 and read_problems(tmp_path / "train.jsonl") == [problem, bm]
 
