@@ -18,7 +18,14 @@ from concurrent.futures import Future
 from pathlib import Path
 
 DEFAULT_ORG = "socratictutor"
-_RUN_FILES = ["metrics.jsonl", "rollouts/**", "eval/**", "provenance.json", "config.toml"]
+_RUN_FILES = [
+    "metrics.jsonl",
+    "rollouts/**",
+    "eval/**",
+    "plots/**",
+    "provenance.json",
+    "config.toml",
+]
 
 
 class HubSync:

@@ -285,7 +285,7 @@ def _(cfg, cps_rows, hub, mo, run_dir, sft_button, sft_cfg):
         _hist.append(m)
         mo.output.replace(mo.vstack([
             mo.md(f"step {m['step']}/{m['steps']} · loss {m['loss']:.3f}"),
-            plot_curves(_hist, [("loss", "train loss", 1), ("eval_loss", "eval loss", 1)]),
+            plot_curves(_hist, [("loss", "train loss", 1), ("eval_loss", "eval loss", 1)], save=run_dir / "plots" / "training_curves.png"),
         ]))
 
     def _on_save(path):
@@ -294,11 +294,11 @@ def _(cfg, cps_rows, hub, mo, run_dir, sft_button, sft_cfg):
 
     cps_adapter = train_sft(policy, _train, _cfg, run_dir, on_step=_on_step, on_save=_on_save, eval_samples=_eval)
     if hub is not None:
-        hub.upload_run(run_dir, include=["metrics.jsonl", "final/**"], message="Final adapter").result()
+        hub.upload_run(run_dir, include=["metrics.jsonl", "final/**", "plots/**", "gen/**"], message="Final adapter").result()
         hub.wait()
     mo.output.replace(mo.vstack([
         mo.md(f"Done: `{cps_adapter}`. Strip `<strategy>…</strategy>` before showing replies (the eval notebook's benchmarks see the tag; HarnessStress's judge ignores it)."),
-        plot_curves(_hist, [("loss", "train loss", 1), ("eval_loss", "eval loss", 1)]),
+        plot_curves(_hist, [("loss", "train loss", 1), ("eval_loss", "eval loss", 1)], save=run_dir / "plots" / "training_curves.png"),
     ]))
     return
 

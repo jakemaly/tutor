@@ -86,9 +86,14 @@ def append_jsonl(path: Path, rows) -> None:
 
 
 def plot_curves(
-    rows: list[dict], panels: list[tuple[str, str, float]], window: int = 5, color: str = "#2a78d6"
+    rows: list[dict],
+    panels: list[tuple[str, str, float]],
+    window: int = 5,
+    color: str = "#2a78d6",
+    save: Path | None = None,
 ):
-    """One small panel per (metric key, title, scale): dots per step plus a moving average."""
+    """One small panel per (metric key, title, scale): dots per step plus a moving average.
+    `save` also writes the figure as a PNG (uploaded with every checkpoint: plots/)."""
     import matplotlib.pyplot as plt
 
     panels = [p for p in panels if any(p[0] in r for r in rows)]
@@ -112,6 +117,9 @@ def plot_curves(
     for ax in list(axes.flat)[len(panels) :]:
         ax.axis("off")
     fig.tight_layout()
+    if save is not None:
+        Path(save).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save, dpi=120)
     plt.close(fig)
     return fig
 

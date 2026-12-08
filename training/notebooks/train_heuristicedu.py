@@ -254,7 +254,7 @@ def _(cfg, final_student, heuristic, hub, judge, mo, openers, resume, run_dir, s
         mo.output.replace(mo.vstack([
             mo.md(f"step **{m['step']}/{cfg.train['max_steps']}** · leak {100 * m['leak_rate']:.0f}% · solved {100 * m['solve_rate']:.0f}% · "
                   f"cog {m.get('r_cog', 0):+.2f} · eng {m.get('r_eng', 0):.2f} · talk ratio {m.get('talk_ratio', 0):.2f} · {m['step_seconds'] / 60:.1f} min/step"),
-            plot_curves(_hist, PANELS),
+            plot_curves(_hist, PANELS, save=run_dir / "plots" / "training_curves.png"),
             mo.accordion({f"{r['student_script']['persona']} · reward {r['reward']:.2f}": mo.md(_dmd(r)) for r in _roll if r.get("student_script")}),
         ]))
 
@@ -267,7 +267,7 @@ def _(cfg, final_student, heuristic, hub, judge, mo, openers, resume, run_dir, s
         hub.wait()
     mo.output.replace(mo.vstack([
         mo.md(f"Done: `{trained_adapter}`" + (f" · [{hub.repo_id}]({hub.url})" if hub else "")),
-        plot_curves(_hist, PANELS),
+        plot_curves(_hist, PANELS, save=run_dir / "plots" / "training_curves.png"),
         mo.md(f"Next: add `heuristicedu = Qwen/Qwen3.5-9B + {hub.repo_id if hub else '<repo>'}:final/adapter` to `training/eval_molab.py`."),
     ]))
     return
