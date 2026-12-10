@@ -395,3 +395,71 @@ def test_audit_flags_solution_dumps_and_removed_skills():
     a = audit([clean, skill, dropped])
     assert (a["kept"], a["flagged"], a["clean"]) == (2, 1, [clean])
     assert a["advice"] == "regenerate"  # 50% flagged
+
+
+# ----- RL fixes after the first PEARL run --------------------------------------------------------
+
+
+def test_tutor_cannot_end_before_the_student_replies():
+    tutor, student = Echo(f"Which method would you use? {END_TOKEN}"), Echo("shells, I think")
+    cfg = EpisodeConfig(max_turns=8, student_final_attempts=1, system_prompt="harness",
+                        min_student_replies_to_end=2)  # fmt: skip
+    (ep,) = run_episodes([PROBLEM], tutor, student, cfg)
+    # student opener, tutor (ignored end), student, tutor (ignored end), student, tutor (ends)
+    assert [t.speaker for t in ep.turns] == ["student", "tutor"] * 3
+    assert ep.ended_by_tutor and ep.early_end_attempts == 2
+    assert all(END_TOKEN not in t.content for t in ep.turns)
+    paper_cfg = EpisodeConfig(max_turns=8, student_final_attempts=1)
+    (paper,) = run_episodes([PROBLEM], tutor, student, paper_cfg)
+    assert paper.ended_by_tutor and paper.early_end_attempts == 0
+
+
+def test_end_bonus_needs_the_student_to_solve_it():
+    from tutor_rl.rewards import template_reward
+
+    cfg = RewardConfig(end_needs_solve=True, unsolved_end_penalty=0.2)
+    (ep,) = run_episodes([PROBLEM], Echo(f"Nice work! {END_TOKEN}"), Echo("42"),
+                         EpisodeConfig(max_turns=4, student_final_attempts=2))  # fmt: skip
+    ep.final_attempts = ["\\boxed{42}", "\\boxed{42}"]
+    assert template_reward(ep, cfg) == pytest.approx(0.1)
+    ep.final_attempts = ["\\boxed{13}", "\\boxed{42}"]  # 0.5 still counts as solved
+    assert template_reward(ep, cfg) == pytest.approx(0.1)
+    ep.final_attempts = ["\\boxed{13}", "\\boxed{12}"]
+    assert template_reward(ep, cfg) == pytest.approx(-0.2)
+    ep.ended_by_tutor, ep.early_end_attempts = False, 1  # tried to end too early, then ran out
+    assert template_reward(ep, cfg) == pytest.approx(-0.2)
+    ep.early_end_attempts = 0
+    assert template_reward(ep, cfg) == 0.0
+    ep.ended_by_tutor = True  # the paper's reward pays for any ending
+    assert template_reward(ep, RewardConfig()) == pytest.approx(0.1)
+
+
+def test_problem_check_keeps_solvable_problems_and_reuses_its_cache(tmp_path):
+    from tutor_rl.problem_check import check_problems, check_summary
+
+    class Solver:  # right on even ids, wrong first then right on ids divisible by 3
+        def __init__(self):
+            self.seen = {}
+
+        def generate(self, messages, *, n=1):
+            q = messages[-1].content
+            i = int(q.split("#")[1].split()[0])
+            self.seen[i] = self.seen.get(i, 0) + 1
+            ok = i % 2 == 0 or (i % 3 == 0 and self.seen[i] > 1)
+            return [f"1. add\nFinal answer: {i if ok else -1}"] * n
+
+    probs = [
+        Problem(f"p{i}", f"Problem #{i} : what is {i}?", str(i), source="math", level="high school")
+        for i in range(1, 13)
+    ]
+    cache = tmp_path / "checked.jsonl"
+    solver = Solver()
+    kept = check_problems(solver, probs, needed=100, cache=cache, batch=5)
+    assert sorted(int(p.id[1:]) for p in kept) == [2, 3, 4, 6, 8, 9, 10, 12]
+    assert (solver.seen[2], solver.seen[3], solver.seen[5]) == (1, 2, 2)  # misses retried once
+    summary = check_summary(cache)
+    assert summary == {"checked": 12, "kept": 8, "by_source": {"high school / math": "8/12"}}
+    again = Solver()
+    assert check_problems(again, probs, needed=100, cache=cache) == kept and not again.seen
+    few = check_problems(Solver(), probs, needed=2, cache=tmp_path / "few.jsonl", batch=3)
+    assert 2 <= len(few) < 8  # stops once enough are kept

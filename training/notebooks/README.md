@@ -25,7 +25,7 @@ eval_molab: test any of them on the benchmarks
 | Papers | PEARL's and HeuristicEdu's SFT cold start, educator review | PEARL (2605.29582), PedagogicalRL (EMNLP 2025) | HeuristicEdu (2607.22996) | AdaTutor (2610.34659) |
 | Starts from | base | SFT adapter | SFT adapter | base |
 | Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor turn: Bloom-level lift + engagement − answer-first penalty (γ = 0 by default) | Which teaching strategy makes the simulated student succeed |
-| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl` | `socratictutor/tutor-heuristicedu` | `socratictutor/tutor-adatutor` |
+| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v2` (v1: `tutor-pearl`) | `socratictutor/tutor-heuristicedu` | `socratictutor/tutor-adatutor` |
 | Time (RTX PRO 6000) | ~4 h data + ~1.5 h SFT | ~9–10 h (80 steps) | ~7–8 h (80 steps) | ~3–4 h data + ~1 h SFT |
 
 **Order:** run the SFT notebook first. The PEARL and HeuristicEdu notebooks both load its adapter from the Hub (`[train] init_adapter`), so after that they can run in either order, or at the same time in two molab sessions.
@@ -73,6 +73,10 @@ To change the subjects or the high school/university balance, edit `where` and t
   - reward = leak ×2, guide ×1.5, load, accuracy, robust, adaptive ×0.5, emotion ×0.5, plus solve rate ×1.5. Each objective is discretized, decayed by 0.98 per tutor turn, and normalized within its group.
 - If the rubric's leak score is ≤ 2, every objective for that dialogue is zeroed.
 - No KL term, as in PEARL. It starts from the SFT adapter.
+- Fixes after the first run (Dec 10), in both RL notebooks:
+  - **The tutor can't end too early.** From step 31 the first run learned to end every dialogue after one question: the end bonus was paid even when the student hadn't solved it, the turn decay favours fewer turns, and the judge still rates a single good question well. Now the end token is ignored until the student has replied twice (once in HeuristicEdu's 4-turn dialogues), the +0.1 end bonus needs a post-dialog solve rate of at least 0.5, and ending without that, or trying to end too early, costs 0.2. All in `[episode]` and `[reward]`.
+  - **Problems are checked first.** The first run used university WebInstruct problems as they came. Some reference answers were wrong, and 62% of them were never solved by any student, so the solve-rate objective was flat and nothing paid for tutoring longer. A new cell has the judge model solve each train problem (up to 2 tries) and keeps only those it gets right, until it has enough for the run (`[problems]`, `tutor_rl/problem_check.py`). Verdicts are saved to `data/checked.jsonl` and uploaded.
+  - The first run's usable result is `tutor-pearl:checkpoints/step-00030`, the last checkpoint before the shortcut.
 
 **Ablation (one config line).** `aggregation = "linear"` sums the weighted objectives first and normalizes once, which isolates PEARL's main claim.
 
@@ -112,6 +116,7 @@ To change the subjects or the high school/university balance, edit `where` and t
 | `tutor_rl/simulator.py` | Personas, opener styles, per-turn intents, WildChat openers |
 | `tutor_rl/rubric.py` | 7-dimension judge, PEARL objectives and advantages |
 | `tutor_rl/sft.py` | Teacher plans, filtering, LoRA SFT |
+| `tutor_rl/problem_check.py` | Pre-RL check: keep train problems the judge model solves to the reference |
 | `tutor_rl/pearl.py` | `PearlTrainer` (GRPO with the rubric reward), PEARL notebook |
 | `tutor_rl/heuristic_reward.py`, `tutor_rl/heuristic.py` | HeuristicEdu reward and `HeuristicTrainer`, HeuristicEdu notebook |
 | `tutor_rl/data.py` | Pinned problem sets: Big-Math, WebInstruct-verified, filters and mixing |

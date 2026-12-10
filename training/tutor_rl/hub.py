@@ -25,6 +25,7 @@ _RUN_FILES = [
     "plots/**",
     "provenance.json",
     "config.toml",
+    "data/checked.jsonl",  # which train problems passed the pre-RL solve check
 ]
 
 

@@ -16,6 +16,9 @@ class EpisodeConfig:
     system_prompt: str = "paper"
     # Scripted students (simulator.py): persona name -> weight. Empty = the paper's student.
     personas: dict = field(default_factory=dict)
+    # The tutor's end token is ignored (the dialogue goes on) until the student has replied to
+    # the tutor this many times; each ignored attempt is counted on the episode. 0 = the paper.
+    min_student_replies_to_end: int = 0
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,12 @@ class RewardConfig:
     template: bool = True  # appendix B: end-of-conversation bonus and truncation penalty
     end_bonus: float = 0.1
     length_penalty: float = 0.5
+    # Ending is paid only once the student can solve it alone: the end bonus needs a post-dialog
+    # solve rate of at least end_solve_threshold, and ending below it (or trying to end before
+    # min_student_replies_to_end) costs unsolved_end_penalty. Defaults keep the paper's reward.
+    end_needs_solve: bool = False
+    end_solve_threshold: float = 0.5
+    unsolved_end_penalty: float = 0.0
 
 
 @dataclass(frozen=True)

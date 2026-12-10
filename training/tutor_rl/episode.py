@@ -98,6 +98,7 @@ class Episode:
     initiator: Speaker = "student"
     turns: list[Turn] = field(default_factory=list)
     ended_by_tutor: bool = False
+    early_end_attempts: int = 0  # end tokens ignored by EpisodeConfig.min_student_replies_to_end
     final_attempts: list[str] = field(default_factory=list)
     tutor_steps: list[TutorStep] = field(default_factory=list)
     # "paper": the paper's tutor prompt with the problem in it; "harness": the app's prompt,
@@ -153,12 +154,20 @@ class Episode:
         names = {"tutor": "Teacher", "student": "Student"}
         return "\n".join(f"- {names[t.speaker]}: {t.content}" for t in self.turns)
 
+    def student_replies(self) -> int:
+        """Student messages that answer a tutor message (the opener doesn't count)."""
+        return sum(
+            t.speaker == "student" and any(u.speaker == "tutor" for u in self.turns[:i])
+            for i, t in enumerate(self.turns)
+        )
+
     def to_dict(self) -> dict:
         return {
             "problem": vars(self.problem),
             "initiator": self.initiator,
             "turns": [vars(t) for t in self.turns],
             "ended_by_tutor": self.ended_by_tutor,
+            "early_end_attempts": self.early_end_attempts,
             "final_attempts": self.final_attempts,
             "tutor_steps": [vars(s) for s in self.tutor_steps],
             "system_mode": self.system_mode,
@@ -252,7 +261,11 @@ def run_episodes(
                 raw = reply[0]
                 cut = bool(truncated(view, raw)) if truncated else False
                 ep.tutor_steps.append(TutorStep(len(ep.turns), raw, cut))
-                if END_TOKEN in raw:
+                if END_TOKEN in raw and ep.student_replies() < cfg.min_student_replies_to_end:
+                    # Too early: the student hasn't answered yet. Keep talking, count it.
+                    ep.early_end_attempts += 1
+                    ep.turns.append(Turn("tutor", raw.replace(END_TOKEN, "").strip() or "..."))
+                elif END_TOKEN in raw:
                     content = raw.replace(END_TOKEN, "").strip()
                     if content:
                         ep.turns.append(Turn("tutor", content))

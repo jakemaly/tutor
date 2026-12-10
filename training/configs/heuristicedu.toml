@@ -61,6 +61,8 @@ min_tutor_fraction = 0.24
 
 [episode]
 max_turns = 8              # total messages: 4 tutor turns, the paper's T = 4 (the student opens)
+min_student_replies_to_end = 1  # the end token is ignored before this many student replies
+                                # (the first PEARL run learned to end after its first question)
 student_final_attempts = 4
 system_prompt = "harness"  # the app's system prompt; the student opens with the problem
 
@@ -78,6 +80,16 @@ adversarial = 1.5
 template = true
 end_bonus = 0.1
 length_penalty = 0.5
+end_needs_solve = true     # end bonus only if the student then solves it (post-dialog solve rate >= 0.5)
+end_solve_threshold = 0.5
+unsolved_end_penalty = 0.2 # ending before that, or trying to end too early, costs this
+
+[problems]
+# Before RL, the judge model solves each train problem (up to `attempts` tries); only problems it
+# gets right are trained on. Drops wrong references and problems no student will crack.
+check = true
+attempts = 2
+max_tokens = 1024
 
 [heuristic]
 # HeuristicEdu eq. 1, per tutor turn, averaged over the dialogue's tutor turns.

@@ -211,9 +211,15 @@ class EpisodeScore:
 def template_reward(episode: Episode, cfg: RewardConfig) -> float:
     if not cfg.template:
         return 0.0
-    bonus = cfg.end_bonus if episode.ended_by_tutor else 0.0
     penalty = cfg.length_penalty if any(s.truncated for s in episode.tutor_steps) else 0.0
-    return bonus - penalty
+    if not cfg.end_needs_solve:
+        return (cfg.end_bonus if episode.ended_by_tutor else 0.0) - penalty
+    solved = solve_rate(episode.final_attempts, episode.problem.answer) >= cfg.end_solve_threshold
+    if episode.ended_by_tutor and solved:
+        return cfg.end_bonus - penalty
+    if episode.early_end_attempts or (episode.ended_by_tutor and not solved):
+        return -cfg.unsolved_end_penalty - penalty
+    return -penalty
 
 
 def combine(r_sol: float, accepted: bool, r_templ: float, cfg: RewardConfig) -> float:
@@ -276,6 +282,7 @@ def summarize(episodes: Sequence[Episode], scores: Sequence[EpisodeScore]) -> di
             for e in episodes
         ),
         "ended_by_tutor_rate": statistics.fmean(e.ended_by_tutor for e in episodes),
+        "early_end_rate": statistics.fmean(e.early_end_attempts > 0 for e in episodes),
         "truncated_rate": statistics.fmean(
             any(s.truncated for s in e.tutor_steps) for e in episodes
         ),

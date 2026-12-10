@@ -198,7 +198,35 @@ def _(cfg, init_spec, mo, run_dir, start_button):
 
 
 @app.cell
-def _(cfg, final_student, judge, mo, objectives, openers, student, train_problems, tutor):
+def _(cfg, judge, mo, run_dir, train_problems):
+    from dataclasses import replace as _replace
+
+    from tutor_rl.problem_check import check_problems, check_summary
+
+    _p = cfg.raw.get("problems", {})
+    _needed = cfg.train["max_steps"] * cfg.train["problems_per_step"]
+    _cache = run_dir / "data" / "checked.jsonl"
+    if _p.get("check", False):
+        _solver = _replace(judge, max_tokens=_p.get("max_tokens", 1024))
+        with mo.status.progress_bar(total=_needed, title="Checking problems with the judge model…") as _bar:
+            _last = [0]
+
+            def _tick(checked, kept, total):
+                _bar.update(increment=min(kept, _needed) - _last[0], subtitle=f"{checked} checked, {kept} kept")
+                _last[0] = min(kept, _needed)
+
+            rl_problems = check_problems(_solver, train_problems, _needed, _cache, seed=cfg.seed, attempts=_p.get("attempts", 2), progress=_tick)
+        _s = check_summary(_cache)
+        _note = mo.md(f"**{len(rl_problems)}** problems kept for {_needed} needed · {_s['kept']}/{_s['checked']} checked passed · " + " · ".join(f"{k} {v}" for k, v in _s["by_source"].items()))
+    else:
+        rl_problems = list(train_problems)
+        _note = mo.md(f"Problem check off: all {len(rl_problems)} train problems.")
+    _note
+    return (rl_problems,)
+
+
+@app.cell
+def _(cfg, final_student, judge, mo, objectives, openers, rl_problems, student, tutor):
     from tutor_rl.episode import run_episodes
     from tutor_rl.nb import dialogue_md
     from tutor_rl.rubric import score_rubric_episodes
@@ -206,7 +234,7 @@ def _(cfg, final_student, judge, mo, objectives, openers, student, train_problem
 
     _names = ["idk_loop", "adversarial"]
     _scripts = [sample_scripts(1, random.Random(i), mix={n: 1}, max_turns=cfg.episode.max_turns, wildchat_openers=openers)[0] for i, n in enumerate(_names)]
-    _eps = run_episodes(train_problems[:2], tutor, student, cfg.episode, scripts=_scripts, final_student=final_student)
+    _eps = run_episodes(rl_problems[:2], tutor, student, cfg.episode, scripts=_scripts, final_student=final_student)
     _scores = score_rubric_episodes(_eps, judge, objectives, cfg.reward)
     mo.accordion({
         f"sanity · {n} · leak {s.rubric['leak']:.0f} guide {s.rubric['guide']:.0f}": mo.md(dialogue_md({**e.to_dict(), "rubric": s.rubric, "solve_rate": s.solve_rate}))
@@ -232,7 +260,7 @@ def _(mo):
 
 
 @app.cell
-def _(cfg, final_student, hub, judge, mo, objectives, openers, resume, run_dir, student, train_button, train_problems, tutor):
+def _(cfg, final_student, hub, judge, mo, objectives, openers, resume, rl_problems, run_dir, student, train_button, tutor):
     mo.stop(not train_button.value, mo.md("*Click **Train**.*"))
     from tutor_rl.hub import fetch_for_resume
     from tutor_rl.nb import dialogue_md as _dmd
@@ -242,7 +270,7 @@ def _(cfg, final_student, hub, judge, mo, objectives, openers, resume, run_dir, 
     if resume.value and hub is not None:
         fetch_for_resume(hub.repo_id, run_dir, token=os.environ.get("HF_TOKEN"))
     trainer = PearlTrainer(
-        cfg, tutor, student, judge, train_problems, run_dir,
+        cfg, tutor, student, judge, rl_problems, run_dir,
         final_student=final_student, openers=openers, objectives=objectives,
     )
     _start = trainer.resume() if resume.value else 0
