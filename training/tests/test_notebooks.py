@@ -274,6 +274,44 @@ def test_answers_with_units_match_by_number_only_when_gold_has_a_unit():
     assert not answers_match("2x", "2") and not answers_match("2", "2x")
 
 
+def test_decimal_answers_match_to_one_percent_and_integers_stay_exact():
+    from tutor_rl.rewards import answers_match
+
+    assert answers_match("98.08", "98.0843") and answers_match(r"x \approx 98.1", "98.0843")
+    assert not answers_match("97", "98.0843")
+    assert answers_match("12.5%", "12.5%") and answers_match("-0.5", "-0.50")
+    assert not answers_match("99", "100") and not answers_match("1/3", "0.34")  # 0.333 is 2% off
+
+
+def test_decimal_answers_match_exact_forms_with_math_verify():
+    pytest.importorskip("math_verify")
+    from tutor_rl.rewards import answers_match
+
+    assert answers_match(r"\frac{\pi}{4}", "0.7854")
+    assert not answers_match(r"\frac{\pi}{3}", "0.7854")
+
+
+def test_teacher_final_line_ignores_markdown_bold():
+    from tutor_rl.sft import _final_line
+
+    assert _final_line("**Final answer:** $\\frac{1}{2}$") == "\\frac{1}{2}"
+    assert _final_line("1. step\n**Final answer: 42**") == "42"
+    assert _final_line("no answer here") is None
+
+
+def test_rejected_teacher_plans_are_saved_with_their_answer():
+    from tutor_rl.sft import rejected_plan_row, teacher_plan_attempts
+
+    right = teacher_plan_attempts(Echo("1. 6 * 7\n**Final answer:** $42$"), [PROBLEM])[0]
+    assert right["ok"] and right["final"] == "42"
+    wrong = teacher_plan_attempts(Echo("1. 6 + 7\nFinal answer: 13"), [PROBLEM])[0]
+    row = rejected_plan_row(PROBLEM, wrong)
+    assert (row["why"], row["teacher_final"], row["turns"]) == ("teacher plan wrong", "13", [])
+    assert "6 + 7" in row["teacher_plan"]
+    none = teacher_plan_attempts(Echo("I think it's 42."), [PROBLEM])[0]
+    assert rejected_plan_row(PROBLEM, none)["why"] == "teacher plan has no final answer"
+
+
 def test_simulated_student_knows_its_level():
     tutor, student = Echo("What have you tried?"), Echo("idk")
     cfg = EpisodeConfig(max_turns=2, student_final_attempts=1, system_prompt="harness")

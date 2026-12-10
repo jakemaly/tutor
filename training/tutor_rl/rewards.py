@@ -80,6 +80,47 @@ def quantities_match(predicted: str, gold: str) -> bool | None:
     return abs(got - want) <= 0.01 * abs(want) + 1e-12
 
 
+_APPROX = re.compile(r"\\approx|≈|=")
+
+
+def _value(text: str) -> float | None:
+    """The number a final answer states: "98.08", "x \\approx 98.08", "\\frac{\\pi}{4}"."""
+    text = _APPROX.split(text)[-1].strip().strip("$").strip()
+    try:
+        return float(normalize_answer(text))
+    except ValueError:
+        pass
+    try:
+        from math_verify import parse
+    except ImportError:
+        return None
+    try:
+        import sympy
+
+        for p in parse(f"${text}$", parsing_timeout=None):
+            if isinstance(p, sympy.Expr) and p.is_number:
+                return float(sympy.N(p))
+    except Exception:  # noqa: BLE001 - unparseable means "not a number", never a crash
+        return None
+    return None
+
+
+def decimals_match(predicted: str, gold: str) -> bool | None:
+    """True/False when `gold` is a plain decimal ("98.0843"); None when the rule doesn't apply.
+
+    Datasets round decimal answers to arbitrary places, so a solver that rounds differently
+    ("98.08") or leaves an exact form ("\\frac{\\pi}{4}" for "0.7854") is right; like answers
+    with units, the number must be within 1%. Integers and fractions still match exactly."""
+    plain = gold.strip().replace(",", "").strip("$")
+    if "." not in plain or not re.fullmatch(_NUMBER, plain):
+        return None
+    got = _value(predicted)
+    if got is None:
+        return None
+    want = float(plain)
+    return abs(got - want) <= 0.01 * abs(want) + 1e-12
+
+
 def answers_match(predicted: str, gold: str) -> bool:
     """Symbolic equivalence with math-verify (what Big-Math was graded with), else string match.
 
@@ -91,6 +132,8 @@ def answers_match(predicted: str, gold: str) -> bool:
         return True
     if (unit_match := quantities_match(predicted, gold)) is not None:
         return unit_match
+    if (decimal_match := decimals_match(predicted, gold)) is not None:
+        return decimal_match
     try:
         from math_verify import parse, verify
     except ImportError:

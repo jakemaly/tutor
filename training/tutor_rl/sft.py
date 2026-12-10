@@ -58,19 +58,29 @@ How to tutor (follow strictly):
 
 def _final_line(text: str) -> str | None:
     m = re.findall(r"Final answer:\s*(.+)", text)
-    return m[-1].strip().strip("$").strip() if m else None
+    # Markdown bold around the label or the answer ("**Final answer:** $x$") is not part of it.
+    return m[-1].strip().strip("*").strip().strip("$").strip() if m else None
 
 
-def teacher_plans(teacher: ChatModel, problems: Sequence[Problem]) -> list[str | None]:
-    """The teacher's small-step solution per problem; None where its answer is wrong."""
+def teacher_plan_attempts(teacher: ChatModel, problems: Sequence[Problem]) -> list[dict]:
+    """Per problem: the teacher's plan, the final answer read from it, and whether it matches
+    the reference. Rejected attempts are saved too, to tell teacher errors from grader misses."""
     replies = generate_many(
         teacher, [[Message("user", PLAN_PROMPT.format(problem=p.question))] for p in problems]
     )
     out = []
     for p, (text,) in zip(problems, replies, strict=True):
         final = _final_line(text)
-        out.append(text.strip() if final and answers_match(final, p.answer) else None)
+        ok = bool(final) and answers_match(final, p.answer)
+        out.append({"plan": text.strip(), "final": final, "ok": ok})
     return out
+
+
+def rejected_plan_row(problem: Problem, attempt: dict) -> dict:
+    """The saved row for a problem dropped because the teacher's answer didn't match."""
+    why = "teacher plan wrong" if attempt["final"] else "teacher plan has no final answer"
+    return {"problem": vars(problem), "kept": False, "why": why, "turns": [],
+            "teacher_final": attempt["final"], "teacher_plan": attempt["plan"]}  # fmt: skip
 
 
 def notes_for(problem: Problem, plan: str) -> str:

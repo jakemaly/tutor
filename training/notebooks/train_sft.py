@@ -178,7 +178,8 @@ def _(cfg, gen_button, gen_cfg, hub, mo, openers, problems, run_dir):
             filter_episodes,
             filter_summary,
             notes_for,
-            teacher_plans,
+            rejected_plan_row,
+            teacher_plan_attempts,
         )
         from tutor_rl.simulator import sample_scripts
         from tutor_rl.vllm_server import (
@@ -213,9 +214,9 @@ def _(cfg, gen_button, gen_cfg, hub, mo, openers, problems, run_dir):
         _b = gen_cfg["batch"]
         for _i in range(0, len(_todo), _b):
             _chunk = _todo[_i : _i + _b]
-            _plans = teacher_plans(planner, _chunk)
-            _ok = [(p, pl) for p, pl in zip(_chunk, _plans) if pl]
-            _skipped = [{"problem": vars(p), "kept": False, "why": "teacher plan wrong", "turns": []} for p, pl in zip(_chunk, _plans) if not pl]
+            _attempts = teacher_plan_attempts(planner, _chunk)
+            _ok = [(p, a["plan"]) for p, a in zip(_chunk, _attempts) if a["ok"]]
+            _skipped = [rejected_plan_row(p, a) for p, a in zip(_chunk, _attempts) if not a["ok"]]
             if _ok:
                 _eps = run_episodes(
                     [p for p, _ in _ok], teacher, student, cfg.episode,

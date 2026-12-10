@@ -34,7 +34,9 @@ eval_molab: test any of them on the benchmarks
 
 **Problems.** Each config's `[[data.sets]]` mixes two pinned datasets, half each:
 - **Big-Math** (`rd211/Big-Math-RL-Verified-Filtered`, the week-1 set), school sources only: `cn_k12`, `math`, `big_math`, `openmath`. Grade-school `gsm8k` and the olympiad `aops_forum`/`omnimath` rows are left out.
-- **WebInstruct-verified** (`TIGER-Lab/WebInstruct-verified`, Apache-2.0): rows labelled *Senior High School* or *University*, in maths, physics or chemistry, with a short numeric or expression answer. Physics and chemistry answers carry units ("65 m"), so grading compares the number to 1% and ignores the unit (`rewards.quantities_match`).
+- **WebInstruct-verified** (`TIGER-Lab/WebInstruct-verified`, Apache-2.0): rows labelled *Senior High School* or *University*, in **maths only for now**, with a short numeric or expression answer. The lead wants an any-subject tutor eventually, but the harness prompt is scoped to maths until the model is trained on more subjects. To widen it, add `"Physics", "Chemistry"` to `category` in each config and update the prompt to match. Their answers carry units ("65 m"), and grading already compares the number to 1% and ignores the unit (`rewards.quantities_match`).
+- The first SFT run (Dec 8, `tutor-sft:final/adapter`) still used maths, physics and chemistry: 599 of its 749 kept dialogues are maths.
+- Plain decimal answers ("98.0843") are also compared to 1% (`rewards.decimals_match`), so a solver that rounds differently, or gives an exact form like π/4, is graded right. Before Dec 9, the grader rejected these, which accounts for some of the first SFT run's 49% "teacher plan wrong" drops. Rejected plans are now saved with the teacher's final answer (`teacher_final`, `teacher_plan` in `gen/dialogues.jsonl`).
 
 To change the subjects or the high school/university balance, edit `where` and the two `train_limit`s.
 

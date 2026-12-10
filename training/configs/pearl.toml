@@ -115,7 +115,7 @@ seed = 1234
 # Same mix as the SFT notebook (same first rows, so the GRPO problems overlap its SFT ones).
 # The app's users are senior high school and university students: Big-Math's school sources
 # (no grade-school gsm8k, no olympiad aops_forum/omnimath) plus WebInstruct-verified's
-# high school and university maths, physics and chemistry. Each problem's level sets the
+# high school and university maths (maths only for now). Each problem's level sets the
 # simulated student ("a high school student" / "a university student").
 hub_dataset = "tutor-data-hs-uni"
 seed = 0
@@ -141,5 +141,5 @@ eval_limit = 50
 max_answer_chars = 40  # short, checkable final answers only
 [data.sets.where]
 difficulty = ["Senior High School", "University"]
-category = ["Mathematics", "Physics", "Chemistry"]
+category = ["Mathematics"]  # maths only for now (lead, Dec 2026); add "Physics", "Chemistry" to widen
 answer_type = ["Float", "Integer", "Fraction", "Percentage", "Expression"]
