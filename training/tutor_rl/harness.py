@@ -2,8 +2,11 @@
 
 `harness_system_prompt.txt` is the prompt the app's LangGraph chat node sends, rendered from
 the `dev` branch at bb635992 (backend/app/tutor_prompt.py + skills.build_system_prompt with
-every skill's catalog line and the preloaded socratic-questioning skill). It leaves out the
-tool definitions and the citation/study-element paragraphs: training has no tools.
+the preloaded socratic-questioning skill). It leaves out the tool definitions and the
+citation/study-element paragraphs (training has no tools), and these skills:
+- study-document, study-elements, web-search and the load_skill instruction: they need tools;
+- worked-example, and socratic-questioning's "give the full solution on request" line: they
+  contradict the base prompt's "never reveal the answer", which the reward enforces.
 Re-render it when the app prompt changes (see training/notebooks/README.md).
 
 In the app the problem is not in the system prompt ("See the student's message."): the

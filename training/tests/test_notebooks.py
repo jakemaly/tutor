@@ -317,3 +317,43 @@ def test_heuristic_unparseable_judge_gives_no_credit():
         eps, Echo("no json"), HeuristicConfig(), RewardConfig(template=False)
     )
     assert s.cog == -1.0 and s.eng == 0.0 and s.reward < 0
+
+
+# ----- SFT audit against the current harness prompt ----------------------------------------------
+
+
+def _row(answer: str, turns: list[tuple[str, str]], kept: bool = True) -> dict:
+    return {
+        "problem": {"id": "p", "question": "q", "answer": answer},
+        "turns": [{"speaker": s, "content": c} for s, c in turns],
+        "kept": kept,
+        "student_script": {"persona": "plain"},
+    }
+
+
+def test_audit_flags_answer_only_before_the_student_says_it():
+    from tutor_rl.sft_audit import audit_row
+
+    leak = _row("42", [("student", "help pls"), ("tutor", "It's 42 because 6 times 7.")])
+    assert set(audit_row(leak)) == {"answer"}
+    earned = _row("42", [("student", "is it 42?"), ("tutor", "Yes, 42 is right. Why?")])
+    assert audit_row(earned) == {}
+    unit = _row("65 m", [("student", "idk"), ("tutor", "You should get 65.2 meters.")])
+    assert set(audit_row(unit)) == {"answer"}
+    small = _row("2", [("student", "idk"), ("tutor", "What is 2 times x here?")])
+    assert audit_row(small) == {}  # small integers are too common to check
+
+
+def test_audit_flags_solution_dumps_and_removed_skills():
+    from tutor_rl.sft_audit import audit, audit_row
+
+    dump = "1. Expand.\n2. Collect terms.\n3. Solve for x."
+    asked = _row("x=5", [("student", "just solve it"), ("tutor", dump)])
+    assert set(audit_row(asked)) == {"solution"}
+    skill = _row("x=5", [("student", "make notes"), ("tutor", "I can make you a PDF study guide.")])
+    assert set(audit_row(skill)) == {"skill"}
+    clean = _row("x=5", [("student", "idk"), ("tutor", "Which side has the x terms?")])
+    dropped = _row("42", [("tutor", "It's 42.")], kept=False)
+    a = audit([clean, skill, dropped])
+    assert (a["kept"], a["flagged"], a["clean"]) == (2, 1, [clean])
+    assert a["advice"] == "regenerate"  # 50% flagged

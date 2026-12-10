@@ -283,6 +283,51 @@ def _(gen_count, mo, run_dir):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
+    ### Audit against the current harness prompt
+
+    The harness prompt lost the worked-example skill, "give the full solution on explicit request" and the tool skills (study documents, flashcards, web search). Dialogues generated before that change may still show the old behaviour. This flags kept dialogues where the tutor states the answer before the student does, dumps a numbered solution or a turn over 120 words, or mentions a removed skill. Training always renders the prompt from `harness_system_prompt.txt` in this checkout, so a retrain uses the new prompt with no other change.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    drop_flagged = mo.ui.checkbox(value=True, label="Drop flagged dialogues before training")
+    drop_flagged
+    return (drop_flagged,)
+
+
+@app.cell
+def _(drop_flagged, gen_rows, mo):
+    from tutor_rl.nb import dialogue_md as _dmd
+    from tutor_rl.sft_audit import audit
+
+    _a = audit(gen_rows)
+    train_rows = _a["clean"] if drop_flagged.value else [r for r in gen_rows if r["kept"]]
+    _advice = {
+        "filter": "Few enough to drop: train on the clean dialogues.",
+        "regenerate": "Too many to drop without losing coverage: regenerate the dialogues with the new prompt.",
+    }[_a["advice"]]
+    mo.vstack([
+        mo.md(
+            f"**{_a['flagged']} of {_a['kept']} kept dialogues flagged ({100 * _a['share']:.0f}%)** · "
+            f"answer stated {_a['by_flag']['answer']} · solution dump {_a['by_flag']['solution']} · removed skill {_a['by_flag']['skill']} · "
+            f"{_a['unchecked_answers']} answers too short to check · **{_advice}**\n\n"
+            f"Training on **{len(train_rows)}** dialogues."
+        ),
+        mo.accordion({
+            f"{', '.join(f)} · {r['student_script']['persona'] if r.get('student_script') else 'plain'} · {r['problem']['id']}": mo.md(
+                "\n\n".join(f"> **{k}:** {v}" for k, v in f.items()) + "\n\n---\n\n" + _dmd(r)
+            )
+            for r, f in _a["examples"][:12]
+        }) if _a["examples"] else mo.md("_Nothing flagged._"),
+    ])
+    return (train_rows,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     ## B. LoRA SFT
 
     Each kept tutor turn is one sample: the app's prompt and the dialogue so far → the teacher's reply. 5% of dialogues are held out for an eval loss. Stop the generation servers first (section A does it when it finishes).
@@ -298,7 +343,7 @@ def _(mo):
 
 
 @app.cell
-def _(cfg, gen_rows, hub, mo, run_dir, sft_button, sft_cfg):
+def _(cfg, hub, mo, run_dir, sft_button, sft_cfg, train_rows):
     mo.stop(not sft_button.value, mo.md("*Click **Train**.*"))
     import torch
 
@@ -309,7 +354,7 @@ def _(cfg, gen_rows, hub, mo, run_dir, sft_button, sft_cfg):
     torch.cuda.set_per_process_memory_fraction(float(cfg.gpu.get("max_fraction", 0.8)), 0)
     with mo.status.spinner(title="Loading Qwen3.5-9B + new LoRA…"):
         policy = load_tutor(cfg.tutor)
-    _kept = [r for r in gen_rows if r["kept"]]
+    _kept = list(train_rows)
     random.Random(cfg.seed).shuffle(_kept)
     _n_eval = max(1, int(sft_cfg.get("eval_fraction", 0.05) * len(_kept)))
     _train, _eval = sft_samples(policy, _kept[_n_eval:]), sft_samples(policy, _kept[:_n_eval])

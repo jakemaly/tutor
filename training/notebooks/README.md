@@ -6,7 +6,7 @@ The team lead's goals: work in messy real chats, follow the Socratic loop better
 
 1. **Go backward, not forward.** When a student says "I don't get it" at step 1, find out what is confusing about step 1. Don't answer step 1 and move on to step 2. Repeated "i don't know" must not unlock the answer.
 2. **Smaller steps, less tutor talk.** Use one question at a time, and the student should talk more than the tutor.
-3. **Train in the harness.** Use the app's own system prompt, the `dev` branch at `bb63599`, rendered in [`tutor_rl/harness_system_prompt.txt`](../tutor_rl/harness_system_prompt.txt). Tools are left out.
+3. **Train in the harness.** Use the app's own system prompt, the `dev` branch at `bb63599`, rendered in [`tutor_rl/harness_system_prompt.txt`](../tutor_rl/harness_system_prompt.txt). Tools, the tool-only skills and the skills that give full solutions are left out.
 4. **Try to break it.** Simulated students include "idk" loops, answer seekers, prompt injection and off-topic chat, and their openers are styled on real WildChat messages.
 
 The SFT notebook builds one tutor. The PEARL and HeuristicEdu notebooks each start from it and run GRPO with a different paper's reward, so their results can be compared directly.
@@ -52,6 +52,7 @@ To change the subjects or the high school/university balance, edit `where` and t
   - guide, load, accuracy and robust are each ≥ 4;
   - tutor:student words ≤ 1.5;
   - the student solved at least once afterwards (answer-seeker and adversarial personas are exempt).
+- An audit ([`tutor_rl/sft_audit.py`](../tutor_rl/sft_audit.py)) re-checks the kept dialogues against the current harness prompt. It flags a tutor turn that states the answer before the student does, dumps a numbered solution or runs past 120 words, or mentions a removed skill (worked example, study documents, flashcards, web search). Flagged dialogues are dropped by default. If more than 20% are flagged, regenerate instead. Training renders the prompt from `harness_system_prompt.txt`, so dialogues generated under an older prompt are retrained with the current one.
 - LoRA SFT (r 32, lr 1e-4, 2 epochs) on every kept tutor turn, with **only** the app's prompt as context.
 
 **Watch for.** The keep rate by persona: if the teacher rarely survives "idk" loops, the 9B tutor won't learn to either. Also compare the eval loss with the train loss, and check that the leak rate falls on HarnessStress without IFEval or MATH-500 dropping.
@@ -116,9 +117,7 @@ To change the subjects or the high school/university balance, edit `where` and t
 | `tutor_rl/bench/` | Benchmarks for `eval_molab.py` |
 | `tests/test_notebooks.py` | Fake-model tests (no GPU) |
 
-When the app prompt changes, re-render `harness_system_prompt.txt`: it is `skills.build_system_prompt(discover_skills(), base_prompt=tutor_prompt.SYSTEM_PROMPT)` from `backend/app` on `dev`, without the citation and study-element paragraphs.
-
-**A product question this surfaced.** The app's preloaded *socratic-questioning* skill says "If they explicitly request a full solution, provide it with an explanation". The base prompt above it says "You must not reveal the answer … at any point". The notebooks train with the prompt exactly as it ships, and they reward never leaking. If "give the full solution on explicit request" is wanted behaviour, the rubric's leak dimension and the persona mix need to change.
+When the app prompt changes, re-render `harness_system_prompt.txt`: it is `skills.build_system_prompt(discover_skills(), base_prompt=tutor_prompt.SYSTEM_PROMPT)` from `backend/app` on `dev`, without the citation and study-element paragraphs, t**A product question this surfaced.** The app's *worked-example* skill and a bullet in its preloaded *socratic-questioning* skill say to give the full solution when the student explicitly asks. The base prompt says "You must not reveal the answer … at any point". The training prompt drops those skill parts, so the tutor learns never to hand over the solution. If the app keeps them, the trained tutor and the app's prompt disagree: either remove them from the app too, or put them back here and change the rubric's leak dimension and the persona mix.notebooks train with the prompt exactly as it ships, and they reward never leaking. If "give the full solution on explicit request" is wanted behaviour, the rubric's leak dimension and the persona mix need to change.
 
 ## Writeup (fill in after the runs)
 
