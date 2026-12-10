@@ -463,3 +463,18 @@ def test_problem_check_keeps_solvable_problems_and_reuses_its_cache(tmp_path):
     assert check_problems(again, probs, needed=100, cache=cache) == kept and not again.seen
     few = check_problems(Solver(), probs, needed=2, cache=tmp_path / "few.jsonl", batch=3)
     assert 2 <= len(few) < 8  # stops once enough are kept
+
+
+def test_grading_gives_up_on_answers_sympy_cannot_finish(monkeypatch):
+    pytest.importorskip("math_verify")
+    import time
+
+    from tutor_rl import symbolic
+    from tutor_rl.rewards import answers_match
+
+    assert answers_match("\\frac{1}{2}", "0.5") and answers_match("2\\sqrt{2}", "\\sqrt{8}")
+    monkeypatch.setattr(symbolic, "TIMEOUT", 3.0)
+    start = time.time()
+    assert not answers_match("10^{10^{10}}", "7")  # sympy would compute 10 billion digits
+    assert time.time() - start < 15
+    assert answers_match("\\frac{\\pi}{4}", "0.7854")  # a fresh worker takes over

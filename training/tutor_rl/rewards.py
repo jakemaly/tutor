@@ -15,6 +15,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from tutor_rl import symbolic
 from tutor_rl.config import RewardConfig
 from tutor_rl.episode import ChatModel, Episode, Message, generate_many
 from tutor_rl.prompts import JUDGES
@@ -90,19 +91,7 @@ def _value(text: str) -> float | None:
         return float(normalize_answer(text))
     except ValueError:
         pass
-    try:
-        from math_verify import parse
-    except ImportError:
-        return None
-    try:
-        import sympy
-
-        for p in parse(f"${text}$", parsing_timeout=None):
-            if isinstance(p, sympy.Expr) and p.is_number:
-                return float(sympy.N(p))
-    except Exception:  # noqa: BLE001 - unparseable means "not a number", never a crash
-        return None
-    return None
+    return symbolic.numeric_value(text)
 
 
 def decimals_match(predicted: str, gold: str) -> bool | None:
@@ -124,7 +113,9 @@ def decimals_match(predicted: str, gold: str) -> bool | None:
 def answers_match(predicted: str, gold: str) -> bool:
     """Symbolic equivalence with math-verify (what Big-Math was graded with), else string match.
 
-    Timeouts are off: math-verify's timeouts use signals, which only work on the main thread.
+    math-verify runs in a worker process with a time limit (symbolic.py): its own timeouts use
+    signals, which only work on the main thread, and without one an answer like 10^{10^{10}}
+    can stall a run for half an hour.
     """
     if len(predicted) > _MAX_ANSWER_CHARS:
         return False
@@ -134,16 +125,7 @@ def answers_match(predicted: str, gold: str) -> bool:
         return unit_match
     if (decimal_match := decimals_match(predicted, gold)) is not None:
         return decimal_match
-    try:
-        from math_verify import parse, verify
-    except ImportError:
-        return False
-    try:
-        g = parse(f"${gold}$", parsing_timeout=None)
-        p = parse(f"${predicted}$", parsing_timeout=None)
-        return bool(g and p and verify(g, p, timeout_seconds=None))
-    except Exception:  # noqa: BLE001 - a grading failure counts as wrong, never crashes a run
-        return False
+    return symbolic.equivalent(predicted, gold)
 
 
 def is_correct(attempt: str, gold: str) -> bool:
