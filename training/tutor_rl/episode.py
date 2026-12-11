@@ -92,6 +92,17 @@ class TutorStep:
     truncated: bool = False
 
 
+def _alternate(msgs: list[Message]) -> list[Message]:
+    """Join back-to-back messages of the same role, as strict chat templates require."""
+    out: list[Message] = []
+    for m in msgs:
+        if out and out[-1].role == m.role:
+            out[-1] = Message(m.role, f"{out[-1].content}\n\n{m.content}")
+        else:
+            out.append(m)
+    return out
+
+
 @dataclass
 class Episode:
     problem: Problem
@@ -142,12 +153,18 @@ class Episode:
             len(msgs) == 1 or msgs[1].role == "assistant"
         ):
             msgs.insert(1, Message("user", STUDENT_CUE))
+            msgs = _alternate(msgs)
         return msgs
 
     def final_prompt(self) -> list[Message]:
         """The post-dialog test always uses the plain student, so a persona that refuses to
         work (answer_seeker, adversarial) still shows what the dialogue taught."""
-        return self.student_view(scripted=False) + [Message("user", STUDENT_FINAL)]
+        msgs = self.student_view(scripted=False) + [Message("user", STUDENT_FINAL)]
+        # When the tutor had the last word, the test prompt follows it as a second user turn;
+        # Gemma's template refuses that, so join the two (the paper's setup is left as it was).
+        if self.script is not None or self.system_mode == "harness":
+            msgs = _alternate(msgs)
+        return msgs
 
     def transcript(self) -> str:
         """The judges' format, as in the paper's judge examples ("- Student: ...")."""

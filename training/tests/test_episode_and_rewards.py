@@ -222,3 +222,16 @@ def test_gpu_budget_keeps_everything_under_80_percent() -> None:
     greedy = replace(cfg, student={**cfg.student, "gpu_memory_utilization": 0.5})
     with pytest.raises(ValueError, match="does not fit"):
         plan(greedy)
+
+
+def test_student_prompts_alternate_roles_when_the_tutor_has_the_last_word() -> None:
+    """Gemma (the held-out eval student) refuses two user turns in a row."""
+    turns = [Turn("student", "help"), Turn("tutor", "Try 6*10."), Turn("tutor", "Then add 6*2.")]
+    harness = Episode(PROBLEM, turns=turns, system_mode="harness")
+    for msgs in (harness.final_prompt(), harness.student_view()):
+        roles = [m.role for m in msgs]
+        assert all(a != b for a, b in zip(roles, roles[1:])), roles
+    final = harness.final_prompt()
+    assert final[-1].content.endswith(STUDENT_FINAL) and "Then add 6*2." in final[-1].content
+    paper = Episode(PROBLEM, turns=turns[:2])  # the paper's setup is unchanged
+    assert [m.role for m in paper.final_prompt()][-2:] == ["user", "user"]
