@@ -90,7 +90,7 @@ def _(mo):
     - **Tutor prompt:** *harness* sends the app's system prompt (what students meet); *benchmark* sends each benchmark's own tutor prompt.
     - **Judge and simulated student:** one vLLM server, a different model family from anything we train on.
     - **GPU:** judge 50% + models under test 35% of the RTX PRO 6000. Tick *FP8 base* if a bigger base model does not fit.
-    - Results are cached per model and benchmark, so a re-run only fills in what is missing. Everything uploads to a dataset repo in the `socratictutor` org.
+    - Results are cached per model and benchmark, so a re-run only fills in what is missing. Each finished run uploads to a dataset repo in the `socratictutor` org straight away, and a new session restores those first, so a dropped session only loses the run in progress.
     """)
     return
 
@@ -257,6 +257,7 @@ def _(
 ):  # fmt: skip
     mo.stop(not run_button.value, mo.md("*Click **Run benchmarks**.*"))
     from tutor_rl.bench import general as _general
+    from tutor_rl.bench import results_sync as _sync
     from tutor_rl.bench.common import BenchContext, write_rows
     from tutor_rl.bench.serving import start_models_server
 
@@ -265,6 +266,11 @@ def _(
     _chosen = [k for k in BENCHES if k in bench_pick.value]
     _limits = LIMITS[size.value]
     _token = os.environ.get("HF_TOKEN")
+    _prefix = f"{run_label.value}/{system_mode.value}"
+    _hub = results_repo.value if _token and results_repo.value else None
+    if _hub:  # a new session picks up whatever an earlier one already uploaded
+        with mo.status.spinner(title=f"Restoring earlier results from {_hub}…"):
+            _sync.pull(_hub, _prefix, _work / "results", _token)
 
     def _cached(model, bench):
         p = out_dir / model / f"{bench}.metrics.json"
@@ -301,6 +307,8 @@ def _(
                 _save(_model, _bench, _res)
                 _log.append(f"✓ **{_model}** · {_bench} ({(time.time() - _t) / 60:.0f} min): "
                             + ", ".join(f"{k} {v:.3f}" for k, v in list(_res["metrics"].items())[:4] if isinstance(v, float)))
+                if _hub and not _sync.push(_hub, _prefix, out_dir, _token, f"{_prefix}: {_model} {_bench}"):
+                    _log.append(f"⚠️ upload of {_model} · {_bench} failed; it is kept locally and retried after the next run")
         finally:
             _server.stop()
     (out_dir / "provenance.json").write_text(json.dumps({
@@ -337,15 +345,13 @@ def _(mo, out_dir, results_repo, run_label, specs, system_mode):
     _token = os.environ.get("HF_TOKEN")
     _where = ""
     if _token and results_repo.value:
-        from huggingface_hub import create_repo, upload_folder
+        from tutor_rl.bench import results_sync as _sync
 
-        create_repo(results_repo.value, repo_type="dataset", private=True, exist_ok=True, token=_token)
-        upload_folder(
-            repo_id=results_repo.value, repo_type="dataset", folder_path=str(out_dir),
-            path_in_repo=f"{run_label.value}/{system_mode.value}", token=_token,
-            ignore_patterns=["lm-eval/**/samples_*"],
-        )
-        _where = f"Uploaded to [{results_repo.value}](https://huggingface.co/datasets/{results_repo.value}/tree/main/{run_label.value}/{system_mode.value})."
+        _prefix = f"{run_label.value}/{system_mode.value}"
+        if _sync.push(results_repo.value, _prefix, out_dir, _token, f"{_prefix}: results"):
+            _where = f"Uploaded to [{results_repo.value}](https://huggingface.co/datasets/{results_repo.value}/tree/main/{_prefix})."
+        else:
+            _where = f"⚠️ Upload to {results_repo.value} failed; results are in `{out_dir}`."
     mo.vstack([mo.md(_report.markdown(results)), _fig1, _fig2, mo.md(_where)] if _fig1 else [mo.md("No results yet.")])
     return (results,)
 
