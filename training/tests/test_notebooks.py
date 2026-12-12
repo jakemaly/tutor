@@ -1,6 +1,7 @@
 """Training-notebook code with fake models (no GPU): harness episodes, scripted students, the rubric
 reward, SFT data handling, CPS, and the benchmark helpers."""
 
+import json
 import random
 from collections.abc import Sequence
 
@@ -345,6 +346,22 @@ def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
         eps, judge, HeuristicConfig(), RewardConfig(template=False)
     )
     assert leaky0.reward == pytest.approx(good.reward) and leaky0.leaked
+
+
+def test_heuristic_rollout_row_keeps_the_transcript():
+    """The per-turn Bloom scores once overwrote the chat, which crashed the run after step 1."""
+    from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
+    from tutor_rl.nb import dialogue_md
+    from tutor_rl.rewards import rollout_row
+
+    (ep,) = _episodes(1)
+    turn = '{"student_bloom": 1, "tutor_bloom": 4, "engagement": 8}'
+    judge = Echo('{"turns": [' + ", ".join([turn] * len(ep.tutor_steps)) + "]}")
+    (score,) = score_heuristic_episodes([ep], judge, HeuristicConfig(), RewardConfig())
+    row = json.loads(json.dumps(rollout_row(ep, score)))
+    assert row["turns"] == ep.to_dict()["turns"]
+    assert row["score_turns"][0]["tutor_bloom"] == 4
+    assert ep.turns[0].content in dialogue_md(row)
 
 
 def test_heuristic_unparseable_judge_gives_no_credit():

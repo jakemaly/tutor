@@ -242,6 +242,15 @@ def score_dict(score: EpisodeScore) -> dict:
     return {**vars(score), "leaked": score.leaked}
 
 
+def rollout_row(episode: Episode, score: EpisodeScore) -> dict:
+    """One saved rollout: the episode plus its score. A score field that shares a name with an
+    episode field (HeuristicScore.turns vs the chat's turns) is saved as `score_<name>`, so a
+    reward can never overwrite the transcript."""
+    row = episode.to_dict()
+    scores = {(f"score_{k}" if k in row else k): v for k, v in score_dict(score).items()}
+    return {**row, **scores}
+
+
 def group_advantages(rewards: Sequence[float], eps: float = 1e-4) -> list[float]:
     """GRPO advantage: each reward relative to its group (same problem) mean and std."""
     mean = statistics.fmean(rewards)

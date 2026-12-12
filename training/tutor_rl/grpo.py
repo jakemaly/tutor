@@ -26,7 +26,7 @@ import torch
 from tutor_rl.config import RunConfig
 from tutor_rl.episode import ChatModel, Episode, Problem, pick_initiators, run_episodes
 from tutor_rl.policy import HFTutorPolicy, load_adapter_weights
-from tutor_rl.rewards import group_advantages, score_dict, score_episodes, summarize
+from tutor_rl.rewards import group_advantages, rollout_row, score_episodes, summarize
 from tutor_rl.simulator import sample_scripts
 
 
@@ -283,7 +283,7 @@ class GRPOTrainer:
         path = self.run_dir / "rollouts" / f"step-{self.step_count:05d}.jsonl"
         with open(path, "w", encoding="utf-8") as f:
             for ep, sc, adv in zip(episodes, scores, advantages, strict=True):
-                row = {**ep.to_dict(), **score_dict(sc), "advantage": adv, "step": self.step_count}
+                row = {**rollout_row(ep, sc), "advantage": adv, "step": self.step_count}
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
         m = metrics
         self.log.info(
@@ -361,20 +361,24 @@ class GRPOTrainer:
         """Load the newest (or given) checkpoint's adapter and optimizer; returns the step."""
         checkpoint = checkpoint or latest_checkpoint(self.run_dir)
         if checkpoint is None:
+            self._drop_metrics_after(0)
             return 0
         load_adapter_weights(self.policy, Path(checkpoint) / "adapter")
         opt = torch.load(Path(checkpoint) / "optimizer.pt", weights_only=False)
         self.optimizer.load_state_dict(opt["optimizer"])
         self.scheduler.load_state_dict(opt["scheduler"])
         self.step_count = json.loads((Path(checkpoint) / "trainer_state.json").read_text())["step"]
-        # Steps logged after this checkpoint are redone, so drop their metrics rows.
+        self._drop_metrics_after(self.step_count)
+        self.log.info("resumed from %s at step %d", checkpoint, self.step_count)
+        return self.step_count
+
+    def _drop_metrics_after(self, step: int) -> None:
+        """Steps logged after the resume point are redone, so drop their metrics rows."""
         metrics = self.run_dir / "metrics.jsonl"
         if metrics.exists():
             rows = metrics.read_text(encoding="utf-8").splitlines()
-            keep = [r for r in rows if r.strip() and json.loads(r)["step"] <= self.step_count]
+            keep = [r for r in rows if r.strip() and json.loads(r)["step"] <= step]
             metrics.write_text("".join(r + "\n" for r in keep), encoding="utf-8")
-        self.log.info("resumed from %s at step %d", checkpoint, self.step_count)
-        return self.step_count
 
 
 def latest_checkpoint(run_dir: Path) -> Path | None:
