@@ -298,12 +298,16 @@ def _(
             for _model, _bench in _todo:
                 _t = time.time()
                 mo.output.replace(mo.md("\n\n".join([*_log, f"⏳ **{_model}** · {BENCHES[_bench]}"])))
-                if _bench == "general":
-                    _lm = _general.ensure_lmeval_env(_work / "lmeval-env")
-                    _res = _general.run(_lm, _server.base_url, _model, out_dir / "lm-eval")
-                else:
-                    _mod = importlib.import_module(f"tutor_rl.bench.{_bench}")
-                    _res = _mod.run(_ctx, _model, _limits.get(_bench))
+                try:  # one broken benchmark must not stop the rest; it is retried on the next run
+                    if _bench == "general":
+                        _lm = _general.ensure_lmeval_env(_work / "lmeval-env")
+                        _res = _general.run(_lm, _server.base_url, _model, out_dir / "lm-eval")
+                    else:
+                        _mod = importlib.import_module(f"tutor_rl.bench.{_bench}")
+                        _res = _mod.run(_ctx, _model, _limits.get(_bench))
+                except Exception as _e:  # noqa: BLE001
+                    _log.append(f"✗ **{_model}** · {_bench} failed: `{type(_e).__name__}: {str(_e)[:300]}`")
+                    continue
                 _save(_model, _bench, _res)
                 _log.append(f"✓ **{_model}** · {_bench} ({(time.time() - _t) / 60:.0f} min): "
                             + ", ".join(f"{k} {v:.3f}" for k, v in list(_res["metrics"].items())[:4] if isinstance(v, float)))
