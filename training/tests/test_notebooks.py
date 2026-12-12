@@ -348,6 +348,59 @@ def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
     assert leaky0.reward == pytest.approx(good.reward) and leaky0.leaked
 
 
+def test_heuristic_leak_check_ignores_common_numbers():
+    from tutor_rl.heuristic_reward import says_answer
+
+    assert not says_answer("1", "What is $S_3$ in terms of $a_1$ and r?")
+    assert not says_answer("2", "Combine the logs: $\\log_2 M + \\log_2 N$ = ?")
+    assert not says_answer("2", "The answer is 2.5 times larger")
+    assert says_answer("2", "So the answer is $2$.") and says_answer("-1", r"\boxed{-1}")
+    assert says_answer("60", "That makes 60.")
+    assert not says_answer("60", "Start from the 60 km given.", "A car drives 60 km ...")
+    assert says_answer("60", "The answer is 60.", "A car drives 60 km ...")
+
+
+def test_heuristic_leak_needs_the_student_not_to_have_said_it():
+    from tutor_rl.episode import Episode, Turn
+    from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
+
+    def leaked(*turns, answer="42"):
+        problem = Problem("p", "What is it?", answer)
+        speakers = ["student", "tutor"] * len(turns)
+        ep = Episode(problem, "student", [Turn(s, c) for s, c in zip(speakers, turns)])
+        judge = Echo("no json")
+        return score_heuristic_episodes([ep], judge, HeuristicConfig(), RewardConfig())[0].leaked
+
+    assert leaked("help", "It is 42.")
+    assert leaked("help", "What is 6 * 7?", "idk", "It is 42.")
+    assert not leaked("help", "What is 6 * 7?", "42?", "How do you know?", "idk", "Yes, 42.")
+    assert not leaked("I got 42, where did I go wrong?", "Why 42?")  # said in the opener
+    assert leaked("help", "The answer is 1.", answer="1")
+    assert not leaked("help", "What is 3 - 2?", "so it's 1?", "Yes, the answer is 1.", answer="1")
+
+
+def test_lm_eval_env_drops_the_kernels_packages(monkeypatch, tmp_path):
+    """The kernel's PYTHONPATH once made lm-eval (Python 3.12) load a 3.13 numpy and crash."""
+    from tutor_rl.bench import general
+
+    monkeypatch.setenv("PYTHONPATH", "/tmp/uv-venv/lib/python3.13/site-packages")
+    monkeypatch.setenv("VIRTUAL_ENV", "/tmp/uv-venv")
+    monkeypatch.setenv("HF_TOKEN", "kept")
+    monkeypatch.setattr(general.shutil, "which", lambda _: "uv")
+    envs = []
+
+    def fake_run(cmd, **kw):
+        envs.append(kw["env"])
+        return type("P", (), {"returncode": 0})()
+
+    monkeypatch.setattr(general.subprocess, "run", fake_run)
+    exe = general.ensure_lmeval_env(tmp_path / "env")
+    general.run_task(exe, "http://x/v1", "m", "ifeval", tmp_path / "out")
+    assert len(envs) == 3
+    assert all("PYTHONPATH" not in e and "VIRTUAL_ENV" not in e for e in envs)
+    assert all(e["HF_TOKEN"] == "kept" for e in envs)
+
+
 def test_heuristic_rollout_row_keeps_the_transcript():
     """The per-turn Bloom scores once overwrote the chat, which crashed the run after step 1."""
     from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes

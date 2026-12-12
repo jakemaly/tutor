@@ -20,6 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tutor_rl.vllm_server import clean_env
+
 LM_EVAL = "lm-eval[api,ifeval,math]==0.4.13"
 
 # task -> (limit per (sub)task, preferred metric keys in results.json)
@@ -38,14 +40,20 @@ def ensure_lmeval_env(env_dir: Path) -> Path:
     shutil.rmtree(env_dir, ignore_errors=True)
     uv = shutil.which("uv")
     if uv:
-        subprocess.run([uv, "venv", "--python", "3.12", "--seed", str(env_dir)], check=True)
         subprocess.run(
-            [uv, "pip", "install", "--python", str(env_dir / "bin" / "python"), LM_EVAL], check=True
+            [uv, "venv", "--python", "3.12", "--seed", str(env_dir)], check=True, env=clean_env()
+        )
+        subprocess.run(
+            [uv, "pip", "install", "--python", str(env_dir / "bin" / "python"), LM_EVAL],
+            check=True,
+            env=clean_env(),
         )
     else:
         subprocess.run([sys.executable, "-m", "venv", str(env_dir)], check=True)
         subprocess.run(
-            [str(env_dir / "bin" / "python"), "-m", "pip", "install", LM_EVAL], check=True
+            [str(env_dir / "bin" / "python"), "-m", "pip", "install", LM_EVAL],
+            check=True,
+            env=clean_env(),
         )
     return exe
 
@@ -89,7 +97,7 @@ def run_task(
     log = out.parent / f"{task}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as f:
-        proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT)
+        proc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=clean_env())
     if proc.returncode != 0:
         tail = "\n".join(log.read_text(errors="replace").splitlines()[-30:])
         raise RuntimeError(f"lm_eval {task} failed for {model}:\n{tail}")

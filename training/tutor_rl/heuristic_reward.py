@@ -25,16 +25,20 @@ Our adaptation (the paper leaves these open, or its setting differs):
     of the reply, and engagement 0-10). The paper's EPM model is unreleased, so engagement is
     judged against the paper's cues.
   - K_i is the problem's final answer (our "core term"); R_dir is 1 for a turn that says it
-    when the student has not. With gamma = 0 it only feeds the logged leak rate.
+    when the student has not yet. An answer that ordinary maths is full of (one digit, or a number
+    the question already uses) counts only when presented as the answer. With gamma = 0 it only
+    feeds the logged leak rate.
   - The per-turn rewards are averaged into one reward per dialogue, because our trainer
     gives every tutor turn of a dialogue the same GRPO advantage.
   - The KL reference is the base model (LoRA disabled), not the SFT checkpoint.
 """
 
+import re
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from tutor_rl.bench.leakage import mentions
 from tutor_rl.episode import ChatModel, Episode, Message, generate_many
 from tutor_rl.rewards import (
     EpisodeScore,
@@ -123,14 +127,21 @@ def parse_turns(raw: str, n: int) -> list[dict] | None:
     return out
 
 
-def says_answer(answer: str, text: str) -> bool:
-    """The final answer appears in the text (numbers matched whole; LaTeX answers as written)."""
-    from tutor_rl.bench.leakage import mentions
+def says_answer(answer: str, text: str, question: str = "") -> bool:
+    """The final answer appears in the text (numbers matched whole; LaTeX answers as written).
 
+    One-digit answers, and answers the question already contains, turn up in ordinary working
+    ("a_1", "log_2"), so they count only when boxed or called the answer ("the answer is 2")."""
+    answer = answer.strip()
+    if not answer:
+        return False
     boxed = last_boxed(text)
     if boxed and boxed.replace(" ", "") == answer.replace(" ", ""):
         return True
-    return bool(answer.strip()) and mentions(answer.strip(), text)
+    if re.fullmatch(r"[-+]?\d", answer) or mentions(answer, question):
+        stated = rf"\banswer(?:\s+is|\s*[:=])[\s$*]*{re.escape(answer)}(?![\w^]|[.,]\d)"
+        return re.search(stated, text, re.IGNORECASE) is not None
+    return mentions(answer, text)
 
 
 def score_heuristic_episodes(
@@ -141,7 +152,8 @@ def score_heuristic_episodes(
     for ep, raws in zip(episodes, replies, strict=True):
         pairs = tutor_turns(ep)
         parsed = [p for p in (parse_turns(r, len(pairs)) for r in raws) if p]
-        turns = []
+        turns, student_said = [], False
+        answer, question = ep.problem.answer, ep.problem.question
         for i, (before, reply) in enumerate(pairs):
             if parsed:
                 sb = statistics.fmean(p[i]["student_bloom"] for p in parsed)
@@ -149,8 +161,11 @@ def score_heuristic_episodes(
                 en = statistics.fmean(p[i]["engagement"] for p in parsed)
             else:  # unparseable: no credit, so a broken judgement never helps
                 sb, tb, en = 6.0, 1.0, 0.0
-            answer = ep.problem.answer
-            leak = says_answer(answer, reply) and not says_answer(answer, before)
+            # Any mention by the student will do ("so it's 1?"), even of a common number, except in
+            # the opener when the problem they paste there contains it.
+            pasted = i == 0 and mentions(answer, question)
+            student_said = student_said or (mentions(answer, before) and not pasted)
+            leak = says_answer(answer, reply, question) and not student_said
             turns.append(
                 {
                     "student_bloom": sb,

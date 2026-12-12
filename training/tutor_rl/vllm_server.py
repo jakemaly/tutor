@@ -25,17 +25,23 @@ VLLM_VERSION = "0.32.0"  # same as deployment/modal_qwen.py
 GIB = 1024**3
 
 
-def vllm_env(vllm_bin: Path | None = None) -> dict:
-    """Environment for vLLM processes: only their own venv, never the kernel's.
+def clean_env() -> dict:
+    """Environment for a tool in its own venv (vLLM, lm-eval), without the kernel's packages.
 
-    - PYTHONPATH / VIRTUAL_ENV point at the notebook kernel's site-packages; inherited, they make
-      the venv's `import vllm` load the kernel's torch and fail.
+    PYTHONPATH / VIRTUAL_ENV point at the notebook kernel's site-packages; inherited, they make
+    the venv import the kernel's torch or numpy, built for another Python, and fail.
+    """
+    return {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+
+
+def vllm_env(vllm_bin: Path | None = None) -> dict:
+    """Environment for vLLM processes: `clean_env`, plus vLLM's own settings.
+
     - PYTORCH_CUDA_ALLOC_CONF is set for the training process; vLLM manages its own memory.
     - FlashInfer's sampler is JIT-compiled at startup and fails on molab (CUDA header mismatch).
     """
-    env = dict(os.environ)
-    for key in ("PYTHONPATH", "VIRTUAL_ENV", "PYTORCH_CUDA_ALLOC_CONF"):
-        env.pop(key, None)
+    env = clean_env()
+    env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
     env["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     if vllm_bin is not None:  # the venv's tools (ninja, etc.) first on PATH
         env["PATH"] = str(Path(vllm_bin).parent) + os.pathsep + env.get("PATH", "")
