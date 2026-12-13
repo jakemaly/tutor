@@ -8,7 +8,8 @@ discounting, and the loss is averaged over all tutor tokens in the batch.
 Each batch of rollouts gets `num_iterations` optimizer steps (the paper's mu = 2). The first
 pass is exactly on-policy (ratio 1); later passes use the PPO clipped ratio against the
 log-probs recorded on the first pass. KL is the k3 estimator against the base model (adapter
-disabled), computed once per batch.
+disabled) or, with `kl_reference = "init"`, against the frozen adapter training started from;
+it is computed once per batch.
 """
 
 import json
@@ -106,6 +107,11 @@ class GRPOTrainer:
         t = cfg.train
         self.iterations = int(t.get("num_iterations", 1))
         self.params = [p for p in policy.model.parameters() if p.requires_grad]
+        reference = t.get("kl_reference", "base")
+        if reference not in ("base", "init"):
+            raise ValueError(f"[train] kl_reference must be base or init: {reference}")
+        if reference == "init" and t.get("beta", 0.0) > 0 and not policy.has_reference:
+            raise ValueError('kl_reference = "init" needs policy.load_reference(adapter) first')
         self.optimizer = torch.optim.AdamW(
             self.params,
             lr=t["learning_rate"],
@@ -198,7 +204,7 @@ class GRPOTrainer:
             else 0.0,
             **update,
         }
-        self._log(metrics, episodes, scores, advantages)
+        self._log(metrics, episodes, scores, [{"advantage": a} for a in advantages])
         return metrics
 
     def student_scripts(self, n_problems: int, group: int, rng: random.Random):
@@ -233,12 +239,13 @@ class GRPOTrainer:
         total_tokens = sum(len(s.completion_ids) for s in samples)
         model.train()
         out: dict = {}
+        if beta > 0:
+            with torch.no_grad(), self.policy.reference_context():
+                for s in samples:
+                    s.ref_logp = completion_logprobs(model, s, temperature)
         for it in range(self.iterations):
             pg_sum = kl_sum = clipped = 0.0
             for s in samples:
-                if beta > 0 and s.ref_logp is None:
-                    with torch.no_grad(), model.disable_adapter():
-                        s.ref_logp = completion_logprobs(model, s, temperature)
                 logp = completion_logprobs(model, s, temperature)
                 if s.old_logp is None:  # first pass: the policy that sampled the batch
                     s.old_logp = logp.detach()
@@ -277,13 +284,13 @@ class GRPOTrainer:
         out["policy_updates"] = self.scheduler.last_epoch
         return out
 
-    def _log(self, metrics, episodes, scores, advantages) -> None:
+    def _log(self, metrics, episodes, scores, extras: list[dict]) -> None:
         with open(self.run_dir / "metrics.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(metrics) + "\n")
         path = self.run_dir / "rollouts" / f"step-{self.step_count:05d}.jsonl"
         with open(path, "w", encoding="utf-8") as f:
-            for ep, sc, adv in zip(episodes, scores, advantages, strict=True):
-                row = {**rollout_row(ep, sc), "advantage": adv, "step": self.step_count}
+            for ep, sc, extra in zip(episodes, scores, extras, strict=True):
+                row = {**rollout_row(ep, sc), **extra, "step": self.step_count}
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
         m = metrics
         self.log.info(
@@ -339,7 +346,8 @@ class GRPOTrainer:
         """Adapter + config + data manifest + trainer state, so a checkpoint stands alone."""
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
-        self.policy.model.save_pretrained(path / "adapter")
+        # Only the trained adapter: a frozen KL reference may be loaded next to it.
+        self.policy.model.save_pretrained(path / "adapter", selected_adapters=["default"])
         self.policy.tokenizer.save_pretrained(path / "adapter")
         (path / "config.toml").write_text(self.cfg.text, encoding="utf-8")
         manifest = self.data_dir / "manifest.json"

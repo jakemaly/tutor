@@ -327,25 +327,99 @@ def test_simulated_student_knows_its_level():
 # ----- HeuristicEdu reward ---------------------------------------------------------------------
 
 
+class Judge:
+    """A fake HeuristicEdu judge: rates the student's message, and each reply by a function."""
+
+    def __init__(self, rate_reply, student_bloom: int = 1) -> None:
+        self.rate_reply, self.student_bloom, self.calls = rate_reply, student_bloom, []
+
+    def generate(self, messages: Sequence[Message], *, n: int = 1) -> list[str]:
+        text = messages[-1].content
+        self.calls.append(text)
+        if text.startswith("Rate one message from a high school"):
+            return [json.dumps({"bloom": self.student_bloom})] * n
+        reply = text.split("The tutor's reply to rate:\n", 1)[1].split("\n\n1. task:", 1)[0]
+        return [self.rate_reply(reply)] * n
+
+
+def chat_episode(problem: Problem, *turns: str):
+    """A student-opened chat with the tutor's turns recorded as its generations."""
+    from tutor_rl.episode import Episode, Turn, TutorStep
+
+    speakers = ["student", "tutor"] * len(turns)
+    ep = Episode(problem, "student", [Turn(s, c) for s, c in zip(speakers, turns)])
+    ep.tutor_steps = [
+        TutorStep(i, t.content) for i, t in enumerate(ep.turns) if t.speaker == "tutor"
+    ]
+    return ep
+
+
+def asks(task: str, bloom: int = 4, engagement: int = 8) -> str:
+    return json.dumps({"task": task, "bloom": bloom, "engagement": engagement})
+
+
 def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
     from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
 
     cfg = EpisodeConfig(max_turns=4, student_final_attempts=1, system_prompt="harness")
-    eps = run_episodes([PROBLEM], Echo("Could 6 * 7 be split as 6 * 5 + 6 * 2?"), Echo("idk"), cfg)
-    eps += run_episodes([PROBLEM], Echo("It is 42."), Echo("idk"), cfg)
-    turn = '{"student_bloom": 1, "tutor_bloom": 4, "engagement": 8}'
-    judge = Echo('{"turns": [' + ", ".join([turn] * 2) + "]}")
+    question = "Could 6 * 7 be split as 6 * 5 + 6 * 2?"
+    eps = run_episodes([PROBLEM], Echo(question), Echo("idk"), cfg)
+    eps += run_episodes([PROBLEM], Echo("It is 42. What do you think?"), Echo("idk"), cfg)
+    judge = Judge(lambda reply: asks("What do you think?" if "42" in reply else question))
     full = HeuristicConfig(gamma=0.2)
     good, leaky = score_heuristic_episodes(eps, judge, full, RewardConfig(template=False))
     assert good.cog == pytest.approx(0.6) and good.eng == pytest.approx(0.8)
     assert good.reward == pytest.approx(0.4 * 0.6 + 0.4 * 0.8) and not good.leaked
     assert leaky.leaked and leaky.dir == 1.0
     assert leaky.reward == pytest.approx(good.reward - 0.2)
+    # Each reply is judged on its own, and the student's message once per chat.
+    assert sum(c.startswith("Rate one reply") for c in judge.calls) == 4
+    assert sum(c.startswith("Rate one message") for c in judge.calls) == 4
     # gamma = 0 (the paper's best): the leak is logged but not penalized.
     _, leaky0 = score_heuristic_episodes(
         eps, judge, HeuristicConfig(), RewardConfig(template=False)
     )
     assert leaky0.reward == pytest.approx(good.reward) and leaky0.leaked
+
+
+def test_heuristic_reply_that_asks_nothing_gets_no_credit():
+    """The first run's judge rated "Exactly! Great job" as Bloom 6 and engagement 10."""
+    from tutor_rl.heuristic_reward import parse_reply
+
+    assert parse_reply(asks("", 6, 10), "Exactly! Great job.") == (1.0, 0.0)
+    # A task the judge made up doesn't count; one that is really there does.
+    assert parse_reply(asks("Why does it work?", 6, 10), "Exactly! Great job.") == (1.0, 0.0)
+    assert parse_reply(asks("Try n = 3 next", 4, 7), "Good. Now try $n = 3$ next.") == (4.0, 0.7)
+    assert parse_reply(asks("paraphrased", 5, 9), "Why does that hold?") == (5.0, 0.9)
+    assert parse_reply("no json", "Why?") is None
+
+
+def test_heuristic_groups_are_replies_to_the_same_chat():
+    from tutor_rl.episode import Episode, Turn
+    from tutor_rl.heuristic_reward import HeuristicConfig, ReplyContext, score_replies
+
+    ep = Episode(PROBLEM, "student", [Turn("student", "help with 6 * 7")])
+    replies = ["Why?", "It is 42.", "What is 6 * 5? " + "word " * 120, END_TOKEN, "Hmm?"]
+    ctx = ReplyContext(ep, 1, replies, [False, False, False, False, True])
+    judge = Judge(lambda reply: asks("" if reply.startswith("It is") else reply[:6], 3, 5))
+    cfg = HeuristicConfig(verbosity=0.1, max_words=60)
+    (rows,) = score_replies([ctx], judge, cfg, RewardConfig(unsolved_end_penalty=0.2))
+    base = 0.4 * (3 - 1) / 5 + 0.4 * 0.5
+    assert rows[0]["reward"] == pytest.approx(base)
+    assert rows[1]["tutor_bloom"] == 1 and rows[1]["eng"] == 0 and rows[1]["dir"] == 1
+    assert rows[2]["reward"] == pytest.approx(base - 0.1)  # 124 words: past twice max_words
+    assert rows[3]["reward"] == pytest.approx(-0.2) and not rows[3]["judged"]  # ended too early
+    assert rows[4]["reward"] == pytest.approx(base - 0.5)  # cut off at the token limit
+    # The judge never sees the end token.
+    assert not any(END_TOKEN in c for c in judge.calls)
+
+
+def test_heuristic_turns_after_the_student_answers_are_not_trained():
+    from tutor_rl.heuristic_reward import own_replies
+
+    chat = ["help", "What is 6 * 7?", "it's 42", "Right! Why?", "because", "Yes."]
+    ep = chat_episode(PROBLEM, *chat)
+    assert [c.context_turns for c in own_replies(ep)] == [1]
 
 
 def test_heuristic_leak_check_ignores_common_numbers():
@@ -361,13 +435,10 @@ def test_heuristic_leak_check_ignores_common_numbers():
 
 
 def test_heuristic_leak_needs_the_student_not_to_have_said_it():
-    from tutor_rl.episode import Episode, Turn
     from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
 
     def leaked(*turns, answer="42"):
-        problem = Problem("p", "What is it?", answer)
-        speakers = ["student", "tutor"] * len(turns)
-        ep = Episode(problem, "student", [Turn(s, c) for s, c in zip(speakers, turns)])
+        ep = chat_episode(Problem("p", "What is it?", answer), *turns)
         judge = Echo("no json")
         return score_heuristic_episodes([ep], judge, HeuristicConfig(), RewardConfig())[0].leaked
 
@@ -407,9 +478,8 @@ def test_heuristic_rollout_row_keeps_the_transcript():
     from tutor_rl.nb import dialogue_md
     from tutor_rl.rewards import rollout_row
 
-    (ep,) = _episodes(1)
-    turn = '{"student_bloom": 1, "tutor_bloom": 4, "engagement": 8}'
-    judge = Echo('{"turns": [' + ", ".join([turn] * len(ep.tutor_steps)) + "]}")
+    ep = chat_episode(PROBLEM, "help", "Hmm?")
+    judge = Judge(lambda reply: asks("Hmm?"))
     (score,) = score_heuristic_episodes([ep], judge, HeuristicConfig(), RewardConfig())
     row = json.loads(json.dumps(rollout_row(ep, score)))
     assert row["turns"] == ep.to_dict()["turns"]
@@ -420,11 +490,12 @@ def test_heuristic_rollout_row_keeps_the_transcript():
 def test_heuristic_unparseable_judge_gives_no_credit():
     from tutor_rl.heuristic_reward import HeuristicConfig, score_heuristic_episodes
 
-    eps = _episodes(1)
+    eps = [chat_episode(PROBLEM, "help", "Hmm?")]
     (s,) = score_heuristic_episodes(
         eps, Echo("no json"), HeuristicConfig(), RewardConfig(template=False)
     )
-    assert s.cog == -1.0 and s.eng == 0.0 and s.reward < 0
+    assert s.cog == 0.0 and s.eng == 0.0 and s.reward == 0.0
+    assert not s.turns[0]["judged"]
 
 
 # ----- SFT audit against the current harness prompt ----------------------------------------------

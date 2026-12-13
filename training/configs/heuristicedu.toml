@@ -1,10 +1,12 @@
 # HeuristicEdu notebook: GRPO in the app's harness (arXiv 2607.22996 + educator review).
 # Same SFT start (the SFT notebook's adapter), loop, models, problems and students as the PEARL notebook;
 # only the reward differs: R = 0.4 * cognitive lift (Bloom) + 0.4 * engagement - gamma * directness,
-# judged per tutor turn, with the paper's GRPO settings (group 8, KL 0.01, 4 tutor turns).
-# See training/notebooks/README.md and tutor_rl/heuristic_reward.py.
+# judged per tutor reply, with the paper's GRPO settings (8 replies to the same chat, KL 0.01 to
+# the SFT model, 4 tutor turns). See training/notebooks/README.md and tutor_rl/heuristic_reward.py.
+# v2 (Dec 13): the first run (tutor-heuristicedu) compared whole dialogues and its judge rewarded
+# replies that ask nothing; see the README.
 
-run_name = "tutor-heuristicedu"
+run_name = "tutor-heuristicedu-v2"
 seed = 3407
 
 [tutor]
@@ -76,7 +78,8 @@ distracted = 1
 adversarial = 1.5
 
 [reward]
-# Only the template part is used (end bonus / truncation penalty); the rest is [heuristic].
+# Only the template part is used, per reply: a cut-off reply costs length_penalty, and ending the
+# chat before the student has stated the answer costs unsolved_end_penalty. The rest is [heuristic].
 template = true
 end_bonus = 0.1
 length_penalty = 0.5
@@ -92,21 +95,24 @@ attempts = 2
 max_tokens = 1024
 
 [heuristic]
-# HeuristicEdu eq. 1, per tutor turn, averaged over the dialogue's tutor turns.
+# HeuristicEdu eq. 1, per tutor reply; each group is 8 replies to the same chat.
 alpha = 0.4                # cognitive lift: (Bloom of the reply - Bloom of the student's message) / 5
 beta = 0.4                 # engagement: judged 0-10 against the paper's cues (open questions, analogies, ...)
 gamma = 0.0                # directness penalty; 0 was the paper's best. Ablation: 0.2 (its "Full" variant)
-judge_samples = 1
+judge_samples = 2          # ratings averaged per reply (the judge runs at temperature 0.3)
+verbosity = 0.1            # ours: words past max_words cost up to this (the first run grew 29 -> 44 words)
+max_words = 60
 
 [train]
-problems_per_step = 3
-episodes_per_problem = 8   # the paper's group size G = 8: 3 x 8 = 24 dialogues per step
+problems_per_step = 4      # one dialogue each, so about 16 tutor turns per step (the paper's batch size 16)
+episodes_per_problem = 8   # the paper's group size G = 8 replies at every tutor turn
 num_iterations = 1         # one update per batch (on-policy)
 max_steps = 80
 learning_rate = 1e-5       # LoRA wants roughly 10x a full fine-tune's rate
 lr_scheduler = "constant"
 warmup_steps = 3
-beta = 0.01                # the paper's KL coefficient; our reference is the base model (LoRA off), not the SFT model
+beta = 0.01                # the paper's KL coefficient
+kl_reference = "init"      # KL to the frozen SFT adapter, as the paper does; "base" = the untrained model
 # Start from the SFT notebook's adapter ("" = a fresh LoRA on the base model).
 init_adapter = "socratictutor/tutor-sft:final/adapter"
 max_grad_norm = 1.0

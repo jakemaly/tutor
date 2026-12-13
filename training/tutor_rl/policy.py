@@ -5,13 +5,15 @@ Needs torch, transformers>=5 and peft (GPU machine). Every generation is recorde
 """
 
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
 
 from tutor_rl.episode import Message, tutor_prompt_text
+
+REFERENCE = "kl_reference"  # name of the frozen adapter
 
 
 def load_tutor(
@@ -83,7 +85,7 @@ class HFTutorPolicy:
     model: object  # peft.PeftModel
     tokenizer: object
     cfg: dict
-    use_adapter: bool = True  # False = the base model (for evaluation and the KL reference)
+    use_adapter: bool = True  # False = the base model (for evaluation)
     seed: int | None = None  # fixed sampling seeds for evaluation
     records: dict = field(default_factory=dict)
     _calls: int = 0
@@ -121,6 +123,29 @@ class HFTutorPolicy:
 
     def adapter_context(self):
         return nullcontext() if self.use_adapter else self.model.disable_adapter()
+
+    # ----- KL reference ------------------------------------------------------------------
+    @property
+    def has_reference(self) -> bool:
+        return REFERENCE in self.model.peft_config
+
+    def load_reference(self, adapter_path: str | Path) -> None:
+        """Keep a frozen copy of an adapter (the one training starts from) for the KL term."""
+        self.model.load_adapter(str(adapter_path), adapter_name=REFERENCE, is_trainable=False)
+        self.model.set_adapter("default")
+
+    @contextmanager
+    def reference_context(self):
+        """Run the KL reference: the frozen adapter if one is loaded, else the base model."""
+        if not self.has_reference:
+            with self.model.disable_adapter():
+                yield
+            return
+        self.model.set_adapter(REFERENCE)
+        try:
+            yield
+        finally:
+            self.model.set_adapter("default")  # also makes its weights trainable again
 
     # ----- ChatModel ---------------------------------------------------------------------
     def generate(self, messages: Sequence[Message], *, n: int = 1) -> list[str]:

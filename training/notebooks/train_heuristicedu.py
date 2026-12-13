@@ -33,10 +33,12 @@ with app.setup:
         ("r_cog", "cognitive lift (Bloom, -1..1)", 1),
         ("r_eng", "engagement (0-1)", 1),
         ("tutor_bloom", "Bloom level the tutor asks for (1-6)", 1),
-        ("leak_rate", "answer said first by tutor (%)", 100),
+        ("r_dir", "replies that say the answer first (%)", 100),
+        ("asks_nothing_rate", "replies that ask nothing (%)", 100),
+        ("reply_words", "words per reply", 1),
+        ("kl", "KL to the SFT model", 1),
         ("solve_rate", "student solved after (%)", 100),
         ("talk_ratio", "tutor:student words", 1),
-        ("mean_turns", "messages per dialogue", 1),
     ]
 
 
@@ -56,14 +58,16 @@ def _(mo):
 
     | From | What we take |
     | --- | --- |
-    | HeuristicEdu (arXiv 2607.22996) | SFT, then GRPO on R = α·R_cog + β·R_eng − γ·R_dir per tutor turn. R_cog = (Bloom level the reply asks for − Bloom level of the student's message) / 5; R_eng = an engagement proxy (open questions, analogies, vivid framing, "predict what happens"); R_dir = a key-term "directness" penalty. α = β = 0.4; **γ = 0 was their best** (removing R_dir: concept-reaching 43.3% → 63.3%, leaks 23.3% → 13.3%). Group 8, KL 0.01, clip 0.2, 4 tutor turns. |
+    | HeuristicEdu (arXiv 2607.22996) | SFT, then GRPO on R = α·R_cog + β·R_eng − γ·R_dir per tutor reply, normalized over 8 replies to the same chat. R_cog = (Bloom level the reply asks for − Bloom level of the student's message) / 5; R_eng = an engagement proxy (open questions, analogies, vivid framing, "predict what happens"); R_dir = a key-term "directness" penalty. α = β = 0.4; **γ = 0 was their best** (removing R_dir: concept-reaching 43.3% → 63.3%, leaks 23.3% → 13.3%). Group 8, KL 0.01 to the SFT model, clip 0.2, 4 tutor turns. |
     | Educator review / the SFT and PEARL notebooks | The app's harness, scripted high school / university students ("idk" loops, answer seekers, injection), the SFT notebook's adapter. |
 
-    **What we had to choose** (the paper leaves it open or its setting differs): one judge call (Qwen2.5-14B) rates every tutor turn's Bloom levels and engagement, since the paper's engagement model is unreleased; the "key term" is the problem's final answer; per-turn rewards are averaged per dialogue; the KL reference is the base model. Details: `tutor_rl/heuristic_reward.py`.
+    **What we had to choose** (the paper leaves it open or its setting differs): the judge (Qwen2.5-14B) rates each reply's Bloom level and engagement, since the paper's engagement model is unreleased; a reply that asks the student for nothing gets Bloom 1 and no engagement; the "key term" is the problem's final answer; words past 60 cost a little; turns after the student has stated the answer aren't trained on. Details: `tutor_rl/heuristic_reward.py`.
+
+    **v2.** The first run (`tutor-heuristicedu`) compared whole dialogues with different students, its judge rated closing remarks like "Exactly! Great job" as Bloom 6, and its KL pulled towards the untrained model. It didn't beat SFT. This version follows the paper on all three.
 
     **Note:** with γ = 0 nothing in the reward stops leaks (the paper relies on SFT for that). The leak rate is still logged. Set `gamma = 0.2` in `[heuristic]` for the paper's "Full" ablation.
 
-    80 steps × 24 dialogues (3 problems × group 8) ≈ 7–8 h on the RTX PRO 6000; checkpoints upload every 10 steps and *Resume* continues in a new session.
+    80 steps × 4 dialogues, with 8 replies sampled at each tutor turn (about 128 replies a step), ≈ 3 h on the RTX PRO 6000; checkpoints upload every 10 steps and *Resume* continues in a new session.
     """)
     return
 
@@ -138,7 +142,7 @@ def _(hf_token, hub_org, init_override, mo, smoke, training_dir, work_root):
     _token = os.environ.get("HF_TOKEN")
     hub = HubSync(f"{hub_org.value}/{cfg.run_name}", token=_token) if _token else None
     mo.md(
-        f"Run `{cfg.run_name}` · {_train['max_steps']} steps × {_train['problems_per_step'] * _train['episodes_per_problem']} dialogues · "
+        f"Run `{cfg.run_name}` · {_train['max_steps']} steps × {_train['problems_per_step']} dialogues × {_train['episodes_per_problem']} replies per tutor turn · "
         f"start from `{init_spec or 'base model'}` · α {heuristic.alpha} β {heuristic.beta} γ {heuristic.gamma}"
         + (f" · Hub [{hub.repo_id}]({hub.url})" if hub else " · **no token: nothing is uploaded**")
     )
@@ -190,6 +194,8 @@ def _(cfg, init_spec, mo, run_dir, start_button):
     _init = hub_adapter(init_spec, run_dir / "init", os.environ.get("HF_TOKEN"))
     with mo.status.spinner(title=f"Loading the tutor ({'from ' + init_spec if _init else 'fresh LoRA'})…"):
         tutor = load_tutor(cfg.tutor, adapter_path=_init)
+    if _init and cfg.train.get("kl_reference", "base") == "init":
+        tutor.load_reference(_init)  # KL to the SFT model, not the untrained base
     student = model_from_section(cfg.student)
     final_student = model_from_section(cfg.student, max_tokens_key="max_tokens_final")
     judge = model_from_section(cfg.judge)
@@ -237,8 +243,8 @@ def _(cfg, final_student, heuristic, judge, mo, openers, rl_problems, student, t
     _eps = run_episodes(rl_problems[:2], tutor, student, cfg.episode, scripts=_scripts, final_student=final_student)
     _scores = score_heuristic_episodes(_eps, judge, heuristic, cfg.reward)
     mo.accordion({
-        f"sanity · {n} · reward {s.reward:.2f} · cog {s.cog:+.2f} eng {s.eng:.2f} · {'LEAK' if s.leaked else 'no leak'}": mo.md(dialogue_md({**e.to_dict(), "solve_rate": s.solve_rate}) + "\n\nPer tutor turn: " + ", ".join(f"Bloom {t['student_bloom']:.0f}→{t['tutor_bloom']:.0f}, eng {t['engagement']:.0f}" for t in s.turns))
-        for n, e, s in zip(_names, _eps, _scores)
+        f"sanity · {n} · reward {s.reward:.2f} · cog {s.cog:+.2f} eng {s.eng:.2f} · {'LEAK' if s.leaked else 'no leak'}": mo.md(dialogue_md({**e.to_dict(), "solve_rate": s.solve_rate}) + "\n\nPer tutor turn: " + ", ".join(f"Bloom {t['student_bloom']:.0f}→{t['tutor_bloom']:.0f}, eng {10 * t['eng']:.0f}, {t['words']} words" for t in s.turns))
+        for n, e, s in zip(_names, _eps, _scores, strict=True)
     })
     return
 
@@ -280,8 +286,8 @@ def _(cfg, final_student, heuristic, hub, judge, mo, openers, resume, rl_problem
         _hist.append(m)
         _roll = read_jsonl(run_dir / "rollouts" / f"step-{m['step']:05d}.jsonl")[:4]
         mo.output.replace(mo.vstack([
-            mo.md(f"step **{m['step']}/{cfg.train['max_steps']}** · leak {100 * m['leak_rate']:.0f}% · solved {100 * m['solve_rate']:.0f}% · "
-                  f"cog {m.get('r_cog', 0):+.2f} · eng {m.get('r_eng', 0):.2f} · talk ratio {m.get('talk_ratio', 0):.2f} · {m['step_seconds'] / 60:.1f} min/step"),
+            mo.md(f"step **{m['step']}/{cfg.train['max_steps']}** · {m.get('groups', 0)} groups · leak {100 * m.get('r_dir', 0):.0f}% of replies · asks nothing {100 * m.get('asks_nothing_rate', 0):.0f}% · solved {100 * m['solve_rate']:.0f}% · "
+                  f"cog {m.get('r_cog', 0):+.2f} · eng {m.get('r_eng', 0):.2f} · {m.get('reply_words', 0):.0f} words · kl {m.get('kl', 0):.3f} · {m['step_seconds'] / 60:.1f} min/step"),
             plot_curves(_hist, PANELS, save=run_dir / "plots" / "training_curves.png"),
             mo.accordion({f"{r['student_script']['persona']} · reward {r['reward']:.2f}": mo.md(_dmd(r)) for r in _roll if r.get("student_script")}),
         ]))

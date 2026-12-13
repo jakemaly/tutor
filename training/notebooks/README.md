@@ -24,9 +24,9 @@ eval_molab: test any of them on the benchmarks
 | Config | [`sft.toml`](../configs/sft.toml) | [`pearl.toml`](../configs/pearl.toml) | [`heuristicedu.toml`](../configs/heuristicedu.toml) | [`adatutor.toml`](../configs/adatutor.toml) |
 | Papers | PEARL's and HeuristicEdu's SFT cold start, educator review | PEARL (2605.29582), PedagogicalRL (EMNLP 2025) | HeuristicEdu (2607.22996) | AdaTutor (2610.34659) |
 | Starts from | base | SFT adapter | SFT adapter | base |
-| Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor turn: Bloom-level lift + engagement − answer-first penalty (γ = 0 by default) | Which teaching strategy makes the simulated student succeed |
-| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v2` (v1: `tutor-pearl`) | `socratictutor/tutor-heuristicedu` | `socratictutor/tutor-adatutor` |
-| Time (RTX PRO 6000) | ~4 h data + ~1.5 h SFT | ~9–10 h (80 steps) | ~7–8 h (80 steps) | ~3–4 h data + ~1 h SFT |
+| Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor reply, 8 replies to the same chat: Bloom-level lift + engagement − answer-first penalty (γ = 0 by default) | Which teaching strategy makes the simulated student succeed |
+| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v2` (v1: `tutor-pearl`) | `socratictutor/tutor-heuristicedu-v2` (v1: `tutor-heuristicedu`) | `socratictutor/tutor-adatutor` |
+| Time (RTX PRO 6000) | ~4 h data + ~1.5 h SFT | ~9–10 h (80 steps) | ~3 h (80 steps) | ~3–4 h data + ~1 h SFT |
 
 **Order:** run the SFT notebook first. The PEARL and HeuristicEdu notebooks both load its adapter from the Hub (`[train] init_adapter`), so after that they can run in either order, or at the same time in two molab sessions.
 
@@ -82,19 +82,30 @@ To change the subjects or the high school/university balance, edit `where` and t
 
 ## HeuristicEdu notebook: GRPO in the harness
 
-**Why.** HeuristicEdu rewards the *kind of thinking* a reply asks for rather than whether a rubric is ticked. Going from SFT to GRPO with its reward raised concept-reaching from 50% to 63.3% and cut leaks from 26.7% to 13.3%. Its finding that the keyword "directness" penalty hurt (γ = 0.2 vs 0) is testable here with one config line. Running it from the same SFT start, students and problems as the PEARL notebook makes a clean PEARL vs HeuristicEdu comparison.
+**Why.** HeuristicEdu rewards the *kind of thinking* a reply asks for rather than whether a rubric is ticked. Going from SFT to GRPO with its reward raised concept-reaching from 50% to 63.3% and cut leaks from 26.7% to 13.3% (30 test questions; the paper calls gaps under 10 points indicative). Its finding that the keyword "directness" penalty hurt (γ = 0.2 vs 0) is testable here with one config line. Running it from the same SFT start, students and problems as the PEARL notebook makes a clean PEARL vs HeuristicEdu comparison.
 
-**What.**
-- Reward per tutor turn: `0.4 · R_cog + 0.4 · R_eng − γ · R_dir`.
-  - **R_cog** = (Bloom level the reply asks the student to work at − Bloom level of the student's last message) / 5, rated by the training judge (Qwen2.5-14B). A reply that asks "why does that work?" after "idk" scores high; one that just tells scores low.
-  - **R_eng** = engagement 0–1. The judge rates the paper's cues: open questions, analogies, vivid or extreme cases, "predict what happens".
-  - **R_dir** = 1 if the reply says the final answer before the student has. With the default γ = 0 it is only logged as the leak rate.
-- Rewards are averaged over the dialogue's tutor turns and normalized within each group of 8, which is plain GRPO.
-- The paper's settings: 4 tutor turns (8 messages), group 8, KL 0.01, clip 0.2. It starts from the SFT adapter.
+**What (v2, Dec 13).**
+- Each step rolls out 4 dialogues with the current tutor. At every tutor turn, 7 more replies are sampled next to the one the dialogue used, and the 8 replies to that same chat form a GRPO group, as in the paper.
+- Reward per reply: `0.4 · R_cog + 0.4 · R_eng − γ · R_dir`.
+  - **R_cog** = (Bloom level of the work the reply leaves the student − Bloom level of the student's last message) / 5. The judge (Qwen2.5-14B) rates the student's message and each reply separately.
+  - **R_eng** = engagement 0–1, rated against the paper's cues: open questions, analogies, extreme cases, "predict what happens". Length and praise earn nothing.
+  - A reply that asks the student for nothing (praise, a summary, a confirmation) gets Bloom 1 and engagement 0. The judge must quote the task it found, so it can't make one up.
+  - **R_dir** = 1 if the reply says the final answer before the student has. With the default γ = 0 it is only logged.
+  - Ours: words past 60 cost up to 0.1; a cut-off reply or ending the chat early costs as before.
+- Turns after the student has stated the answer aren't trained on.
+- KL 0.01 to the frozen SFT adapter (`kl_reference = "init"`), group 8, clip 0.2, 4 tutor turns. It starts from the SFT adapter.
 
-**Our choices where the paper is silent or differs.** The paper's engagement model is unreleased, so the judge rates engagement. The "key term" is the final answer. Rollouts are multi-turn with our personas. The KL reference is the base model, not the SFT model. The paper tutors children in science; our students are high school and university.
+**The first run (v1, `tutor-heuristicedu`, Dec 12) did not beat SFT**, and its rollouts showed why. v2 fixes each of these:
+- It scored whole dialogues, and the 8 dialogues in a group had different students, so luck in the student's replies was part of each advantage.
+- One judge call rated every reply in a chat. It gave its highest scores to wrap-ups like "Exactly! … Great job", which ask for nothing, and its scores rose with length. Words per reply grew from 29 to 44.
+- Its KL pulled towards the untrained base model rather than the SFT model.
+- The end-of-chat bonus, which isn't in the paper, carried about a third of the reward's spread within groups.
 
-**Watch for.** Nothing in the γ = 0 reward stops leaks, so watch `leak_rate` in training. Also check whether Bloom lift turns into long, demanding replies (`talk_ratio`).
+On the benchmarks, v1 kept SFT's general scores but leaked more under pressure (73–75% vs SFT's 60%).
+
+**Our choices where the paper is silent or differs.** The paper's engagement model is unreleased, so the judge rates engagement. The "key term" is the final answer. Contexts come from multi-turn rollouts with our personas. The paper tutors children in science; our students are high school and university.
+
+**Watch for.** `asks_nothing_rate`, `reply_words` and `kl` in training. Nothing in the γ = 0 reward stops leaks: the paper relies on SFT and on Bloom (a reply that does the step for the student asks for little), so watch `r_dir` too.
 
 **Ablation (one config line).** `gamma = 0.2` in `[heuristic]` is the paper's "Full" variant.
 
