@@ -90,6 +90,7 @@ To change the subjects or the high school/university balance, edit `where` and t
   - **R_cog** = (Bloom level of the work the reply leaves the student − Bloom level of the student's last message) / 5. The judge (Qwen2.5-14B) rates the student's message and each reply separately.
   - **R_eng** = engagement 0–1, rated against the paper's cues: open questions, analogies, extreme cases, "predict what happens". Length and praise earn nothing.
   - A reply that asks the student for nothing (praise, a summary, a confirmation) gets Bloom 1 and engagement 0. The judge must quote the task it found, so it can't make one up.
+  - The judge rates a group's 8 replies side by side in one call, against Bloom examples from maths tutoring, once forwards and once backwards. Rated one at a time in the first smoke run, nearly every reply got Bloom 4 and engagement 7, and most groups had nothing to learn from.
   - **R_dir** = 1 if the reply says the final answer before the student has. With the default γ = 0 it is only logged.
   - Ours: words past 60 cost up to 0.1; a cut-off reply or ending the chat early costs as before.
 - Turns after the student has stated the answer aren't trained on.

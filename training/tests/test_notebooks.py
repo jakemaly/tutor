@@ -328,7 +328,8 @@ def test_simulated_student_knows_its_level():
 
 
 class Judge:
-    """A fake HeuristicEdu judge: rates the student's message, and each reply by a function."""
+    """A fake HeuristicEdu judge: rates the student's message, and a group's replies one by one
+    with a function (reply text -> rating dict)."""
 
     def __init__(self, rate_reply, student_bloom: int = 1) -> None:
         self.rate_reply, self.student_bloom, self.calls = rate_reply, student_bloom, []
@@ -338,8 +339,16 @@ class Judge:
         self.calls.append(text)
         if text.startswith("Rate one message from a high school"):
             return [json.dumps({"bloom": self.student_bloom})] * n
-        reply = text.split("The tutor's reply to rate:\n", 1)[1].split("\n\n1. task:", 1)[0]
-        return [self.rate_reply(reply)] * n
+        items = [self.rate_reply(r) for r in shown_replies(text)]
+        return [json.dumps({"replies": items})] * n
+
+
+def shown_replies(prompt: str) -> list[str]:
+    """The replies a group judge prompt shows, in the order shown."""
+    import re
+
+    block = prompt.split("The alternative replies:\n", 1)[1].split("\n\nRate every reply", 1)[0]
+    return re.split(r"(?:^|\n\n)\[Reply \d+\] ", block)[1:]
 
 
 def chat_episode(problem: Problem, *turns: str):
@@ -354,8 +363,8 @@ def chat_episode(problem: Problem, *turns: str):
     return ep
 
 
-def asks(task: str, bloom: int = 4, engagement: int = 8) -> str:
-    return json.dumps({"task": task, "bloom": bloom, "engagement": engagement})
+def asks(task: str, bloom: int = 4, engagement: int = 8) -> dict:
+    return {"task": task, "bloom": bloom, "engagement": engagement}
 
 
 def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
@@ -372,8 +381,8 @@ def test_heuristic_reward_is_cognitive_lift_plus_engagement_minus_directness():
     assert good.reward == pytest.approx(0.4 * 0.6 + 0.4 * 0.8) and not good.leaked
     assert leaky.leaked and leaky.dir == 1.0
     assert leaky.reward == pytest.approx(good.reward - 0.2)
-    # Each reply is judged on its own, and the student's message once per chat.
-    assert sum(c.startswith("Rate one reply") for c in judge.calls) == 4
+    # One call per chat for its replies, and one for the student's message.
+    assert sum(c.startswith("Rate replies") for c in judge.calls) == 4
     assert sum(c.startswith("Rate one message") for c in judge.calls) == 4
     # gamma = 0 (the paper's best): the leak is logged but not penalized.
     _, leaky0 = score_heuristic_episodes(
@@ -391,7 +400,7 @@ def test_heuristic_reply_that_asks_nothing_gets_no_credit():
     assert parse_reply(asks("Why does it work?", 6, 10), "Exactly! Great job.") == (1.0, 0.0)
     assert parse_reply(asks("Try n = 3 next", 4, 7), "Good. Now try $n = 3$ next.") == (4.0, 0.7)
     assert parse_reply(asks("paraphrased", 5, 9), "Why does that hold?") == (5.0, 0.9)
-    assert parse_reply("no json", "Why?") is None
+    assert parse_reply({"bloom": 3}, "Why?") is None
 
 
 def test_heuristic_groups_are_replies_to_the_same_chat():
@@ -410,8 +419,39 @@ def test_heuristic_groups_are_replies_to_the_same_chat():
     assert rows[2]["reward"] == pytest.approx(base - 0.1)  # 124 words: past twice max_words
     assert rows[3]["reward"] == pytest.approx(-0.2) and not rows[3]["judged"]  # ended too early
     assert rows[4]["reward"] == pytest.approx(base - 0.5)  # cut off at the token limit
-    # The judge never sees the end token.
-    assert not any(END_TOKEN in c for c in judge.calls)
+    # The judge never sees the end token, and rates the group in one call.
+    assert not any(END_TOKEN in c for c in judge.calls) and len(judge.calls) == 2
+
+
+def test_heuristic_judge_sees_the_group_in_both_orders():
+    from tutor_rl.episode import Episode, Turn
+    from tutor_rl.heuristic_reward import HeuristicConfig, ReplyContext, score_replies
+
+    ep = Episode(PROBLEM, "student", [Turn("student", "help with 6 * 7")])
+    ctx = ReplyContext(ep, 1, ["Why A?", "Why B?", "Why C?"], [False] * 3)
+
+    class FirstIsBest(Judge):  # rates by position: the reply shown first gets the top score
+        def generate(self, messages, *, n=1):
+            text = messages[-1].content
+            if not text.startswith("Rate replies"):
+                return super().generate(messages, n=n)
+            self.calls.append(text)
+            shown = shown_replies(text)
+            return [json.dumps({"replies": [asks("Why", 6 - k) for k in range(len(shown))]})]
+
+    judge = FirstIsBest(None)
+    (rows,) = score_replies([ctx], judge, HeuristicConfig(judge_samples=2), RewardConfig())
+    orders = [shown_replies(c) for c in judge.calls if c.startswith("Rate replies")]
+    assert orders == [["Why A?", "Why B?", "Why C?"], ["Why C?", "Why B?", "Why A?"]]
+    # Position bias cancels out: each reply's two places average to the middle.
+    assert [r["tutor_bloom"] for r in rows] == [5.0, 5.0, 5.0]
+
+    class Short(Judge):  # answers with too few entries
+        def generate(self, messages, *, n=1):
+            return [json.dumps({"bloom": 1, "replies": [asks("Why")]})] * n
+
+    (rows,) = score_replies([ctx], Short(None), HeuristicConfig(), RewardConfig())
+    assert not any(r["judged"] for r in rows)
 
 
 def test_heuristic_turns_after_the_student_answers_are_not_trained():

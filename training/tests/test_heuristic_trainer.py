@@ -14,6 +14,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("peft")
 
+from tests.test_notebooks import shown_replies  # noqa: E402
 from tutor_rl.config import load_config  # noqa: E402
 from tutor_rl.episode import Message, Problem  # noqa: E402
 from tutor_rl.heuristic_reward import HeuristicConfig  # noqa: E402
@@ -137,9 +138,11 @@ def test_heuristic_step_trains_on_replies_to_the_same_chat(tmp_path):
             text = messages[-1].content
             if text.startswith("Rate one message"):
                 return ['{"bloom": 1}'] * n
-            reply = text.split("The tutor's reply to rate:\n", 1)[1].split("\n\n1. task:")[0]
-            task = reply if "?" in reply else ""
-            return [json.dumps({"task": task, "bloom": 2 + len(reply) % 4, "engagement": 6})] * n
+            items = [
+                {"task": r if "?" in r else "", "bloom": 2 + len(r) % 4, "engagement": 6}
+                for r in shown_replies(text)
+            ]
+            return [json.dumps({"replies": items})] * n
 
     problems = [Problem("a", "What is 6 * 7?", "42"), Problem("b", "What is 5 * 9?", "45")]
     with pytest.raises(ValueError, match="kl_reference"):
