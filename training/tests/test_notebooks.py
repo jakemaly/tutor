@@ -454,6 +454,17 @@ def test_heuristic_judge_sees_the_group_in_both_orders():
     assert not any(r["judged"] for r in rows)
 
 
+def test_advantage_floor_keeps_near_ties_small():
+    from tutor_rl.rewards import group_advantages
+
+    near_tie = [0.30, 0.30, 0.32, 0.32]
+    assert max(group_advantages(near_tie)) == pytest.approx(0.866, abs=0.01)
+    assert max(group_advantages(near_tie, min_std=0.05)) == pytest.approx(0.2, abs=0.01)
+    # A real gap is above the floor, so it keeps its full size.
+    real = [0.1, 0.1, 0.4, 0.4]
+    assert group_advantages(real, min_std=0.05) == pytest.approx(group_advantages(real))
+
+
 def test_heuristic_turns_after_the_student_answers_are_not_trained():
     from tutor_rl.heuristic_reward import own_replies
 

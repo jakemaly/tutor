@@ -251,11 +251,16 @@ def rollout_row(episode: Episode, score: EpisodeScore) -> dict:
     return {**row, **scores}
 
 
-def group_advantages(rewards: Sequence[float], eps: float = 1e-4) -> list[float]:
-    """GRPO advantage: each reward relative to its group (same problem) mean and std."""
+def group_advantages(
+    rewards: Sequence[float], eps: float = 1e-4, min_std: float = 0.0
+) -> list[float]:
+    """GRPO advantage: each reward relative to its group (same problem) mean and std.
+
+    `min_std` floors the std, so a group whose rewards differ only by judge noise gets small
+    advantages instead of having that noise scaled up to full size."""
     mean = statistics.fmean(rewards)
     std = statistics.stdev(rewards) if len(rewards) > 1 else 0.0  # unbiased, as in TRL
-    return [(r - mean) / (std + eps) for r in rewards]
+    return [(r - mean) / (max(std, min_std) + eps) for r in rewards]
 
 
 def summarize(episodes: Sequence[Episode], scores: Sequence[EpisodeScore]) -> dict:

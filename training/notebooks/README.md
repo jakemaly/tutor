@@ -94,6 +94,7 @@ To change the subjects or the high school/university balance, edit `where` and t
   - **R_dir** = 1 if the reply says the final answer before the student has. With the default γ = 0 it is only logged.
   - Ours: words past 60 cost up to 0.1; a cut-off reply or ending the chat early costs as before.
 - Turns after the student has stated the answer aren't trained on.
+- Ours: the group's reward std is floored at 0.05 in the advantage, so replies that differ only by judge noise (0.30 vs 0.32) get small pushes rather than full-size ones.
 - KL 0.01 to the frozen SFT adapter (`kl_reference = "init"`), group 8, clip 0.2, 4 tutor turns. It starts from the SFT adapter.
 
 **The first run (v1, `tutor-heuristicedu`, Dec 12) did not beat SFT**, and its rollouts showed why. v2 fixes each of these:

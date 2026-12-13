@@ -102,6 +102,7 @@ gamma = 0.0                # directness penalty; 0 was the paper's best. Ablatio
 judge_samples = 2          # ratings averaged per reply (the judge runs at temperature 0.3)
 verbosity = 0.1            # ours: words past max_words cost up to this (the first run grew 29 -> 44 words)
 max_words = 60
+min_std = 0.05             # ours: replies scoring 0.30 vs 0.32 get small advantages, not +-0.9
 
 [train]
 problems_per_step = 4      # one dialogue each, so about 16 tutor turns per step (the paper's batch size 16)

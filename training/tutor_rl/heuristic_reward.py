@@ -105,6 +105,8 @@ class HeuristicConfig:
     # Ours: no cost up to max_words, then linearly up to `verbosity` at twice max_words.
     verbosity: float = 0.0
     max_words: int = 60
+    # Ours: floor on a group's reward std in the GRPO advantage, so near-ties stay small pushes.
+    min_std: float = 0.0
 
 
 @dataclass(frozen=True)

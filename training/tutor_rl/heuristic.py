@@ -76,7 +76,9 @@ class HeuristicTrainer(GRPOTrainer):
         samples = []
         for ctx, rows in zip(contexts, groups, strict=True):
             prompt = self.policy.prompt_ids(ctx.episode.tutor_view(ctx.context_turns))
-            for row, adv in zip(rows, group_advantages([r["reward"] for r in rows]), strict=True):
+            rewards = [r["reward"] for r in rows]
+            advantages = group_advantages(rewards, min_std=self.heuristic.min_std)
+            for row, adv in zip(rows, advantages, strict=True):
                 row["advantage"] = adv
                 completion = self.policy.completion_ids(prompt, row["reply"])
                 if completion and abs(adv) >= 1e-8:
