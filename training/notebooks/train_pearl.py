@@ -127,9 +127,11 @@ def _(hf_token, hub_org, init_override, mo, smoke, training_dir, work_root):
     _train = dict(_base.train)
     if smoke.value:
         _train.update(max_steps=3, problems_per_step=2, episodes_per_problem=4, save_steps=3)
-    cfg = replace(_base, train=_train, run_name=_base.run_name + ("-smoke" if smoke.value else ""))
-    objectives = multi_objective_config(cfg.raw["objectives"])
     init_spec = {"": _train.get("init_adapter", ""), "none": ""}.get(init_override.value.strip(), init_override.value.strip())
+    # A base-model start gets its own run (and Hub repo), so Resume never picks up the SFT-start checkpoints.
+    _suffix = ("" if init_spec else "-from-base") + ("-smoke" if smoke.value else "")
+    cfg = replace(_base, train=_train, run_name=_base.run_name + _suffix)
+    objectives = multi_objective_config(cfg.raw["objectives"])
     run_dir = Path(work_root.value) / "outputs" / cfg.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     _data = run_dir / "data"
