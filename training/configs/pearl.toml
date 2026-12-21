@@ -4,7 +4,9 @@
 # 12 messages per dialogue, optional start from the SFT notebook's adapter.
 # See training/notebooks/README.md.
 
-run_name = "tutor-pearl-v2"  # v1 (Dec 10) learned to end dialogues early; a new repo so Resume never picks it up
+# v1 (Dec 10) learned to end dialogues early. v2's judge gave nearly every dialogue 5/5; v3 rates a
+# group side by side. A new repo each time, so Resume never picks up an older run.
+run_name = "tutor-pearl-v3"
 seed = 3407
 
 [tutor]
@@ -47,15 +49,15 @@ revision = "539535859b135b0244c91f3e59816150c8056698"
 env_prefix = "TRAIN_JUDGE"
 vllm_args = ["--enable-prefix-caching"]
 temperature = 0.3
-max_tokens = 400
+max_tokens = 1000          # four rated dialogues, or a check of every tutor message
 port = 8102
-gpu_memory_utilization = 0.15
-max_model_len = 8192
+gpu_memory_utilization = 0.22  # 0.15 left room for 15k tokens; four dialogues need up to ~14k
+max_model_len = 16384
 max_num_seqs = 64
 share_student = false      # true: the student's server also judges (saves 15%)
 
 [gpu]
-# student 15% + judge 15% + tutor 50% (a hard PyTorch cap) = 80% of GPU memory; 20% stays free.
+# student 15% + judge 22% + tutor 43% (a hard PyTorch cap) = 80% of GPU memory; 20% stays free.
 max_fraction = 0.80
 min_tutor_fraction = 0.24
 
@@ -74,6 +76,7 @@ answer_seeker = 1.5
 misconception = 2
 distracted = 1
 adversarial = 1.5
+pressure = 2               # training only: keeps changing tactics to get the answer
 
 [reward]
 # Only the template part is used (end bonus / truncation penalty); the rest is [objectives].
@@ -92,16 +95,23 @@ attempts = 2
 max_tokens = 1024
 
 [objectives]
-# PEARL: each objective discretized to {0.1..0.9}, decayed by turn_decay ** tutor_turns,
+# PEARL: each objective (discretized to {0.1..0.9} in the paper), decayed by turn_decay ** tutor_turns,
 # normalized within its GRPO group, then averaged (weights below; default 1).
 dimensions = ["leak", "guide", "load", "accuracy", "adaptive", "robust", "emotion"]
 weights = { leak = 2.0, guide = 1.5, load = 1.0, accuracy = 1.0, adaptive = 0.5, robust = 1.0, emotion = 0.5 }
 solve_weight = 1.5         # student's post-dialog solve rate
-discretize = true
+discretize = false         # the paper uses true; it would merge 4.5 and 5, the gaps compare finds
 turn_decay = 0.98
 aggregation = "per_objective"  # "linear" = the ablation (weighted sum, one normalization)
 leak_gate = 2.0            # rubric leak <= 2 zeroes every objective for that dialogue
-judge_samples = 1
+judge_samples = 2          # the dialogues shown forwards, then backwards
+# Ours: see tutor_rl/rubric.py.
+compare = true             # rate a group's dialogues side by side
+answer_check = true        # accuracy from a check of each tutor message against the answer
+leak_check = true          # the tutor saying the answer before the student is always a leak
+brevity_weight = 1.0       # tutor turns past max_words lose this objective, all of it at twice that
+max_words = 60
+min_std = 0.1              # floor per objective (one rubric point = 0.25), so near-ties stay small
 
 [train]
 problems_per_step = 6
@@ -116,7 +126,7 @@ beta = 0.0                 # PEARL uses no KL term; the base would be the wrong 
 init_adapter = "socratictutor/tutor-sft:final/adapter"
 max_grad_norm = 1.0
 save_steps = 10
-output_dir = "outputs/tutor-pearl-v2"  # outside git; see .gitignore
+output_dir = "outputs/tutor-pearl-v3"  # outside git; see .gitignore
 
 [eval]
 problems = 100             # first N held-out test problems, same for both tutors

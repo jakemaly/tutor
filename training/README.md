@@ -47,7 +47,7 @@ Run the `smoke` config once before `molab`. Checkpoints, metrics, chat logs and 
 - **Tutor:** bf16 LoRA r=32 on Qwen3.5-9B. Unsloth advises against QLoRA for this family.
 - **Plain transformers + PEFT, not Unsloth or TRL.** Qwen3.5 is a hybrid Gated DeltaNet model that Unsloth's fast inference doesn't cover, and TRL's GRPO trainer is single-turn. Each tutor turn becomes its own sample with the exact sampled tokens, and every turn in a dialogue shares that dialogue's advantage.
 - **KL** (β = 0.001) is measured against the base model by switching the adapter off, so no second copy of the model is needed.
-- **GPU memory:** the student and judge vLLM servers take 15% each, and the tutor is hard-capped at 50%, so 20% stays free. Generation batches are sized by tokens, so long dialogues don't run out of memory.
+- **GPU memory:** the student and judge vLLM servers take 15% each, and the tutor is hard-capped at 50%, so 20% stays free (PEARL: judge 22%, tutor 43%). Generation batches are sized by tokens, so long dialogues don't run out of memory.
 - **vLLM** runs in its own venv (`vllm==0.32.0`) and is stopped as a whole process group, so no GPU memory is left behind.
 
 ## Run the tests

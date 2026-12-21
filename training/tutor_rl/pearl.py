@@ -48,7 +48,9 @@ class PearlTrainer(GRPOTrainer):
         self.objectives = objectives
 
     def score(self, episodes, group):
-        scores = score_rubric_episodes(episodes, self.judge, self.objectives, self.cfg.reward)
+        scores = score_rubric_episodes(
+            episodes, self.judge, self.objectives, self.cfg.reward, group
+        )
         return scores, multi_objective_advantages(scores, group, self.objectives)
 
     def extra_metrics(self, scores) -> dict:

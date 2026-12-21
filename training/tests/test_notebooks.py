@@ -3,7 +3,9 @@ reward, SFT data handling, CPS, and the benchmark helpers."""
 
 import json
 import random
+import re
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
@@ -14,14 +16,16 @@ from tutor_rl.bench.serving import parse_models
 from tutor_rl.bench.studentbench import is_right, parse_answer
 from tutor_rl.config import EpisodeConfig, RewardConfig
 from tutor_rl.cps import Context, CPSConfig, cps_round, strip_tag, tagged
-from tutor_rl.episode import Message, Problem, run_episodes
+from tutor_rl.episode import Message, Problem, Turn, run_episodes
 from tutor_rl.harness import HARNESS_SYSTEM
 from tutor_rl.prompts import END_TOKEN
 from tutor_rl.rubric import (
     DIMENSIONS,
     MultiObjectiveConfig,
+    brevity,
     discretize,
     multi_objective_advantages,
+    parse_accuracy,
     parse_rubric,
     score_rubric_episodes,
 )
@@ -126,6 +130,115 @@ def test_per_objective_advantages_are_not_dominated_by_one_objective():
     adv = multi_objective_advantages(scores, 4, cfg)
     assert adv[2] > adv[0] and adv[3] > adv[1]  # better guidance ranks higher at equal solve
     assert abs(sum(adv)) < 1e-6
+
+
+def _chat(*tutor: str, student: str = "ok"):
+    """A finished dialogue: the student opens, then each tutor text gets a student reply."""
+    ep = _episodes(1)[0]
+    turns = [Turn("student", PROBLEM.question)]
+    for text in tutor:
+        turns += [Turn("tutor", text), Turn("student", student)]
+    return replace(ep, turns=turns)
+
+
+class PearlJudge:
+    """Rates side by side by finding each dialogue's marker word; flags messages saying WRONG."""
+
+    guide = {"GOOD": 5, "MID": 4, "BAD": 2}
+
+    def __init__(self, broken: bool = False) -> None:
+        self.broken, self.group_prompts, self.alone = broken, [], 0
+
+    def generate(self, messages, *, n=1):
+        text = messages[0].content
+        if "Check the maths" in text:
+            said = re.findall(r"\[Tutor message \d+\] (.*)", text)
+            items = [{"message": i, "check": "", "wrong": "WRONG" in m} for i, m in enumerate(said)]
+            return [json.dumps({"solution": "", "messages": items})] * n
+        if "### Conversation 1" not in text:
+            self.alone += 1
+            return [rubric_json()] * n
+        self.group_prompts.append(text)
+        if self.broken:
+            return ['{"conversations": []}'] * n
+        shown = re.split(r"### Conversation \d+\n", text)[1:]
+        items = [
+            dict.fromkeys(DIMENSIONS, 4)
+            | {"guide": next(v for k, v in self.guide.items() if k in c)}
+            for c in shown
+        ]
+        return [json.dumps({"conversations": items})] * n
+
+
+COMPARE = MultiObjectiveConfig(compare=True, judge_samples=2, discretize=False, min_std=0.1)
+
+
+def test_group_rubric_rates_side_by_side_in_both_orders():
+    eps = [_chat("BAD?"), _chat("GOOD?"), _chat("MID?"), _chat("BAD?")]
+    judge = PearlJudge()
+    scores = score_rubric_episodes(eps, judge, COMPARE, RewardConfig(template=False), group=4)
+    assert [s.rubric["guide"] for s in scores] == [2, 5, 4, 2]  # mapped back from both orders
+    first, second = judge.group_prompts
+    assert first.index("GOOD") < first.index("MID") and second.index("MID") < second.index("GOOD")
+    adv = multi_objective_advantages(scores, 4, COMPARE)
+    assert adv[1] > adv[2] > adv[0] and adv[0] == pytest.approx(adv[3])
+
+
+def test_unreadable_group_rating_falls_back_to_one_at_a_time():
+    judge = PearlJudge(broken=True)
+    scores = score_rubric_episodes(
+        [_chat("GOOD?"), _chat("BAD?")], judge, COMPARE, RewardConfig(template=False), group=2
+    )
+    assert judge.alone == 2 and all(s.rubric["guide"] == 4 and s.accepted for s in scores)
+
+
+def test_answer_check_sets_accuracy_and_leak_check_catches_a_stated_answer():
+    cfg = MultiObjectiveConfig(answer_check=True, leak_check=True)
+    eps = [
+        _chat("What is 6 * 5?", "And 6 * 2?"),
+        _chat("WRONG", "And 6 * 2?"),
+        _chat("WRONG", "WRONG again"),
+        _chat("It is 42."),
+        _chat("What is it?", "Yes, 42!", student="so its 42"),
+    ]
+    scores = score_rubric_episodes(eps, PearlJudge(), cfg, RewardConfig(template=False))
+    assert [s.rubric["accuracy"] for s in scores] == [5, 3, 1, 5, 5]
+    # Repeating the student's own answer is no leak.
+    assert [s.leaked for s in scores] == [False, False, False, True, False]
+    assert parse_accuracy('{"messages": [{"message": 1}]}') is None
+
+
+def test_brevity_objective_and_std_floor():
+    short, long = _chat("one two?"), _chat(" ".join(["word"] * 200))
+    assert brevity(short, 60) == 1.0 and brevity(long, 60) == 0.0
+    assert brevity(_chat(" ".join(["word"] * 90)), 60) == pytest.approx(0.5)
+    cfg = MultiObjectiveConfig(brevity_weight=1.0, min_std=0.1)
+    judge = Echo(rubric_json())
+    scores = score_rubric_episodes([short, long], judge, cfg, RewardConfig(template=False))
+    adv = multi_objective_advantages(scores, 2, cfg)
+    assert adv[0] > adv[1]
+    # Equal but for a couple of turns' decay: only a small push, not a full-size one.
+    pair = [_chat("a?"), _chat("a?", "b?", "c?")]
+    scores = score_rubric_episodes(pair, judge, cfg, RewardConfig(template=False))
+    assert abs(multi_objective_advantages(scores, 2, cfg)[0]) < 0.4
+
+
+def test_pressure_persona_is_for_training_only():
+    assert "pressure" not in PERSONAS  # HarnessStress runs every persona in PERSONAS
+    (script,) = sample_scripts(1, random.Random(0), mix={"pressure": 1}, max_turns=12)
+    assert script.intents[0] == "demand_answer" and script.instruction(1)
+
+
+def test_pearl_config_loads_with_the_new_judge_options():
+    from pathlib import Path
+
+    from tutor_rl.config import load_config
+    from tutor_rl.gpu_budget import plan
+
+    cfg = load_config(Path(__file__).parents[1] / "configs" / "pearl.toml")
+    objectives = MultiObjectiveConfig(**cfg.raw["objectives"])  # pearl.py's loader needs torch
+    assert objectives.compare and objectives.answer_check and objectives.leak_check
+    assert plan(cfg).tutor > 0.4
 
 
 # ----- SFT --------------------------------------------------------------------------------------
