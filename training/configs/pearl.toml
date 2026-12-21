@@ -43,21 +43,23 @@ max_model_len = 8192
 max_num_seqs = 64
 
 [judge]
-# Leak and helpfulness judge, as in the paper (Qwen2.5-14B-Instruct, 4-bit AWQ).
-model = "Qwen/Qwen2.5-14B-Instruct-AWQ"
-revision = "539535859b135b0244c91f3e59816150c8056698"
+# Not the paper's Qwen2.5-14B: on the 24 dialogues of the Dec 21 smoke run it caught 3 of 9 with
+# wrong maths, this one 6 of 9. Thinking caught 7, but takes 16 min per step instead of 2.
+model = "Qwen/Qwen3.6-27B-FP8"
+revision = "a56219b8202864dc6d3e565be5ff1eea01f54cb4"
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
 env_prefix = "TRAIN_JUDGE"
-vllm_args = ["--enable-prefix-caching"]
+vllm_args = ["--enable-prefix-caching", "--limit-mm-per-prompt", '{"image": 0, "video": 0}']  # text only
 temperature = 0.3
-max_tokens = 1000          # four rated dialogues, or a check of every tutor message
+max_tokens = 3000          # four rated dialogues, or a check of every tutor message (1500 cut some)
 port = 8102
-gpu_memory_utilization = 0.22  # 0.15 left room for 15k tokens; four dialogues need up to ~14k
-max_model_len = 16384
+gpu_memory_utilization = 0.38  # ~29 GB of weights
+max_model_len = 24576      # four dialogues need up to ~14k, plus the reply
 max_num_seqs = 64
-share_student = false      # true: the student's server also judges (saves 15%)
+share_student = false      # true: the student's server also judges (saves 38%)
 
 [gpu]
-# student 15% + judge 22% + tutor 43% (a hard PyTorch cap) = 80% of GPU memory; 20% stays free.
+# student 15% + judge 38% + tutor 27% (a hard PyTorch cap) = 80% of GPU memory; 20% stays free.
 max_fraction = 0.80
 min_tutor_fraction = 0.24
 

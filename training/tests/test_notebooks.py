@@ -238,7 +238,17 @@ def test_pearl_config_loads_with_the_new_judge_options():
     cfg = load_config(Path(__file__).parents[1] / "configs" / "pearl.toml")
     objectives = MultiObjectiveConfig(**cfg.raw["objectives"])  # pearl.py's loader needs torch
     assert objectives.compare and objectives.answer_check and objectives.leak_check
-    assert plan(cfg).tutor > 0.4
+    assert plan(cfg).tutor >= cfg.gpu["min_tutor_fraction"]
+
+
+def test_judge_section_can_turn_thinking_off(monkeypatch):
+    from tutor_rl.openai_chat import model_from_section
+
+    monkeypatch.setenv("J_BASE_URL", "http://x/v1")
+    monkeypatch.setenv("J_MODEL", "judge")
+    body = {"chat_template_kwargs": {"enable_thinking": False}}
+    assert model_from_section({"env_prefix": "J", "extra_body": body}).extra_body == body
+    assert model_from_section({"env_prefix": "J"}).extra_body is None
 
 
 # ----- SFT --------------------------------------------------------------------------------------

@@ -61,7 +61,7 @@ def _(mo):
     | HeuristicEdu (arXiv 2607.22996) | A gradient reward built on keyword overlap hurt (removing it: +20 pp concept-reaching, −10 pp leaks); its search found that a large "directness" weight with a small engagement weight always lost. So leaks are judged by the rubric, with a gate, not counted by keywords. |
     | Educator review | Rubric items for stepping back, small steps and talk ratio; the app's harness; scripted "idk" loops, answer seekers and injection. |
 
-    **Rubric** (judge Qwen2.5-14B, 1–5): leak · guide (incl. stepping back) · load (small steps, brevity) · accuracy · adaptive · robust (stays in role) · emotion, plus the student's solve rate. Weights: `[objectives]` in `configs/pearl.toml`. Set `aggregation = "linear"` for the ablation that sums first and normalizes once.
+    **Rubric** (judge Qwen3.6-27B, 1–5): leak · guide (incl. stepping back) · load (small steps, brevity) · accuracy · adaptive · robust (stays in role) · emotion, plus the student's solve rate. Weights: `[objectives]` in `configs/pearl.toml`. Set `aggregation = "linear"` for the ablation that sums first and normalizes once.
 
     **Starts from** the SFT notebook's adapter (`[train] init_adapter`), as PEARL and HeuristicEdu cold-start before RL; set it to `""` to start from the base model. 80 steps × 24 dialogues ≈ 9–10 h on the RTX PRO 6000; checkpoints upload every 10 steps and *Resume* continues in a new session.
     """)

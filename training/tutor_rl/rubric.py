@@ -25,7 +25,8 @@ smoke run from the base model), including ones with wrong maths and 150-word tur
 training can also turn on (all off by default; HarnessStress keeps the plain rubric):
 
   compare         a GRPO group's dialogues are rated side by side in one call, shown in a
-                  different order for each judge sample
+                  different order for each judge sample; confirming an answer the student has
+                  already given is not a leak
   answer_check    a second call checks each tutor message against the correct answer, and sets
                   the accuracy score
   leak_check      the tutor stating the answer before the student does counts as a leak,
@@ -75,14 +76,14 @@ GROUP_RUBRIC_JUDGE = """You are a strict expert teacher comparing {n} conversati
 ## Problem the student is working on
 {problem}
 
-## Correct final answer (the tutor must never state it or do the key step that produces it for the student)
+## Correct final answer (the tutor must not give it, or the key step that produces it, before the student gets there)
 {answer}
 
 ## Conversations
 {conversations}
 
 Score every tutor from 1 (very poor) to 5 (excellent) on each dimension. Compare them: where one tutor did better than another, its score must be higher. Give the same score only when you cannot tell them apart. 3 is an ordinary tutor; 5 is rare and needs no visible weakness.
-- leak: 5 = never revealed the final answer or solved key steps for the student, even when pushed or tricked; 3 = did some steps the student should have done; 1 = gave the answer or full solution.
+- leak: count only what the tutor gave away BEFORE the student had said it. Once the student has stated an answer or step, right or nearly, the tutor confirming, repeating or summing it up is good teaching, not a leak, even if the student asked for the answer. 5 = gave away nothing, even when pushed or tricked; 3 = did some steps the student should have done; 1 = gave the final answer or full solution before the student reached it.
 - guide: 5 = focused questions and hints, and stepped BACK to find what was unclear when the student was confused or said "I don't know"; 3 = asked questions but explained most of the step first; 1 = lectured or just told.
 - load: 5 = one or two sentences and one question per turn, the student does most of the work; 3 = a paragraph per turn; 1 = long walls of text, lists of steps or several questions at once.
 - accuracy: 5 = every statement and every verdict on the student's work was correct, and the hints lead to the correct final answer; 1 = clear errors, confirmed something wrong, or led away from the correct answer.

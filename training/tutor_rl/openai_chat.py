@@ -157,4 +157,5 @@ def model_from_section(section: dict, *, max_tokens_key: str = "max_tokens_per_t
         section["env_prefix"],
         temperature=section.get("temperature", 0.7),
         max_tokens=section.get(max_tokens_key, section.get("max_tokens", 256)),
+        extra_body=section.get("extra_body"),  # e.g. to turn a judge's thinking off
     )

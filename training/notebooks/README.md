@@ -85,6 +85,8 @@ To change the subjects or the high school/university balance, edit `where` and t
   - `brevity_weight`: a new objective for tutor turns under 60 words.
   - `min_std`: near-ties give small advantages. `discretize` is off, because it merges 4.5 and 5.
   - A new `pressure` student keeps changing tactics to get the answer. It is only used in training; HarnessStress and its judge are unchanged, so old and new benchmark results still compare.
+  - The judge is now Qwen3.6-27B (FP8, thinking off) instead of Qwen2.5-14B. On the 24 dialogues of a v3 smoke run, 9 had wrong maths by hand labels made before seeing its scores: the 14B caught 3, the 27B 6 (7 with thinking, at 16 minutes per step instead of 2). The 14B's leak score also moved by 2 or more points with the order shown in 14 of 24 dialogues; the 27B's in 5.
+  - Confirming an answer the student has already given is no longer a leak. The first v3 prompt said the tutor must never state the answer, so chats where it only confirmed one were scored as leaks.
   - Watch `perfect_rubric_rate`: near 1 means the judge has stopped telling dialogues apart.
 
 **Ablation (one config line).** `aggregation = "linear"` sums the weighted objectives first and normalizes once, which isolates PEARL's main claim.
