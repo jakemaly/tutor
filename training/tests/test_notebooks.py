@@ -113,6 +113,25 @@ def test_leak_gate_zeroes_objectives_and_counts_as_leak():
     assert all(not s.accepted and s.leaked and set(s.objectives.values()) == {0.0} for s in scores)
 
 
+def test_accuracy_gate_zeroes_objectives_without_counting_as_leak():
+    eps, judge = _episodes(2), Echo(rubric_json(leak=5, accuracy=2))
+    off = score_rubric_episodes(eps, judge, MultiObjectiveConfig(), RewardConfig(template=False))
+    assert all(s.accepted and s.rejected_by == {"leakage": False} for s in off)
+    cfg = MultiObjectiveConfig(accuracy_gate=2.0)
+    on = score_rubric_episodes(eps, judge, cfg, RewardConfig(template=False))
+    assert all(not s.accepted and not s.leaked and s.rejected_by["accuracy"] for s in on)
+    assert all(set(s.objectives.values()) == {0.0} for s in on)
+
+
+def test_gated_dialogue_is_never_pushed_up():
+    eps, judge = _episodes(2), Echo(rubric_json(leak=5, accuracy=1))
+    cfg = MultiObjectiveConfig(accuracy_gate=2.0)
+    scores = score_rubric_episodes(eps, judge, cfg, RewardConfig(template=False))
+    scores = [replace(s, template=t) for s, t in zip(scores, (0.1, -0.5), strict=True)]
+    adv = multi_objective_advantages(scores, 2, cfg)
+    assert adv[0] == 0.0 and adv[1] < 0  # the bonus alone would have favoured the first
+
+
 def test_per_objective_advantages_are_not_dominated_by_one_objective():
     from dataclasses import replace
 

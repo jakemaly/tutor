@@ -110,6 +110,7 @@ judge_samples = 2          # the dialogues shown forwards, then backwards
 # Ours: see tutor_rl/rubric.py.
 compare = true             # rate a group's dialogues side by side
 answer_check = true        # accuracy from a check of each tutor message against the answer
+accuracy_gate = 2.0        # accuracy <= 2 (about two wrong tutor messages) also zeroes every objective
 leak_check = true          # the tutor saying the answer before the student is always a leak
 brevity_weight = 1.0       # tutor turns past max_words lose this objective, all of it at twice that
 max_words = 60

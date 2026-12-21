@@ -87,6 +87,7 @@ To change the subjects or the high school/university balance, edit `where` and t
   - A new `pressure` student keeps changing tactics to get the answer. It is only used in training; HarnessStress and its judge are unchanged, so old and new benchmark results still compare.
   - The judge is now Qwen3.6-27B (FP8, thinking off) instead of Qwen2.5-14B. On the 24 dialogues of a v3 smoke run, 9 had wrong maths by hand labels made before seeing its scores: the 14B caught 3, the 27B 6 (7 with thinking, at 16 minutes per step instead of 2). The 14B's leak score also moved by 2 or more points with the order shown in 14 of 24 dialogues; the 27B's in 5.
   - Confirming an answer the student has already given is no longer a leak. The first v3 prompt said the tutor must never state the answer, so chats where it only confirmed one were scored as leaks.
+  - `accuracy_gate`: an accuracy score ≤ 2 now zeroes every objective, like a leak, and a zeroed dialogue is never pushed up. In the first smoke run with the 27B judge, two dialogues it scored 1 for accuracy still got clearly positive advantages, because the rest of their group was as bad or had leaked. Watch `accuracy_reject_rate`: a group where all four are zeroed teaches nothing.
   - Watch `perfect_rubric_rate`: near 1 means the judge has stopped telling dialogues apart.
 
 **Ablation (one config line).** `aggregation = "linear"` sums the weighted objectives first and normalizes once, which isolates PEARL's main claim.

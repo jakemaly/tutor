@@ -31,6 +31,8 @@ training can also turn on (all off by default; HarnessStress keeps the plain rub
                   the accuracy score
   leak_check      the tutor stating the answer before the student does counts as a leak,
                   whatever the judge says
+  accuracy_gate   wrong maths zeroes every objective, like a leak: weighting accuracy more is not
+                  enough, because a wrong dialogue can still be the best of a bad group
   brevity_weight  one more objective: tutor words past `max_words` per turn
   min_std         floor on each objective's std within a group, so near-ties stay small pushes
 """
@@ -324,6 +326,7 @@ class MultiObjectiveConfig:
     compare: bool = False
     answer_check: bool = False
     leak_check: bool = False
+    accuracy_gate: float = 0.0  # rubric accuracy <= this zeroes every objective (0 = off)
     brevity_weight: float = 0.0
     max_words: int = 60
     min_std: float = 0.0
@@ -362,7 +365,10 @@ def score_rubric_episodes(
             rubric = rubric | {"leak": 1.0}
         r_sol = solve_rate(ep.final_attempts, ep.problem.answer)
         obj = objectives(ep, rubric, r_sol, cfg)
-        gated = cfg.leak_gate > 0 and rubric["leak"] <= cfg.leak_gate
+        rejected = {"leakage": cfg.leak_gate > 0 and rubric["leak"] <= cfg.leak_gate}
+        if cfg.accuracy_gate > 0:
+            rejected["accuracy"] = rubric["accuracy"] <= cfg.accuracy_gate
+        gated = any(rejected.values())
         if gated:
             obj = dict.fromkeys(obj, 0.0)
         total_w = sum(cfg.weight(k) for k in obj) or 1.0
@@ -374,7 +380,7 @@ def score_rubric_episodes(
                 solve_rate=r_sol,
                 accepted=not gated,
                 template=r_templ,
-                rejected_by={"leakage": gated},
+                rejected_by=rejected,
                 judge_outputs=outputs,
                 rubric=rubric,
                 objectives=obj,
@@ -387,7 +393,8 @@ def score_rubric_episodes(
 def multi_objective_advantages(
     scores: Sequence[RubricScore], group: int, cfg: MultiObjectiveConfig
 ) -> list[float]:
-    """GRPO advantages from several objectives (see module docstring)."""
+    """GRPO advantages from several objectives (see module docstring). A gated dialogue's is
+    capped at 0: in a group where every dialogue is gated, the template term could favour one."""
     adv: list[float] = []
     for g in range(0, len(scores), group):
         chunk = scores[g : g + group]
@@ -410,7 +417,7 @@ def multi_objective_advantages(
             sum((cfg.weight(k) if k != "template" else 1.0) * per[k][i] for k in per) / total_w
             for i in range(len(chunk))
         ]
-    return adv
+    return [a if s.accepted else min(a, 0.0) for a, s in zip(adv, scores, strict=True)]
 
 
 def rubric_summary(scores: Sequence[RubricScore]) -> dict[str, float]:
