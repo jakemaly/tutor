@@ -5,8 +5,9 @@
 # the SFT model, 4 tutor turns). See training/notebooks/README.md and tutor_rl/heuristic_reward.py.
 # v2 (Dec 13): the first run (tutor-heuristicedu) compared whole dialogues and its judge rewarded
 # replies that ask nothing; see the README.
+# v3 (Dec 21): gamma = 0.2, for the run from the base model: with no SFT, nothing else stops leaks.
 
-run_name = "tutor-heuristicedu-v2"
+run_name = "tutor-heuristicedu-v3"
 seed = 3407
 
 [tutor]
@@ -98,7 +99,7 @@ max_tokens = 1024
 # HeuristicEdu eq. 1, per tutor reply; each group is 8 replies to the same chat.
 alpha = 0.4                # cognitive lift: (Bloom of the reply - Bloom of the student's message) / 5
 beta = 0.4                 # engagement: judged 0-10 against the paper's cues (open questions, analogies, ...)
-gamma = 0.0                # directness penalty; 0 was the paper's best. Ablation: 0.2 (its "Full" variant)
+gamma = 0.2                # directness penalty: the paper's "Full" variant (0 was its best, but it starts from SFT)
 judge_samples = 2          # ratings averaged per reply (the judge runs at temperature 0.3)
 verbosity = 0.1            # ours: words past max_words cost up to this (the first run grew 29 -> 44 words)
 max_words = 60

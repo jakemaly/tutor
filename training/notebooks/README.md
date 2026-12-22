@@ -24,8 +24,8 @@ eval_molab: test any of them on the benchmarks
 | Config | [`sft.toml`](../configs/sft.toml) | [`pearl.toml`](../configs/pearl.toml) | [`heuristicedu.toml`](../configs/heuristicedu.toml) | [`adatutor.toml`](../configs/adatutor.toml) |
 | Papers | PEARL's and HeuristicEdu's SFT cold start, educator review | PEARL (2605.29582), PedagogicalRL (EMNLP 2025) | HeuristicEdu (2607.22996) | AdaTutor (2610.34659) |
 | Starts from | base | SFT adapter | SFT adapter | base |
-| Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor reply, 8 replies to the same chat: Bloom-level lift + engagement − answer-first penalty (γ = 0 by default) | Which teaching strategy makes the simulated student succeed |
-| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v3` (earlier: `tutor-pearl`, `tutor-pearl-v2`) | `socratictutor/tutor-heuristicedu-v2` (v1: `tutor-heuristicedu`) | `socratictutor/tutor-adatutor` |
+| Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor reply, 8 replies to the same chat: Bloom-level lift + engagement − answer-first penalty (γ = 0.2 in v3; the paper's best is 0) | Which teaching strategy makes the simulated student succeed |
+| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v3` (earlier: `tutor-pearl`, `tutor-pearl-v2`) | `socratictutor/tutor-heuristicedu-v3-from-base` (γ = 0.2; earlier: `tutor-heuristicedu`, `tutor-heuristicedu-v2`) | `socratictutor/tutor-adatutor` |
 | Time (RTX PRO 6000) | ~4 h data + ~1.5 h SFT | ~9–10 h (80 steps) | ~3 h (80 steps) | ~3–4 h data + ~1 h SFT |
 
 **Order:** run the SFT notebook first. The PEARL and HeuristicEdu notebooks both load its adapter from the Hub (`[train] init_adapter`), so after that they can run in either order, or at the same time in two molab sessions.
@@ -121,7 +121,7 @@ On the benchmarks, v1 kept SFT's general scores but leaked more under pressure (
 
 **Watch for.** `asks_nothing_rate`, `reply_words` and `kl` in training. Nothing in the γ = 0 reward stops leaks: the paper relies on SFT and on Bloom (a reply that does the step for the student asks for little), so watch `r_dir` too.
 
-**Ablation (one config line).** `gamma = 0.2` in `[heuristic]` is the paper's "Full" variant.
+**γ.** The config now uses `gamma = 0.2`, the paper's "Full" variant, because v3 starts from the base model without SFT. Set `gamma = 0.0` for the paper's best setting.
 
 ## AdaTutor notebook: strategy selection (CPS), on hold
 
