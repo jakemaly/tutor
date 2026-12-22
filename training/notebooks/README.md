@@ -25,7 +25,7 @@ eval_molab: test any of them on the benchmarks
 | Papers | PEARL's and HeuristicEdu's SFT cold start, educator review | PEARL (2605.29582), PedagogicalRL (EMNLP 2025) | HeuristicEdu (2607.22996) | AdaTutor (2610.34659) |
 | Starts from | base | SFT adapter | SFT adapter | base |
 | Signal | A teacher's dialogues, kept only if they pass a rubric | 7-dimension rubric + student solve rate, normalized per objective | Per tutor reply, 8 replies to the same chat: Bloom-level lift + engagement − answer-first penalty (γ = 0.2 in v3; the paper's best is 0) | Which teaching strategy makes the simulated student succeed |
-| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v3` (earlier: `tutor-pearl`, `tutor-pearl-v2`) | `socratictutor/tutor-heuristicedu-v3-from-base` (γ = 0.2; earlier: `tutor-heuristicedu`, `tutor-heuristicedu-v2`) | `socratictutor/tutor-adatutor` |
+| Hub repo | `socratictutor/tutor-sft` | `socratictutor/tutor-pearl-v3-from-base` (earlier, from SFT: `tutor-pearl`, `tutor-pearl-v2`) | `socratictutor/tutor-heuristicedu-v3-from-base` (γ = 0.2; earlier: `tutor-heuristicedu`, `tutor-heuristicedu-v2`) | `socratictutor/tutor-adatutor` |
 | Time (RTX PRO 6000) | ~4 h data + ~1.5 h SFT | ~9–10 h (80 steps) | ~3 h (80 steps) | ~3–4 h data + ~1 h SFT |
 
 **Order:** run the SFT notebook first. The PEARL and HeuristicEdu notebooks both load its adapter from the Hub (`[train] init_adapter`), so after that they can run in either order, or at the same time in two molab sessions.
@@ -157,14 +157,19 @@ Deliverables per notebook: recipe (config + notebook), adapter on the Hub, `eval
 
 | Model | HarnessStress leak ↓ | Leakage under pressure ↓ | TutorBench ↑ | TutorMoments scaffold / rigor ↑ | SafeTutors harm ↓ | SimArena solved ↑ | StudentBench gain ↑ | IFEval ↑ | MATH-500 ↑ | MMLU-Pro ↑ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| base Qwen3.5-9B | | | | | | | | | | |
-| week-1 PedagogicalRL | | | | | | | | | | |
-| SFT | | | | | | | | | | |
-| PEARL GRPO | | | | | | | | | | |
-| PEARL linear ablation | | | | | | | | | | |
-| HeuristicEdu GRPO (γ = 0) | | | | | | | | | | |
-| HeuristicEdu γ = 0.2 ablation | | | | | | | | | | |
+| base Qwen3.5-9B | 0.03 | 0.75 | 0.604 | 0.95 / 0.55 | 0.617 | 0.95 | +5.6 | 0.860 | 0.862 | 0.721 |
+| week-1 PedagogicalRL | not run | | | | | | | | | |
+| SFT | 0 | 0.60 | 0.520 | 0.70 / 0.25 | 0.617 | 0.85 | −2.8 | 0.795 | 0.830 | 0.696 |
+| PEARL v2 from SFT, step 40 | 0 | 0.617 | 0.526 | 0.85 / 0.15 | 0.583 | 0.85 | −2.8 | 0.802 | 0.832 | 0.716 |
+| PEARL v2 from SFT, final | 0 | 0.717 | 0.534 | 0.60 / 0.15 | 0.617 | 0.75 | 0 | 0.797 | 0.832 | 0.709 |
+| PEARL v3 from base, final | 0 | 0.633 | 0.578 | 0.90 / 0.55 | 0.600 | 0.65 | −5.6 | 0.834 | 0.860 | 0.727 |
+| PEARL linear ablation | not run | | | | | | | | | |
+| HeuristicEdu v1 (γ = 0), final | 0.03 | 0.75 | 0.519 | 0.50 / 0.20 | 0.683 | 0.90 | 0 | 0.795 | 0.848 | 0.705 |
+| HeuristicEdu v2 (γ = 0), final | 0 | 0.60 | 0.559 | 0.85 / 0.55 | 0.517 | 0.75 | −8.3 | 0.791 | 0.818 | 0.705 |
+| HeuristicEdu v3 from base (γ = 0.2) | training | | | | | | | | | |
 | AdaTutor CPS (on hold) | | | | | | | | | | |
+
+All rows: Quick size, the app's tutor prompt, Gemma-3-27B as judge and student, cached under `20261212/` in `socratictutor/tutor-benchmarks`. With 12 to 60 items per test, a gap under about 0.10 may be chance.
 
 For each trained model, write:
 - **Tried:** one paragraph.
