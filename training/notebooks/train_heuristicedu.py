@@ -134,6 +134,8 @@ def _(hf_token, hub_org, init_override, mo, smoke, training_dir, work_root):
     init_spec = {"": _train.get("init_adapter", ""), "none": ""}.get(init_override.value.strip(), init_override.value.strip())
     # A base-model start gets its own run (and Hub repo), so Resume never picks up the SFT-start checkpoints.
     _suffix = ("" if init_spec else "-from-base") + ("-smoke" if smoke.value else "")
+    if not init_spec:  # a fresh LoRA starts at the base model, so the base is the KL anchor
+        _train["kl_reference"] = "base"
     cfg = replace(_base, train=_train, run_name=_base.run_name + _suffix)
     heuristic = heuristic_config(cfg.raw["heuristic"])
     run_dir = Path(work_root.value) / "outputs" / cfg.run_name
