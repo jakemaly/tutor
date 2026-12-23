@@ -1,0 +1,44 @@
+{
+  "description": "Synthetic conversation shared by #80 (attempts), #81 (feedback) and #82 (export). Replay the steps in order: B regenerates A under the same prompt context, the student stops C, then edits the question for D.",
+  "notice_version": "synthetic-notice-v1",
+  "steps": [
+    {
+      "attempt_id": "attempt-a",
+      "parent_message_id": "question-1",
+      "assistant_message_id": "reply-a",
+      "question": "I am stuck on 3x + 4 = 19. Give me a hint.",
+      "reply": "The answer is x = 5.",
+      "status": "completed"
+    },
+    {
+      "attempt_id": "attempt-b",
+      "parent_message_id": "question-1",
+      "assistant_message_id": "reply-b",
+      "regenerated_from_message_id": "reply-a",
+      "question": "I am stuck on 3x + 4 = 19. Give me a hint.",
+      "reply": "Which operation would undo the +4 on the left?",
+      "status": "completed"
+    },
+    {
+      "attempt_id": "attempt-c",
+      "parent_message_id": "question-1",
+      "assistant_message_id": "reply-c",
+      "regenerated_from_message_id": "reply-b",
+      "question": "I am stuck on 3x + 4 = 19. Give me a hint.",
+      "reply": "Start by looking at both sides of the equation.",
+      "status": "cancelled"
+    },
+    {
+      "attempt_id": "attempt-d",
+      "parent_message_id": "question-1-edited",
+      "assistant_message_id": "reply-d",
+      "question": "I am stuck on 3x + 4 = 22. Give me a hint.",
+      "reply": "What happens if you subtract 4 from both sides?",
+      "status": "completed"
+    }
+  ],
+  "feedback": [
+    { "attempt_id": "attempt-a", "rating": "down", "reason": "Gave away the answer" },
+    { "attempt_id": "attempt-b", "rating": "up", "reason": null }
+  ]
+}

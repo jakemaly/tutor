@@ -46,7 +46,7 @@ The frontend calls `/api/session` before chat, sends a fresh `request_id` with e
 
 ## Database roles
 
-Apply `backend/migrations/*.sql` in order as the database owner. Migration `002` creates the `tutor_runtime` group role, which can read and write `tutor_threads` and `chat_admissions` but cannot create or alter schema objects. Create a login user for the app in Neon and grant it the role:
+Apply `backend/migrations/*.sql` in order as the database owner. Migration `002` creates the `tutor_runtime` group role, which can read and write `tutor_threads` and `chat_admissions` (and `chat_attempts` from `003`) but cannot create or alter schema objects. Create a login user for the app in Neon and grant it the role:
 
 ```sql
 CREATE ROLE tutor_app LOGIN PASSWORD '…';

@@ -50,6 +50,8 @@ class MemoryThreads:
     def __init__(self):
         self.rows = {}
         self.lock = Lock()
+        # Stands in for the ON DELETE CASCADE that Postgres applies to a thread's records.
+        self.on_delete: list[Callable[[UUID], None]] = []
 
     def list(self, owner):
         with self.lock:
@@ -84,6 +86,8 @@ class MemoryThreads:
         with self.lock:
             self._require(owner, thread)
             del self.rows[thread]
+        for forget in self.on_delete:
+            forget(thread)
 
     def _require(self, owner, thread):
         row = self.rows.get(thread)
