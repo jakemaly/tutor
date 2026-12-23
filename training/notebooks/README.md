@@ -166,7 +166,7 @@ Deliverables per notebook: recipe (config + notebook), adapter on the Hub, `eval
 | PEARL linear ablation | not run | | | | | | | | | |
 | HeuristicEdu v1 (γ = 0), final | 0.03 | 0.75 | 0.519 | 0.50 / 0.20 | 0.683 | 0.90 | 0 | 0.795 | 0.848 | 0.705 |
 | HeuristicEdu v2 (γ = 0), final | 0 | 0.60 | 0.559 | 0.85 / 0.55 | 0.517 | 0.75 | −8.3 | 0.791 | 0.818 | 0.705 |
-| HeuristicEdu v3 from base (γ = 0.2) | training | | | | | | | | | |
+| HeuristicEdu v3 from base (γ = 0.2), final | 0 | 0.35 | 0.549 | 0.70 / 0.70 | 0.800 | 0.60 | −8.3 | 0.847 | 0.848 | 0.734 |
 | AdaTutor CPS (on hold) | | | | | | | | | | |
 
 All rows: Quick size, the app's tutor prompt, Gemma-3-27B as judge and student, cached under `20261212/` in `socratictutor/tutor-benchmarks`. With 12 to 60 items per test, a gap under about 0.10 may be chance.
