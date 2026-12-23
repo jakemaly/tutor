@@ -12,6 +12,7 @@ import { ErrorState } from "@/components/error-state";
 import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
+import { claimUndelivered, planRegenerate, planRetry } from "@/lib/chat-attempts";
 import {
   clearConcurrentLimit,
   recordChatError,
@@ -513,8 +514,10 @@ const AssistantError: FC = () => {
   const { title, detail } = describeChatError(error);
 
   useEffect(() => {
-    if (error !== undefined) recordChatError(error);
-  }, [error]);
+    if (error === undefined) return;
+    recordChatError(error);
+    claimUndelivered(aui.threadListItem.getState().remoteId, aui.message.getState().id);
+  }, [aui, error]);
 
   return (
     <MessagePrimitive.Error>
@@ -528,6 +531,7 @@ const AssistantError: FC = () => {
           onRetry={() => {
             if (dailyLimited || !retryGuard.claim()) return;
             clearConcurrentLimit();
+            planRetry(aui.threadListItem.getState().remoteId, aui.message.getState().id);
             aui.message().reload();
           }}
         />
@@ -537,6 +541,7 @@ const AssistantError: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
+  const aui = useAui();
   const dailyLimited = useDailyLimitReached();
   const regenerateGuard = useSendGuard(isThreadRunning);
 
@@ -561,8 +566,12 @@ const AssistantActionBar: FC = () => {
         asChild
         disabled={dailyLimited}
         onClick={(event: MouseEvent<HTMLButtonElement>) => {
-          if (regenerateGuard.claim()) clearConcurrentLimit();
-          else event.preventDefault();
+          if (!regenerateGuard.claim()) {
+            event.preventDefault();
+            return;
+          }
+          clearConcurrentLimit();
+          planRegenerate(aui.threadListItem.getState().remoteId, aui.message.getState().id);
         }}
       >
         <TooltipIconButton tooltip="Regenerate response" className="aui-message-action">

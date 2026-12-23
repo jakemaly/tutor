@@ -3,6 +3,7 @@
 # asyncio preserves cancellation so a browser Stop can reach the model request.
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -51,10 +52,20 @@ from app.attachment_store import (
     MemoryAttachments,
     UnavailableAttachments,
 )
-from app.compaction import compact_messages
+from app.attempts import (
+    AttemptStore,
+    MemoryAttempts,
+    NewAttempt,
+    PostgresAttempts,
+    VisibleReply,
+    digest,
+    prompt_context_id,
+    recorded_messages,
+)
+from app.compaction import HANDOFF_PROMPT, compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
-from app.graph import create_graph, is_tool_call_rejection
+from app.graph import build_tutor_prompt, create_graph, is_tool_call_rejection
 from app.guest import GuestSessions, VerifiedOwner
 from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
@@ -105,7 +116,12 @@ class ChatRequest(BaseModel):
     thread_id: UUID | None = None
     unstable_assistantMessageId: str | None = None
     # Client-generated per Send/Regenerate and reused on retry so a retry is admitted only once.
+    # It is also the attempt ID in the training record (#80).
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    # The message this reply answers, sent by assistant-ui.
+    parentId: str | None = None
+    # Set by Regenerate to the reply being replaced.
+    regenerated_from_message_id: str | None = None
 
 
 def _limit_response(decision: Decision) -> JSONResponse:
@@ -165,6 +181,26 @@ def _message_text(message: dict[str, Any]) -> str:
     raise HTTPException(status_code=422, detail="Only text messages are supported.")
 
 
+def _without_run_stub(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the empty assistant message assistant-ui appends before sending a new user turn."""
+    if messages and messages[-1].get("role") == "assistant":
+        if not _message_text(messages[-1]).strip():
+            return messages[:-1]
+    return list(messages)
+
+
+def _source_refs(sources: dict[str, UploadedSource]) -> list[dict[str, str]]:
+    """Identify the files sent in a chat without copying their bytes or names."""
+    return [
+        {
+            "id": source_id,
+            "media_type": source.media_type,
+            "sha256": hashlib.sha256(source.data).hexdigest(),
+        }
+        for source_id, source in sorted(sources.items())
+    ]
+
+
 def _messages_for_graph(
     messages: list[dict[str, Any]],
     sources: dict[str, UploadedSource] | None = None,
@@ -172,11 +208,7 @@ def _messages_for_graph(
     """Convert frontend messages to LangChain messages, dropping an empty run stub."""
     sources = sources or {}
     citation_labels = _citation_labels(sources)
-    relevant = list(messages)
-    if relevant and relevant[-1].get("role") == "assistant":
-        # assistant-ui appends an empty assistant message before sending a new user turn.
-        if not _message_text(relevant[-1]).strip():
-            relevant.pop()
+    relevant = _without_run_stub(messages)
 
     result: list[BaseMessage] = []
     for message in relevant:
@@ -540,6 +572,7 @@ async def _stream_graph(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     on_text=None,
+    visible: VisibleReply | None = None,
 ) -> str:
     """Forward cited answer text and tool status, keeping skill text and file bytes server-side."""
     calls: dict[str, tuple[str, Any]] = {}
@@ -549,12 +582,17 @@ async def _stream_graph(
     ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
     web_sources: dict[str, dict[str, str]] = {}
 
+    def show(text: str) -> None:
+        if visible is not None:
+            visible.text.append(text)
+        controller.append_text(text)
+
     def append_text(text: str, final: bool = False) -> None:
         nonlocal pending
         if not allowed_ids and not web_sources:
             if text and on_text:
                 on_text()
-            controller.append_text(text)
+            show(text)
             return
         pending += text
         while (segment := _next_citation_segment(pending, final=final)) is not None:
@@ -567,7 +605,7 @@ async def _stream_graph(
                 )
             if complete and on_text:
                 on_text()
-            controller.append_text(complete)
+            show(complete)
 
     try:
         async for mode, payload in graph.astream(
@@ -596,6 +634,8 @@ async def _stream_graph(
                                         else call["args"]
                                     )
                                     tool.append_args_text(json.dumps(args))
+                                    if visible is not None:
+                                        visible.tools.append({"name": call["name"], "args": args})
                                     calls[call["id"]] = (call["name"], tool)
                         elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
                             name, tool = calls.pop(message.tool_call_id)
@@ -621,7 +661,7 @@ async def _stream_graph(
                                 _finish_tool(name, tool, message.artifact, failed)
         append_text("", final=True)
         if cited_links:
-            controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
+            show("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
     finally:
         # A failed or cancelled run must not leave a tool card spinning forever.
         for name, tool in calls.values():
@@ -650,6 +690,7 @@ def create_app(
     artifacts: ArtifactBackend | None = None,
     attachment_store: AttachmentStore | None = None,
     admissions: AdmissionStore | None = None,
+    attempts: AttemptStore | None = None,
 ) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
@@ -674,6 +715,22 @@ def create_app(
         if app_settings.database_url
         else MemoryThreads()
     )
+    if attempts is None:
+        attempts = (
+            PostgresAttempts(app_settings.database_url.get_secret_value())
+            if app_settings.database_url
+            else MemoryAttempts(threads)
+        )
+    app.state.attempts = attempts
+    # Changes whenever the tutor or compaction instructions, or the compaction limits, change.
+    prompt_revision = digest(
+        [
+            build_tutor_prompt(app_settings),
+            HANDOFF_PROMPT,
+            app_settings.context_budget_tokens,
+            app_settings.compaction_keep_recent,
+        ]
+    )[:16]
     if attachment_store is not None:
         attachments = attachment_store
     elif (
@@ -920,6 +977,48 @@ def create_app(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
 
+        # The original inputs are recorded, not the request-scoped compaction summary (#45).
+        # A request without a saved chat has no conversation to reconstruct.
+        record_messages = recorded_messages(_without_run_stub(request.messages))
+        source_refs = _source_refs(sources)
+
+        async def start_attempt(trace_id: str | None) -> int | None:
+            """Record the attempt; a storage failure is logged and never blocks the reply."""
+            if request.thread_id is None:
+                return None
+            attempt = NewAttempt(
+                owner=owner,
+                attempt_id=request_id,
+                thread_id=request.thread_id,
+                parent_message_id=request.parentId,
+                assistant_message_id=request.unstable_assistantMessageId,
+                prompt_context_id=prompt_context_id(
+                    request.thread_id, prompt_revision, record_messages, source_refs
+                ),
+                input_messages=record_messages,
+                source_refs=source_refs,
+                model=app_settings.llm_model,
+                model_revision=app_settings.llm_model_revision,
+                prompt_revision=prompt_revision,
+                notice_version=app_settings.data_use_notice_version,
+                trace_id=trace_id,
+            )
+            try:
+                return await run_in_threadpool(
+                    attempts.start, attempt, request.regenerated_from_message_id
+                )
+            except Exception as error:
+                logger.error("Could not record chat attempt (%s)", type(error).__name__)
+                return None
+
+        async def finish_attempt(tries: int | None, status: str, visible: VisibleReply) -> None:
+            if tries is None:
+                return
+            try:
+                await run_in_threadpool(attempts.finish, owner, request_id, tries, status, visible)
+            except Exception as error:
+                logger.error("Could not finish chat attempt (%s)", type(error).__name__)
+
         request_token = uuid4().hex
 
         async def run(controller: RunController) -> None:
@@ -930,6 +1029,9 @@ def create_app(
             )
             first_text_ms = None
             outcome = "completed"
+            reply_completed = False
+            attempt_try: int | None = None
+            visible = VisibleReply()
 
             def saw_text():
                 nonlocal first_text_ms
@@ -938,6 +1040,7 @@ def create_app(
 
             with chat_turn(tracer, request.thread_id) as span:
                 try:
+                    attempt_try = await start_attempt(getattr(span, "trace_id", None))
                     async with asyncio.timeout(app_settings.chat_max_runtime_s):
                         # Summarize older turns when over budget; the transcript is unchanged.
                         graph_messages = await compact_messages(
@@ -950,7 +1053,9 @@ def create_app(
                             sources,
                             allowed_source_ids,
                             saw_text,
+                            visible,
                         )
+                        reply_completed = not controller.is_cancelled
                         if controller.is_cancelled:
                             outcome = "cancelled"
                         elif app_settings.suggested_prompts_enabled:
@@ -977,7 +1082,14 @@ def create_app(
                     )
                 finally:
                     app.state.model_requests.pop(request_token, None)
-                    await release()
+                    try:
+                        # A stop or timeout during the follow-up prompts leaves the reply whole.
+                        # Finish before releasing the slot, so a retry cannot start first.
+                        await finish_attempt(
+                            attempt_try, "completed" if reply_completed else outcome, visible
+                        )
+                    finally:
+                        await release()
                     if span:
                         metadata = {
                             "outcome": outcome,

@@ -73,6 +73,13 @@ raw URLs: the app renders the links from your markers. Example of a correctly ci
 sentence: Python 3.15.2 is the latest release. [[web:ab12cd34]]"""  # noqa: E501
 
 
+def build_tutor_prompt(settings: Settings | None = None) -> str:
+    """Return the full system prompt sent to the model with these settings."""
+    if settings is not None and settings.searxng_url:
+        return BASE_SYSTEM_PROMPT + WEB_SEARCH_PROMPT
+    return BASE_SYSTEM_PROMPT
+
+
 def create_graph(
     model: BaseChatModel,
     settings: Settings | None = None,
@@ -87,7 +94,7 @@ def create_graph(
         make_present_study_elements(),
         make_present_html_preview(),
     ]
-    system_prompt = BASE_SYSTEM_PROMPT
+    system_prompt = build_tutor_prompt(settings)
     if settings is not None and settings.searxng_url:
         tools.insert(
             0,
@@ -98,7 +105,6 @@ def create_graph(
                 max_calls=settings.web_max_calls_per_answer,
             ),
         )
-        system_prompt += WEB_SEARCH_PROMPT
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]

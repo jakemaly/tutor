@@ -17,6 +17,7 @@ class Settings(BaseSettings):
 
     llm_base_url: str | None = None  # Chat Completions API base URL.
     llm_model: str | None = None  # Provider's model or deployment name.
+    llm_model_revision: str | None = None  # Recorded with each reply, e.g. an adapter commit.
     llm_api_key: SecretStr | None = None  # Optional when the endpoint needs no auth.
 
     searxng_url: str = ""  #
@@ -54,6 +55,10 @@ class Settings(BaseSettings):
     guest_session_secret: SecretStr | None = None
     # A credential must be renewed through /api/session this often before it can start chat.
     guest_session_ttl_s: int = Field(default=30 * 24 * 60 * 60, ge=60)
+
+    # Version of the trial data-use notice shown to guests. Leave unset until the app shows one:
+    # chats recorded without a version are never eligible for export.
+    data_use_notice_version: str | None = None
 
     @property
     def model_configured(self) -> bool:

@@ -25,6 +25,7 @@ Open <http://localhost:5173>. Health check: <http://localhost:8000/api/health>.
 
 To add tutor skills or preview the exact model system prompt, see [Authoring tutor skills](docs/skills.md).
 Chat usage limits and database roles are described in [Chat abuse limits](docs/abuse-limits.md).
+What the server records for training and evaluation is described in [Training and evaluation record](docs/training-record.md).
 
 ```sh
 npm run build

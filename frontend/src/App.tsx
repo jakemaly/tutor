@@ -26,6 +26,7 @@ import {
   SavedThreadHistoryAdapter,
   SavedThreadListAdapter,
 } from "@/lib/saved-threads";
+import { noteRequestError, noteResponse, takeAttempt } from "@/lib/chat-attempts";
 import { recordChatResponse } from "@/lib/chat-limits";
 import {
   SidebarInset,
@@ -75,19 +76,22 @@ export default function App() {
         body: async () => {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
-          return {
-            thread_id: (await aui.threadListItem.initialize()).remoteId,
-            // Fresh per Send/Regenerate so the server admits each attempt once (#84).
-            request_id: newRequestId(),
-          };
+          const threadId = (await aui.threadListItem.initialize()).remoteId;
+          // Fresh per Send/Regenerate so the server admits (#84) and records (#80) each attempt
+          // once; a network retry sends the same ID again.
+          return { thread_id: threadId, ...takeAttempt(threadId) };
         },
+        // Message IDs let the server's record name the messages in each branch (#80).
+        sendExtraMessageFields: true,
         adapters: { attachments: attachmentAdapter },
         onResponse: async (response) => {
           if (response.ok) setError(null);
           // A missing or expired credential: renew it before the guest presses Retry.
           if (response.status === 401) resetGuest();
+          noteResponse(aui.threadListItem.getState().remoteId, response.status);
           await recordChatResponse(response);
         },
+        onError: (cause) => noteRequestError(aui.threadListItem.getState().remoteId, cause),
         // Chat failures (including 429 limits) are shown in the message's error popup, not here.
       });
     },
@@ -237,13 +241,6 @@ function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNew
       </button>
     </header>
   );
-}
-
-function newRequestId(): string {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  // randomUUID needs a secure context; LAN development over plain HTTP falls back here.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function useSavedRuntimeAdapters() {
