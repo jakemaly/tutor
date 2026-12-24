@@ -2,6 +2,8 @@
 
 Consolidated from `feature/tutor-training-notebooks` (`c701b61`) and the `socratictutor/tutor-benchmarks` (`20261212/harness/`) transcripts and HF logs.
 
+> For full metrics, verbatim transcript excerpts, exact file/line bug citations, training curves, and paper references, see [`AUDIT_DETAILS.md`](AUDIT_DETAILS.md).
+
 ## Why the runs didn't beat base
 
 1. **Eval bugs hid wins and penalized Socratic models**
