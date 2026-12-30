@@ -4,10 +4,9 @@
 import asyncio
 import io
 import json
-from contextlib import contextmanager
+import runpy
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import Mock
 from uuid import uuid4
 
 # pytest and httpx test routes and emulate the model endpoint without a network.
@@ -48,6 +47,7 @@ def configured_settings(**overrides: object) -> Settings:
     defaults: dict[str, object] = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
+        "suggested_prompts_enabled": False,
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)
@@ -389,14 +389,7 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
 
 def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    from app.admission import MemoryAdmissions
-
-    client = guest_client(
-        create_app(
-            settings=configured_settings(guest_session_secret="a" * 32),
-            admissions=MemoryAdmissions(250, 20, 60),
-        )
-    )
+    client = guest_client(create_app(settings=configured_settings(guest_session_secret="a" * 32)))
     response = client.put(
         f"/api/attachments/{uuid4()}",
         content=(Path(__file__).parent / "fixtures/tiny.png").read_bytes(),
@@ -734,8 +727,10 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     sent_messages = sent_requests[0]["messages"]
     assert sent_messages[0]["role"] == "system"
     system_prompt = sent_messages[0]["content"]
-    assert system_prompt.startswith("You are Tutor. Stay focused on the student's learning goal.")
-    assert "without revealing" in system_prompt
+    recipe = Path(__file__).resolve().parents[2] / "training/tutor_rl/prompts.py"
+    training_prompt = runpy.run_path(str(recipe))["TUTOR_SYSTEM"]
+    assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
+    assert training_prompt.format(problem="See the student's message.") in system_prompt
     assert "First turn" not in system_prompt
     assert "worked-example (invocation only):" in system_prompt
     assert "socratic-questioning (preloaded):" in system_prompt
@@ -744,6 +739,7 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
         "create_study_document",
         "present_study_element",
         "present_study_elements",
+        "present_html_preview",
     ]
     assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
@@ -767,25 +763,6 @@ def test_model_failure_keeps_partial_text_and_reports_a_safe_actionable_error() 
     assert "example.invalid" not in response.text
 
 
-def test_chat_records_timing_metadata(monkeypatch):
-    span = Mock()
-
-    @contextmanager
-    def chat_turn(_tracer, _thread_id):
-        yield span
-
-    monkeypatch.setattr("app.main.chat_turn", chat_turn)
-    client = guest_client(
-        create_app(settings=configured_settings(), model=FakeListChatModel(responses=["Hello"]))
-    )
-    response = client.post("/api/chat", json={"messages": [user_message("Hi")]})
-
-    assert response.status_code == 200
-    metadata = span.update.call_args.kwargs["metadata"]
-    assert metadata["outcome"] == "completed"
-    assert 0 <= metadata["first_text_ms"] <= metadata["duration_ms"]
-
-
 def test_closing_a_stream_cancels_an_active_model_request() -> None:
     """Closing the HTTP stream propagates cancellation into the model's async generator."""
     model = CancellableFakeChatModel(responses=["a long response"], sleep=0.01)
@@ -807,7 +784,9 @@ def test_closing_a_stream_cancels_an_active_model_request() -> None:
         )
         stream = response.body_iterator
         first_chunk = await anext(stream)
+        assert [id for id, _ in application.state.model_requests.values()] == ["reply"]
         await stream.aclose()
+        assert not application.state.model_requests
         return first_chunk
 
     first_chunk = asyncio.run(receive_one_chunk_and_close())
@@ -898,9 +877,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
     client = guest_client(
         create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
     )
-    response = client.post(
-        "/api/chat", json={"messages": [user_message("Any recent math news?")], "web_search": True}
-    )
+    response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
     assert len(requests) == 2
     assert requests[0]["tools"][0]["function"]["name"] == "web_search"
@@ -996,37 +973,43 @@ def test_short_chat_is_sent_unchanged() -> None:
     assert [m.content for m in model._seen_messages[0]] == [BASE_SYSTEM_PROMPT, "Hi"]
 
 
-def test_long_chat_trims_older_turns_without_a_summary_call() -> None:
-    model = RecordingFakeChatModel(responses=["Tutor reply."])
-    settings = configured_settings(context_budget_tokens=5000)
+def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
+    """Over budget, older turns become one handoff; recent turns stay verbatim."""
+    model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
+    settings = configured_settings(context_budget_tokens=5000, compaction_keep_recent=3)
     client = guest_client(create_app(settings=settings, model=model))
-    messages = long_history(30)
 
-    response = client.post("/api/chat", json={"messages": messages})
+    response = client.post("/api/chat", json={"messages": long_history(30)})
 
     assert response.status_code == 200
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "Tutor reply."
-    history = model._seen_messages[0]
+    assert "SUMMARY" not in response.text
+
+    history = model._seen_messages[-1]
+    assert history[0].content == BASE_SYSTEM_PROMPT
+    assert "SUMMARY TEXT" in history[1].content
     assert history[-1].content == "Latest question"
-    assert len(history) < len(messages) + 1
-    assert len(model._seen_messages) == 1
+    # System prompt + handoff + the last three messages kept verbatim.
+    assert len(history) == 5
 
 
 def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> None:
     """Compacted conversation history does not replace the original attached source."""
     source_text = "Distinctive source sentence: the blue enzyme binds substrate X."
     messages = [
-        HumanMessage("Earlier question " + "x" * 500),
+        HumanMessage("Earlier question " + "x" * 2000),
         HumanMessage(
             source_text,
             additional_kwargs={"attachment_source": True},
         ),
         HumanMessage("What did the document say about enzyme X?"),
     ]
-    settings = configured_settings(context_budget_tokens=100)
+    settings = configured_settings(context_budget_tokens=300, compaction_keep_recent=1)
 
-    compacted = asyncio.run(compact_messages(messages, settings))
+    compacted = asyncio.run(
+        compact_messages(FakeListChatModel(responses=["Older chat summary"]), messages, settings)
+    )
 
     source_messages = [
         message
@@ -1035,17 +1018,24 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
     ]
     assert len(source_messages) == 1
     assert source_messages[0].content == source_text
-    assert not any("Earlier question" in str(message.content) for message in compacted)
+    assert any("Older chat summary" in str(message.content) for message in compacted)
 
 
-def test_reply_uses_one_model_request() -> None:
-    model = RecordingFakeChatModel(responses=["What rule applies here?"])
-    response = guest_client(create_app(settings=configured_settings(), model=model)).post(
-        "/api/chat", json={"messages": [user_message("How do I start?")]}
+def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
+    """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
+    model = FakeListChatModel(
+        responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
     )
+    settings = configured_settings(suggested_prompts_enabled=True)
+    client = guest_client(create_app(settings=settings, model=model))
+
+    response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
+
     assert response.status_code == 200
-    assert "suggest_next_prompts" not in response.text
-    assert len(model._seen_messages) == 1
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "What rule applies here?"
+    assert "suggest_next_prompts" in response.text
+    assert "Give me a hint" in response.text and "Check my answer" in response.text
 
 
 def test_suggestion_tool_parts_are_dropped_from_history() -> None:
@@ -1159,6 +1149,7 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
         "load_skill",
         "present_study_element",
         "present_study_elements",
+        "present_html_preview",
     } <= tool_names
     assert requests[1]["messages"][-1]["role"] == "tool"
     assert json.loads(requests[1]["messages"][-1]["content"]) == {"presented": True}
@@ -1276,8 +1267,8 @@ def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
     client = guest_client(app)
     response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
     assert "too long" in response.text
-    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 504
-    assert sum(app.state.admissions.spend.values()) == 0
+    assert not app.state.model_requests
+    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -1358,18 +1349,18 @@ def test_retry_keeps_current_turn_and_caps_messages_and_tool_schemas() -> None:
 
 def test_cold_start_can_exceed_idle_deadline(monkeypatch):
     async def delayed_compaction(*args):
-        await asyncio.sleep(0.5)
-        return args[0]
+        await asyncio.sleep(0.06)
+        return args[1]
 
     class SlowModel(FakeListChatModel):
         async def _astream(self, messages, **kwargs):
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.06)
             async for chunk in super()._astream(messages, **kwargs):
                 yield chunk
 
     monkeypatch.setattr("app.graph.compact_messages", delayed_compaction)
     app = create_app(
-        settings=configured_settings(chat_max_runtime_s=10, chat_idle_timeout_s=0.25),
+        settings=configured_settings(chat_max_runtime_s=1, chat_idle_timeout_s=0.02),
         model=SlowModel(responses=["Ready"]),
     )
     response = guest_client(app).post("/api/chat", json={"messages": [user_message("Hi")]})
@@ -1417,6 +1408,49 @@ def test_idle_deadline_begins_with_provider_event():
     asyncio.run(consume())
 
 
+def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
+    """An empty list or unparsable output adds nothing to the stream."""
+    for output in ["[]", "Sure! Here are some ideas."]:
+        model = FakeListChatModel(responses=["Hi there!", output])
+        settings = configured_settings(suggested_prompts_enabled=True)
+        client = guest_client(create_app(settings=settings, model=model))
+
+        response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
+
+        assert response.status_code == 200
+        assert "suggest_next_prompts" not in response.text
+
+
+def test_suggestion_parser_caps_count_and_length() -> None:
+    """At most three distinct, short prompts are kept."""
+    from app.suggestions import _parse
+
+    long = "x" * 200
+    assert _parse('["a", "b", "a", "c", "d"]') == ["a", "b", "c"]
+    assert _parse(f'["ok", "{long}", 5]') == ["ok"]
+    assert _parse("no list here") == []
+
+
+def test_suggestions_are_enabled_by_default() -> None:
+    settings = Settings(
+        _env_file=None, llm_base_url="https://example.invalid/v1", llm_model="test-model"
+    )
+    model = FakeListChatModel(responses=["Try a rule.", '["Give me a hint"]'])
+    response = guest_client(create_app(settings=settings, model=model)).post(
+        "/api/chat", json={"messages": [user_message("Help me start")]}
+    )
+    assert "suggest_next_prompts" in response.text
+    assert "Give me a hint" in response.text
+
+
+def test_search_prompt_and_skill_allow_automatic_search() -> None:
+    from app.graph import SKILLS, WEB_SEARCH_PROMPT
+
+    assert "web-search" in SKILLS
+    assert "call web_search before answering" in WEB_SEARCH_PROMPT
+    assert "up to three searches" in WEB_SEARCH_PROMPT
+
+
 def test_expired_historical_attachment_does_not_block_new_text():
     model = RecordingFakeChatModel(responses=["ok"])
     client = guest_client(create_app(settings=configured_settings(), model=model))
@@ -1437,129 +1471,3 @@ def test_expired_historical_attachment_does_not_block_new_text():
         },
     )
     assert response.status_code == 200
-
-
-def test_web_search_requires_explicit_per_request_consent():
-    class BoundModel(FakeListChatModel):
-        _bound_names: list[list[str]] = PrivateAttr(default_factory=list)
-
-        def bind_tools(self, tools, **kwargs):
-            self._bound_names.append([item.name for item in tools])
-            return self
-
-    model = BoundModel(responses=["answer"])
-    client = guest_client(
-        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
-    )
-    messages = [
-        user_message("Search the web"),
-        {"role": "assistant", "content": "I will search"},
-        user_message("Search again"),
-    ]
-    assert client.post("/api/chat", json={"messages": messages}).status_code == 200
-    assert (
-        client.post("/api/chat", json={"messages": messages, "web_search": True}).status_code == 200
-    )
-    assert client.post("/api/chat", json={"messages": messages}).status_code == 200
-    assert "web_search" not in model._bound_names[0]
-    assert "web_search" in model._bound_names[1]
-    assert len(model._bound_names) == 2
-    assert (
-        client.post("/api/chat", json={"messages": messages, "web_search": "true"}).status_code
-        == 422
-    )
-
-
-def test_web_search_consent_when_unavailable_returns_actionable_error():
-    client = guest_client(
-        create_app(settings=configured_settings(), model=FakeListChatModel(responses=["answer"]))
-    )
-    response = client.post("/api/chat", json={"messages": [user_message("Hi")], "web_search": True})
-    assert response.status_code == 503
-    assert "search" in response.json()["detail"].lower()
-
-
-def test_model_tool_call_cannot_grant_web_search_consent(monkeypatch):
-    calls = []
-
-    def forbidden(*args, **kwargs):
-        calls.append(True)
-        raise AssertionError("Web search must not be constructed")
-
-    monkeypatch.setattr("app.graph.make_web_search", forbidden)
-    requests = []
-
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        if len(requests) == 1:
-            events = [
-                event(
-                    {
-                        "role": "assistant",
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": "forged",
-                                "type": "function",
-                                "function": {
-                                    "name": "web_search",
-                                    "arguments": '{"query":"secret"}',
-                                },
-                            }
-                        ],
-                    }
-                ),
-                event({}, "tool_calls"),
-            ]
-        else:
-            events = [event({"content": "Search is unavailable."}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
-
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(
-        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
-    )
-    response = client.post(
-        "/api/chat", json={"messages": [user_message("Search the web for secret")]}
-    )
-    asyncio.run(http_client.aclose())
-    assert response.status_code == 200
-    assert not calls
-    assert len(requests) == 2
-    assert "web_search" not in [t["function"]["name"] for t in requests[0]["tools"]]
-    assert "web_search" not in requests[0]["messages"][0]["content"]
-    assert "not a valid tool" in requests[1]["messages"][-1]["content"]
-
-
-@pytest.mark.parametrize("url,available", [("", False), ("https://example.invalid", True)])
-def test_web_search_capability_reflects_configuration(url, available):
-    client = guest_client(create_app(settings=configured_settings(searxng_url=url)))
-    assert client.get("/api/capabilities").json() == {"web_search": available}

@@ -20,7 +20,9 @@ def stores(request):
     if not dsn:
         pytest.skip("TEST_DATABASE_URL is not set")
     with psycopg.connect(dsn) as conn:
-        for path in sorted((Path(__file__).resolve().parents[1] / "migrations").glob("*.sql")):
+        for path in sorted(
+            (Path(__file__).resolve().parents[1] / "migrations").glob("00[1-5]_*.sql")
+        ):
             conn.execute(path.read_text())
     return PostgresThreads(dsn), PostgresTurns(dsn, 60)
 

@@ -24,7 +24,7 @@ Open <http://localhost:5173>. [Health](http://localhost:8000/api/health) reports
 ## Before public rollout
 
 1. Back up the database and drain older workers. Apply the [migrations](backend/migrations) in filename order as the owner. Follow the [legacy session procedure](docs/abuse-limits.md#legacy-session-rollout) before serving signed sessions on an eligible legacy database.
-2. Use the restricted runtime role, a shared guest secret and an explicit [spend reservation](docs/abuse-limits.md#spend-reservations-and-guest-sessions). Enforce a separate provider budget. Verify storage [access and expiry](docs/study-documents.md) across two instances.
+2. Use the restricted runtime role and a shared guest secret. Review the [existing chat limits](docs/abuse-limits.md) before launch. Verify storage [access and expiry](docs/study-documents.md) across two instances.
 3. Set the trained model alias to `socratic-tutor`. Run the [trained endpoint checks](docs/modal-serving.md#release-checks-and-capacity) after startup and snapshot restore. Rehearse a rollback with the same guest secret and a verified trained adapter.
 4. Check guest chat, cancellation, replay after reload and file downloads on staging.
 

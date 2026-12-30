@@ -19,12 +19,12 @@ Create a folder and a UTF-8 `SKILL.md` with YAML frontmatter and Markdown instru
 ```markdown
 ---
 name: worked-example
-description: Teach a concept using a different worked example.
+description: Give a complete step-by-step solution when a student explicitly requests one.
 preload: false
 ---
 # Worked example
 
-Explain each step of the example. Leave the active problem for the learner.
+Explain each step and why it follows. Check the result against the original problem.
 ```
 
 The `name` must match the folder name. Use a short description that tells the model when
@@ -48,7 +48,7 @@ System message:
   Skill selection instructions
   <loaded_skill name="socratic-questioning">full instructions</loaded_skill>
 
-User: Can you show me a similar example?
+User: Please give me a complete worked solution ...
 Assistant tool call: load_skill(name="worked-example")
 Tool result: <loaded_skill name="worked-example">full instructions</loaded_skill>
 Assistant: Setup ... Steps ... Check ...
@@ -59,8 +59,17 @@ model for its answer. The tool only accepts discovered catalog names; it does no
 arbitrary model-supplied paths or execute scripts. Unknown names return a recoverable tool
 error. The model can answer directly when no new skill is needed.
 
-`present_study_element` displays one validated flashcard or practice question.
-`present_study_elements` displays a deck. Older chats show saved HTML previews as plain text.
+The graph also exposes a small allowlist of UI tools. `present_study_element` accepts one
+validated flashcard or practice question, while `present_study_elements` creates a bounded
+navigable deck. Practice answers are graded inline without adding another chat turn.
+`present_html_preview` is bounded and rendered with Safe Content Frame so generated HTML
+runs outside the application's DOM and origin.
+
+The chat shows `Loading skill: <name>` followed by `Loaded skill: <name>`, or
+`Skill not loaded: <name>` if the call fails or is interrupted. Only the name and load
+status reach the browser; full instructions stay on the server. Study-element tool calls
+render as native interactive cards or a grouped deck, while HTML preview tool calls use
+Safe Content Frame.
 
 Loaded instructions remain in model context during the current request. The chat retains
 the visible tool trace, but the backend strips display-only tool calls/results from

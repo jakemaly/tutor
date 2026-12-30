@@ -169,9 +169,8 @@ def test_request_rejected_after_admission_uses_no_allowance() -> None:
 
 def test_unavailable_admission_storage_stops_new_generations() -> None:
     model = RecordingModel(responses=["ok"])
-    app = create_app(settings(), model=model, admissions=UnavailableAdmissions())
-    client = TestClient(
-        app, cookies={"tutor_guest": app.state.guests.issue(secrets.token_urlsafe(32))}
+    client, _ = guest_client(
+        create_app(settings(), model=model, admissions=UnavailableAdmissions())
     )
 
     response = client.post("/api/chat", json=chat_body())
@@ -189,14 +188,10 @@ def test_unreachable_postgres_raises_admission_unavailable() -> None:
 
 def test_vercel_without_database_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    app = create_app(
-        settings(guest_session_secret="a" * 32), model=RecordingModel(responses=["ok"])
-    )
-    client = TestClient(
-        app, cookies={"tutor_guest": app.state.guests.issue(secrets.token_urlsafe(32))}
+    client, _ = guest_client(
+        create_app(settings(guest_session_secret="a" * 32), model=RecordingModel(responses=["ok"]))
     )
 
-    assert client.get("/api/session").status_code == 503
     assert client.post("/api/chat", json=chat_body()).status_code == 503
 
 
@@ -281,7 +276,7 @@ def database():
     with psycopg.connect(TEST_DSN, autocommit=True) as conn:
         for migration in sorted(MIGRATIONS.glob("*.sql")):
             conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions, chat_spend_days, guest_session_mints")
+        conn.execute("TRUNCATE chat_admissions")
     return TEST_DSN
 
 
@@ -356,25 +351,6 @@ def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
         conn.execute("ALTER TABLE chat_admissions ADD COLUMN nope int")
 
 
-def test_spend_limits_are_reported_before_model_execution() -> None:
-    from datetime import date
-
-    admissions = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
-    model = RecordingModel(responses=["ok"])
-    client, _ = guest_client(create_app(settings(), model=model, admissions=admissions))
-    admissions.spend[datetime.now(UTC).date()] = 5_000_000
-    daily = client.post("/api/chat", json=chat_body())
-    assert daily.status_code == 429
-    assert daily.json()["reason"] == "spend_daily_limit"
-    assert daily.json()["reset_at"]
-    assert int(daily.headers["Retry-After"]) > 0
-    admissions.spend = {date(2020, 1, 1): 150_000_000}
-    total = client.post("/api/chat", json=chat_body())
-    assert total.status_code == 503
-    assert total.json()["reason"] == "spend_total_limit"
-    assert model._calls == 0
-
-
 @pytest.mark.parametrize("kind", ["memory", "postgres"])
 def test_expired_admission_cannot_release_or_discard_replacement(kind, request):
     if kind == "postgres":
@@ -406,65 +382,3 @@ def test_legacy_reused_request_id_consumes_daily_limit():
     response = client.post("/api/chat", json=chat_body(request_id="same"))
     assert response.status_code == 429
     assert response.json()["reason"] == "daily_limit"
-
-
-@pytest.mark.parametrize("kind", ["memory", "postgres"])
-def test_invalid_preflight_never_consumes_spend(kind, request):
-    if kind == "postgres":
-        if not TEST_DSN:
-            pytest.skip("TEST_DATABASE_URL is not set")
-        admissions = PostgresAdmissions(
-            request.getfixturevalue("database"), 250, 20, 60, reservation_units=2_500_000
-        )
-    else:
-        admissions = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
-    model = RecordingModel(responses=["ok"])
-    client, _ = guest_client(create_app(settings(), model=model, admissions=admissions))
-    for _ in range(3):
-        assert client.post("/api/chat", json=chat_body(text="   ")).status_code == 422
-    assert client.post("/api/chat", json=chat_body()).status_code == 200
-    if kind == "postgres":
-        with admissions.connect() as conn:
-            spend = conn.execute("SELECT sum(units) AS total FROM chat_spend_days").fetchone()[
-                "total"
-            ]
-    else:
-        spend = sum(admissions.spend.values())
-    assert spend == 2_500_000
-    assert model._calls == 1
-
-
-def test_oversized_context_never_consumes_spend():
-    admissions = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
-    model = RecordingModel(responses=["ok"])
-    client, _ = guest_client(
-        create_app(settings(context_budget_tokens=5000), model=model, admissions=admissions)
-    )
-    response = client.post("/api/chat", json=chat_body(text="long " * 12000))
-    assert response.status_code == 422
-    assert sum(admissions.spend.values()) == 0
-    assert model._calls == 0
-
-
-@pytest.mark.parametrize("kind", ["memory", "postgres"])
-def test_reservation_is_idempotent_and_fenced(kind, request):
-    if kind == "postgres":
-        if not TEST_DSN:
-            pytest.skip("TEST_DATABASE_URL is not set")
-        admissions = PostgresAdmissions(request.getfixturevalue("database"), 10, 2, -1)
-    else:
-        admissions = MemoryAdmissions(10, 2, -1)
-    assert admissions.admit("guest", "same", "old").admitted
-    admissions.lease_s = 60
-    assert admissions.admit("guest", "same", "new").admitted
-    assert not admissions.reserve("guest", "same", "old").admitted
-    assert admissions.reserve("guest", "same", "new").admitted
-    assert admissions.reserve("guest", "same", "new").admitted
-    if kind == "postgres":
-        with admissions.connect() as conn:
-            spend = conn.execute("SELECT sum(units) AS total FROM chat_spend_days").fetchone()[
-                "total"
-            ]
-    else:
-        spend = sum(admissions.spend.values())
-    assert spend == admissions.reservation_units

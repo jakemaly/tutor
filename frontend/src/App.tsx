@@ -30,7 +30,6 @@ import {
   SavedThreadListAdapter,
 } from "@/lib/saved-threads";
 import { recordChatResponse } from "@/lib/chat-limits";
-import { takeWebSearchConsent } from "@/lib/web-search-consent";
 import {
   SidebarInset,
   SidebarProvider,
@@ -40,6 +39,7 @@ import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
+// tldraw is large, so it loads only when the learner opens the whiteboard.
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
 
 type SplitAxis = "landscape" | "portrait";
@@ -77,17 +77,14 @@ export default function App() {
         protocol: "data-stream",
         sendExtraMessageFields: true,
         body: async () => {
-          const consentThread = aui.threadListItem.getState().id;
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
           const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
           const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
           const user = messages[userIndex];
-          const remoteId = (await aui.threadListItem.initialize()).remoteId;
           return {
-            thread_id: remoteId,
-            web_search: await takeWebSearchConsent(consentThread, user?.role === "user" ? user : undefined, remoteId),
+            thread_id: (await aui.threadListItem.initialize()).remoteId,
             history_user: user?.role !== "user" ? undefined : {
               parentId: user.parentId,
               message: {

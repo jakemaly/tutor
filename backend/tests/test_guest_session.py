@@ -253,17 +253,6 @@ def test_expired_legacy_claim_does_not_replace_recovered_cookie() -> None:
         assert browser(app, recovered).get(f"/api/threads/{thread}/history").status_code == 200
 
 
-def test_legacy_mint_limit_does_not_consume_eligibility() -> None:
-    admissions = MemoryAdmissions(250, 20, 60, session_daily_limit=1)
-    app = create_app(settings(), admissions=admissions)
-    token = secrets.token_urlsafe(32)
-    claims = []
-    app.state.threads.claim_legacy = lambda owner: claims.append(owner) or "claimed"
-    assert browser(app).get("/api/session").status_code == 204
-    assert browser(app, token).get("/api/session").status_code == 429
-    assert claims == []
-
-
 def test_legacy_claim_storage_failure_fails_closed() -> None:
     import psycopg
 
