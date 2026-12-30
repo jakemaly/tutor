@@ -37,7 +37,8 @@ def make_web_search(
         ids = [call["id"] for call in calls]
         if ids.count(tool_call_id) != 1 or ids.index(tool_call_id) >= max_calls:
             return (
-                "Search limit reached or duplicate call ID. Do not call web_search again.",
+                "Search limit reached. Do not call web_search again. "
+                "Write your final answer now using the results you already have.",
                 None,
             )
 
