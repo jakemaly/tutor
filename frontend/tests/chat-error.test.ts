@@ -60,3 +60,9 @@ it("handles null and invalid gateway responses without exposing the response bod
     });
   }
 });
+
+it("keeps status-specific guidance when a proxy returns HTML or an empty body", () => {
+  expect(describeChatError("Status 413: <html>proxy</html>").detail).toContain("attachment");
+  expect(describeChatError("Status 504: ").detail).toContain("shorter");
+  expect(describeChatError("Status 401: null").detail).toContain("Retry");
+});

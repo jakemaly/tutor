@@ -23,7 +23,7 @@ import {
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
 import { ErrorState } from "@/components/error-state";
-import { getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
+import { clearAppError, getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -104,7 +104,6 @@ export default function App() {
         },
         adapters: { attachments: attachmentAdapter },
         onResponse: async (response) => {
-          if (response.ok) reportAppError(null);
           // A missing or expired credential: renew it before the guest presses Retry.
           if (response.status === 401) resetGuest();
           await recordChatResponse(response);
@@ -167,7 +166,7 @@ export default function App() {
   };
 
   const startNewChat = () => {
-    reportAppError(null);
+    clearAppError("new-chat");
     void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
   };
 
@@ -187,11 +186,10 @@ export default function App() {
                 retrying={retrying}
                 onRetry={() => {
                   if (error === "new-chat") { startNewChat(); return; }
-                  if (error === "storage") { reportAppError(null); return; }
+                  if (error === "storage") { clearAppError("storage"); return; }
                   setRetrying(true);
                   void ensureGuest().then(async () => {
-                    if (runtime.threads.getState().loadError) await runtime.threads.reload();
-                    reportAppError(null);
+                    if (error === "list" || runtime.threads.getState().loadError) await runtime.threads.reload();
                   }).catch(() => {}).finally(() => setRetrying(false));
                 }}
               />

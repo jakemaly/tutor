@@ -38,7 +38,7 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
   const message = errorMessage(error)?.trim();
   if (!message) return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
 
-  const response = /^Status (\d+): ([\s\S]*)$/.exec(message);
+  const response = /^Status (\d{3}):\s*([\s\S]*)$/.exec(message);
   if (!response) {
     if (message === "The reply took too long and was stopped. Try again, or ask for something shorter.") {
       return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
@@ -52,7 +52,7 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
     body = parsed as LimitBody;
   } catch {
-    return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
+    body = {};
   }
 
   if (body.reason === "daily_limit") {
@@ -74,7 +74,7 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
     // The runtime refreshes the guest session after a 401, so Retry starts the reply.
     return {
       title: "Your session needed refreshing.",
-      detail: "Press Retry to continue. Your saved chats are safe.",
+      detail: "Press Retry to continue.",
     };
   }
   if (response[1] === "504") return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };

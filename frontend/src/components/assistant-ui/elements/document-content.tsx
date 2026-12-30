@@ -3,34 +3,22 @@ import { useEffect, useState, type FC } from "react";
 import type { DocumentResult } from "../generated-output";
 import { DownloadIcon, EyeIcon, EyeOffIcon, FileTextIcon } from "lucide-react";
 
-const EXPIRED_MESSAGE = "This file has expired. Ask me to create it again.";
-const FAILED_MESSAGE = "The file could not be loaded. Check your connection and try again.";
-
-class ExpiredError extends Error {
-  constructor() {
-    super(EXPIRED_MESSAGE);
-  }
-}
+class ExpiredError extends Error {}
 
 const formatSize = (bytes: number) =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 
 async function fetchFile(url: string): Promise<Blob> {
-  let response: Response;
-  try {
-    response = await fetch(url);
-  } catch {
-    throw new Error(FAILED_MESSAGE);
-  }
+  const response = await fetch(url);
   if (response.status === 404) throw new ExpiredError();
-  if (!response.ok) throw new Error(FAILED_MESSAGE);
+  if (!response.ok) throw new Error();
   return response.blob();
 }
 
 export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "download" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const expiresAt = result.expires_at;
   const [expired, setExpired] = useState(() => Date.now() / 1000 >= expiresAt);
 
@@ -54,12 +42,12 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
 
   const run = async (kind: "preview" | "download", task: () => Promise<void>) => {
     setBusy(kind);
-    setProblem(null);
+    setFailed(false);
     try {
       await task();
     } catch (error) {
       if (error instanceof ExpiredError) setExpired(true);
-      setProblem(error instanceof ExpiredError ? EXPIRED_MESSAGE : FAILED_MESSAGE);
+      else setFailed(true);
     } finally {
       setBusy(null);
     }
@@ -125,7 +113,7 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
           </div>
         )}
       </div>
-      {(problem || expired) && (
+      {(failed || expired) && (
         <ErrorState
           title={expired ? "This file has expired." : "Could not load the file."}
           detail={expired ? "Ask the tutor to recreate it." : "Check your connection and try again."}

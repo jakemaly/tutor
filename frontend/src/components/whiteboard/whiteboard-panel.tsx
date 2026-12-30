@@ -277,7 +277,7 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
       setPrompt("");
     } catch (cause) {
       if (!abort.signal.aborted) setError(cause instanceof Error && cause.message === "The selection is too large to send. Select a smaller area."
-        ? cause.message : "Could not send the selection. Check your connection and try again.");
+        ? cause.message : "Check your connection and try again.");
     } finally {
       if (!abort.signal.aborted) setSending(false);
       if (controller.current === abort) controller.current = null;
@@ -293,7 +293,7 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
         placeholder={
           hasSelection
             ? "Ask the tutor about the selection…"
-            : "Select shapes on the board, then ask a question."
+            : "Select shapes first"
         }
         aria-label="Question about the selected whiteboard area"
       />

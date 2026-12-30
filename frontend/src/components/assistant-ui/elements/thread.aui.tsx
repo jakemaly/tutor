@@ -284,24 +284,24 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
         <ComposerPrimitive.Attachments>
           {({ attachment }) => (
             <div key={attachment.id}>
-            <AttachmentPrimitive.Root
-              className="flex min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2"
-            >
-              {attachment.type === "image" ? (
-                <ImagePreview file={attachment.file} name={attachment.name} compact />
-              ) : (
-                <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <AttachmentPrimitive.Root
+                className="flex min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2"
+              >
+                {attachment.type === "image" ? (
+                  <ImagePreview file={attachment.file} name={attachment.name} compact />
+                ) : (
+                  <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                  <AttachmentPrimitive.Name />
+                </span>
+                <AttachmentPrimitive.Remove aria-label={`Remove ${attachment.name}`}>
+                  <XIcon className="size-4" />
+                </AttachmentPrimitive.Remove>
+              </AttachmentPrimitive.Root>
+              {attachment.status.type === "incomplete" && attachment.status.reason === "error" && (
+                <ErrorState title="Could not upload attachment." detail={attachment.status.message || "Remove the file and try again."} />
               )}
-              <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                <AttachmentPrimitive.Name />
-              </span>
-              <AttachmentPrimitive.Remove aria-label={`Remove ${attachment.name}`}>
-                <XIcon className="size-4" />
-              </AttachmentPrimitive.Remove>
-            </AttachmentPrimitive.Root>
-            {attachment.status.type === "incomplete" && attachment.status.reason === "error" && (
-              <ErrorState title="Could not upload attachment." detail={attachment.status.message || "Remove the file and try again."} />
-            )}
             </div>
           )}
         </ComposerPrimitive.Attachments>

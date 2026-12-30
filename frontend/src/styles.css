@@ -110,7 +110,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 
 @media (min-width: 768px) {
   .chat-controls { padding-inline: 20px; }
-  .aui-sidebar-header { padding-inline-start: 52px; }
 }
 
 .chat-controls [data-slot="sidebar-trigger"] { justify-self: start; }
@@ -139,7 +138,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .workspace-control button:hover { color: var(--color-text-accent-hover); }
 .workspace-control button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
-@media (max-width: 380px) {
+@media (max-width: 440px) {
   .chat-controls { padding-inline: 8px; }
   .workspace-control button { padding-inline: 7px; font-size: var(--type-size-meta); }
   .chat-controls > .new-chat-button { gap: 4px; padding-inline: 7px; font-size: var(--type-size-meta); }

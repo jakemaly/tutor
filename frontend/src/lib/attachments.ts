@@ -18,6 +18,8 @@ const ACCEPTED_TYPES = new Set([
 ]);
 const activeUploads = new Map<string, XMLHttpRequest>();
 
+class UploadError extends Error {}
+
 async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncGenerator<number> {
   await ensureGuest();
   signal?.throwIfAborted();
@@ -47,22 +49,22 @@ async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncG
       const message = request.status === 413
         ? "Attachments must be 4 MiB or smaller."
         : request.status === 415 || request.status === 422
-          ? "Could not upload this file. Choose a valid PDF, JPEG, PNG, or WebP file."
-          : "Upload failed. Remove the file and try again.";
-      failure = new Error(message);
+          ? "Choose a valid PDF, JPEG, PNG, or WebP file."
+          : "Remove the file and try again.";
+      failure = new UploadError(message);
     }
     finished = true;
     notify();
   };
   request.onerror = () => {
     activeUploads.delete(id);
-    failure = new Error("Upload failed. Check your connection.");
+    failure = new UploadError("Check your connection and try again.");
     finished = true;
     notify();
   };
   request.onabort = () => {
     activeUploads.delete(id);
-    failure = new Error("Upload was cancelled.");
+    failure = new UploadError("Upload was cancelled.");
     finished = true;
     notify();
   };
@@ -135,7 +137,7 @@ export const attachmentAdapter = {
         status: {
           type: "incomplete",
           reason: "error",
-          message: error instanceof Error && ["Upload failed. Check your connection.", "Upload was cancelled.", "Attachments must be 4 MiB or smaller.", "Could not upload this file. Choose a valid PDF, JPEG, PNG, or WebP file.", "Upload failed. Remove the file and try again."].includes(error.message) ? error.message : "Upload failed. Remove the file and try again.",
+          message: error instanceof UploadError ? error.message : "Remove the file and try again.",
         },
       };
     }

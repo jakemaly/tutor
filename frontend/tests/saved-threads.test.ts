@@ -52,7 +52,7 @@ it("reports malformed saved thread data without exposing its contents", async ()
     .mockResolvedValueOnce(new Response("provider secret", { status: 200 })));
   try {
     await expect(new SavedThreadListAdapter().list()).rejects.toThrow("Could not access your saved conversation");
-    expect(getAppError()).toBe("storage");
+    expect(getAppError()).toBe("list");
   } finally {
     vi.unstubAllGlobals();
     resetGuest();

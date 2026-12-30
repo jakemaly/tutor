@@ -1,5 +1,5 @@
 import { createAssistantStream } from "assistant-stream";
-import { reportAppError } from "./app-error";
+import { clearAppError, reportAppError } from "./app-error";
 import {
   createSimpleTitleAdapter,
   type RemoteThreadListAdapter,
@@ -20,6 +20,7 @@ export function ensureGuest() {
   guestReady ??= fetch("/api/session", { cache: "no-store" })
     .then((response) => {
       if (!response.ok) throw new Error("Could not start your guest session. Please try again.");
+      clearAppError("session");
     })
     .catch((error: unknown) => {
       guestReady = undefined;
@@ -45,16 +46,16 @@ async function request(path: string, method = "GET", body?: object) {
     if (!response.ok) throw new Error();
     return response;
   } catch {
-    reportAppError("storage");
+    reportAppError(path === "" && method === "GET" ? "list" : "storage");
     throw new Error("Could not access your saved conversation. Please try again.");
   }
 }
 
-async function readStoredJson<T>(response: Response): Promise<T> {
+async function readStoredJson<T>(response: Response, error: "storage" | "list" = "storage"): Promise<T> {
   try {
     return await response.json() as T;
   } catch {
-    reportAppError("storage");
+    reportAppError(error);
     throw new Error("Could not access your saved conversation. Please try again.");
   }
 }
@@ -68,11 +69,12 @@ function hydrateThread(thread: ThreadMetadata): ThreadMetadata {
 
 export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   async list() {
-    const result = await readStoredJson<ThreadList>(await request(""));
+    const result = await readStoredJson<ThreadList>(await request(""), "list");
     if (!result || !Array.isArray(result.threads)) {
-      reportAppError("storage");
+      reportAppError("list");
       throw new Error("Could not access your saved conversation. Please try again.");
     }
+    clearAppError("list");
     return { threads: result.threads.map(hydrateThread) };
   }
 

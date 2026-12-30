@@ -30,3 +30,29 @@ test("upload failures show a safe actionable alert", async ({ page }) => {
   await expect(page.getByRole("alert").filter({ hasText: "Could not upload attachment" })).toContainText("Remove the file and try again");
   await expect(page.getByText("provider secret")).toHaveCount(0);
 });
+
+test("saved chats can be reloaded after an outage even after a successful reply", async ({ page }) => {
+  let available = false;
+  await page.route("**/api/threads", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill(available
+      ? { json: { threads: [{ remoteId: "saved", title: "Saved fractions lesson", status: "regular" }] } }
+      : { status: 503, body: "storage failure" });
+  });
+  await page.goto("/");
+  const alert = page.getByRole("alert").filter({ hasText: "saved chats" });
+  await expect(alert).toBeVisible();
+  await page.getByRole("textbox", { name: "Message Tutor" }).fill("How can I visualize one half?");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
+  const retry = alert.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  available = true;
+  await retry.click();
+  await expect(alert).toHaveCount(0);
+  const toggle = page.getByRole("button", { name: "Toggle conversation list" });
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+  await expect(page.getByText("Saved fractions lesson")).toBeVisible();
+});
