@@ -33,7 +33,6 @@ class Settings(BaseSettings):
     langfuse_base_url: str | None = None
     sentry_dsn: SecretStr | None = None
 
-    # Older turns are summarized when the history exceeds this many (approximate) tokens.
     context_budget_tokens: int = 24000
 
     # Abuse limits. Admitted replies (including Regenerate) per guest per UTC day.

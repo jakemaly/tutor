@@ -63,11 +63,8 @@ import {
   type Ref,
 } from "react";
 
-// Startup exposes a loading placeholder thread; treat it as a new chat so
-// the composer mounts centered. Loads after startup keep the docked layout.
 const loadMarkdown = () => import("./markdown-text").then(({ MarkdownText }) => ({ default: MarkdownText }));
 const DeferredMarkdown = createDeferredMarkdown(loadMarkdown);
-const warmMarkdown = () => { void loadMarkdown().catch(() => {}); };
 
 const isNewChatView = (s: AssistantState) =>
   s.thread.messages.length === 0 &&
@@ -323,7 +320,6 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement>; webSe
         <AttachmentAddError />
         <ComposerPrimitive.Input
           ref={inputRef}
-          onFocus={warmMarkdown}
           placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
           className="aui-composer-input"
           rows={1}

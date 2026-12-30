@@ -40,7 +40,7 @@ import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
-// tldraw is large, so it loads only when the learner opens the whiteboard.
+const LearningPanel = lazy(() => import("@/components/learning/LearningPanel"));
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
 
 type SplitAxis = "landscape" | "portrait";
@@ -52,6 +52,7 @@ const MAX_CHAT_SIZE = 45;
 export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [learningOpen, setLearningOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
   const [isPortrait, setIsPortrait] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
@@ -121,6 +122,7 @@ export default function App() {
   }, []);
 
   const toggleWhiteboard = () => {
+    if (!whiteboardOpen) setLearningOpen(false);
     if (!whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
     setWhiteboardOpen(!whiteboardOpen);
   };
@@ -178,7 +180,16 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onToggleWhiteboard={toggleWhiteboard} />
+            <ChatControls
+              onNewChat={startNewChat}
+              whiteboardOpen={whiteboardOpen}
+              onToggleWhiteboard={toggleWhiteboard}
+              learningOpen={learningOpen}
+              onToggleLearning={() => {
+                setWhiteboardOpen(false);
+                setLearningOpen((open) => !open);
+              }}
+            />
             {error && (
               <div className="error-banner" role="alert">
                 <span>{error}</span>
@@ -194,7 +205,13 @@ export default function App() {
             <div
               ref={workspaceRef}
               className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
+              style={learningOpen && isPortrait ? { flexDirection: "column" } : undefined}
             >
+              {learningOpen && (
+                <Suspense fallback={<div role="status">Loading practice…</div>}>
+                  <LearningPanel />
+                </Suspense>
+              )}
               {whiteboardOpen && (
                 <WhiteboardHost />
               )}
@@ -222,7 +239,7 @@ export default function App() {
                 style={
                   whiteboardOpen
                     ? { flex: `0 0 ${chatSizes[isPortrait ? "portrait" : "landscape"]}%` }
-                    : undefined
+                    : learningOpen ? { flex: "1 1 45%", minWidth: 0 } : undefined
                 }
               >
                 <Thread />
@@ -235,7 +252,7 @@ export default function App() {
   );
 }
 
-function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {
+function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard, learningOpen, onToggleLearning }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void; learningOpen: boolean; onToggleLearning: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
 
   return (
@@ -248,6 +265,7 @@ function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNew
         {whiteboardOpen ? <ArrowLeftIcon className="inline size-3.5" aria-hidden="true" /> : <PenLineIcon className="inline size-3.5" aria-hidden="true" />}
         {whiteboardOpen ? " Back to Tutor" : " Whiteboard"}
       </button>
+      <button className="new-chat-button" type="button" onClick={onToggleLearning} aria-pressed={learningOpen}>My learning</button>
       <button className="new-chat-button" type="button" onClick={onNewChat}>
         <span aria-hidden="true">＋</span> New chat
       </button>
