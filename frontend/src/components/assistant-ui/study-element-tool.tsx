@@ -1,94 +1,11 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { SafeContentFrame } from "safe-content-frame";
 import { useEffect, useId, useRef, useState, type FC } from "react";
+import { normalizeGeneratedOutput, type GeneratedOutput, type GeneratedTool, type StudyElement } from "./generated-output";
+import { DocumentContent } from "./elements/document-content";
 
-type StudyOption = {
-  id: string;
-  label: string;
-};
-
-type StudyElement = {
-  kind: "flashcard" | "mcq" | "true_false" | "multi_select";
-  question: string;
-  options: StudyOption[];
-  correct_option_ids?: string[];
-  explanation?: string | null;
-};
-
-type StudySetArgs = {
-  title: string;
-  elements: StudyElement[];
-};
-
-type PresentedResult = {
-  presented: boolean;
-};
-
-type HtmlPreviewArgs = {
-  title: string;
-  html: string;
-};
-
-const MAX_PREVIEW_HTML_LENGTH = 28_000;
 const htmlFrame = new SafeContentFrame("socratic-ai-tutor");
-
-function isStudyElement(value: unknown): value is StudyElement {
-  if (!value || typeof value !== "object") return false;
-  const element = value as Partial<StudyElement>;
-  if (
-    !["flashcard", "mcq", "true_false", "multi_select"].includes(
-      element.kind ?? "",
-    ) ||
-    typeof element.question !== "string" ||
-    !element.question.trim() ||
-    !Array.isArray(element.options) ||
-    element.options.some(
-      (option) =>
-        !option ||
-        typeof option.id !== "string" ||
-        typeof option.label !== "string",
-    )
-  ) {
-    return false;
-  }
-  if (element.kind === "flashcard") return element.options.length === 1;
-
-  const correctIds = element.correct_option_ids;
-  if (!Array.isArray(correctIds) || correctIds.some((id) => typeof id !== "string")) {
-    return false;
-  }
-  const optionIds = element.options.map((option) => option.id);
-  if (
-    optionIds.length < 2 ||
-    correctIds.length === 0 ||
-    correctIds.some((id) => !optionIds.includes(id))
-  ) {
-    return false;
-  }
-  if (element.kind === "true_false") {
-    return (
-      optionIds.length === 2 &&
-      new Set(element.options.map((option) => option.label.trim().toLowerCase())).size === 2 &&
-      element.options.some((option) => option.label.trim().toLowerCase() === "true") &&
-      element.options.some((option) => option.label.trim().toLowerCase() === "false") &&
-      correctIds.length === 1
-    );
-  }
-  if (element.kind === "mcq") return correctIds.length === 1;
-  return true;
-}
-
-function isStudySet(value: unknown): value is StudySetArgs {
-  if (!value || typeof value !== "object") return false;
-  const set = value as Partial<StudySetArgs>;
-  return (
-    typeof set.title === "string" &&
-    Boolean(set.title.trim()) &&
-    Array.isArray(set.elements) &&
-    set.elements.length >= 2 &&
-    set.elements.every(isStudyElement)
-  );
-}
+type RecordInteraction = (input: { type: "action"; payload: unknown }) => Promise<void>;
 
 const StudyItem: FC<{
   element: StudyElement;
@@ -130,12 +47,8 @@ const StudyItem: FC<{
           selected_option_ids: selectedIds,
         },
       });
-    } catch (cause) {
-      setSubmissionError(
-        cause instanceof Error
-          ? cause.message
-          : "Your answer could not be saved to this conversation.",
-      );
+    } catch {
+      setSubmissionError("Your answer could not be saved. Please try again.");
       return;
     } finally {
       setSavingAnswer(false);
@@ -162,12 +75,10 @@ const StudyItem: FC<{
       >
         <span className="study-flashcard-inner">
           <span className="study-flashcard-face" aria-hidden={flipped}>
-            <span className="study-element-kicker">Flashcard - Question</span>
             <span>{element.question}</span>
             <span className="study-element-hint">Select to reveal the answer</span>
           </span>
           <span className="study-flashcard-face study-flashcard-back" aria-hidden={!flipped}>
-            <span className="study-element-kicker">Answer</span>
             <span>{element.options[0].label}</span>
             <span className="study-element-hint">Select to see the question</span>
           </span>
@@ -232,147 +143,66 @@ const StudyItem: FC<{
   );
 };
 
-export const StudyElementTool: ToolCallMessagePartComponent<
-  StudyElement,
-  PresentedResult
-> = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
-  if (status.type === "incomplete" && status.reason === "error") {
-    return (
-      <p className="study-tool-error" role="alert">
-        The tutor couldn’t prepare this study element.
-      </p>
-    );
-  }
-  if (!isStudyElement(args)) {
-    return <p className="study-tool-error" role="alert">This study element is invalid.</p>;
-  }
-
-  return (
-    <section className="study-element">
-      <StudyItem element={args} recordInteraction={recordInteraction} elementIndex={0} />
-    </section>
-  );
-};
-
-export const StudySetTool: ToolCallMessagePartComponent<
-  StudySetArgs,
-  PresentedResult
-> = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
+const StudyDeck: FC<{ title: string; elements: StudyElement[]; recordInteraction?: RecordInteraction }> = ({ title, elements, recordInteraction }) => {
   const [activeIndex, setActiveIndex] = useState(0);
-
-  if (status.type === "incomplete" && status.reason === "error") {
-    return (
-      <p className="study-tool-error" role="alert">
-        The tutor couldn’t prepare this study set.
-      </p>
-    );
-  }
-  if (!isStudySet(args)) {
-    return <p className="study-tool-error" role="alert">This study set is invalid.</p>;
-  }
-
-  return (
-    <section className="study-element study-set">
-      <header className="study-set-header">
-        <h3>{args.title}</h3>
-        <span aria-live="polite">
-          Card {activeIndex + 1} of {args.elements.length}
-        </span>
-      </header>
-      {args.elements.map((element, index) => (
-        <div key={`${index}-${element.question}`} hidden={activeIndex !== index}>
-          <StudyItem element={element} recordInteraction={recordInteraction} elementIndex={index} />
-        </div>
-      ))}
-      <nav className="study-set-navigation" aria-label="Study set cards">
-        <button
-          type="button"
-          disabled={activeIndex === 0}
-          onClick={() => setActiveIndex((value) => value - 1)}
-        >
-          Previous
-        </button>
-        <button
-          type="button"
-          disabled={activeIndex === args.elements.length - 1}
-          onClick={() => setActiveIndex((value) => value + 1)}
-        >
-          Next
-        </button>
-      </nav>
-    </section>
-  );
+  return <>
+    <header className="generated-output-header"><h3>{title}</h3><span aria-live="polite">Card {activeIndex + 1} of {elements.length}</span></header>
+    {elements.map((element, index) => <div key={`${index}-${element.question}`} hidden={activeIndex !== index}>
+      <StudyItem element={element} recordInteraction={recordInteraction} elementIndex={index} />
+    </div>)}
+    <nav className="study-set-navigation" aria-label="Study set cards">
+      <button type="button" disabled={activeIndex === 0} onClick={() => setActiveIndex((value) => value - 1)}>Previous</button>
+      <button type="button" disabled={activeIndex === elements.length - 1} onClick={() => setActiveIndex((value) => value + 1)}>Next</button>
+    </nav>
+  </>;
 };
 
-export const HtmlPreviewTool: ToolCallMessagePartComponent<
-  HtmlPreviewArgs,
-  PresentedResult
-> = ({ args, status }) => {
+const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [error, setError] = useState<string | null>(null);
-  const title = typeof args?.title === "string" ? args.title : "";
-  const html =
-    typeof args?.html === "string" &&
-    args.html.length > 0 &&
-    args.html.length <= MAX_PREVIEW_HTML_LENGTH
-      ? args.html
-      : "";
-
+  const [error, setError] = useState(false);
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !html) return;
-
+    if (!container) return;
     const controller = new AbortController();
     let activeFrame: Awaited<ReturnType<typeof htmlFrame.renderHtml>> | undefined;
     let active = true;
-    setError(null);
-
-    htmlFrame
-      .renderHtml(html, container, { signal: controller.signal })
-      .then(async (frame) => {
-        if (!active) {
-          frame.dispose();
-          return;
-        }
-        activeFrame = frame;
-        frame.iframe.title = title;
-        await frame.fullyLoadedPromiseWithTimeout(10_000);
-      })
-      .catch((cause: unknown) => {
-        if (!active || controller.signal.aborted) return;
-        setError(
-          cause instanceof Error ? cause.message : "The isolated preview could not load.",
-        );
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-      activeFrame?.dispose();
-    };
+    setError(false);
+    htmlFrame.renderHtml(html, container, { signal: controller.signal }).then(async (frame) => {
+      if (!active) { frame.dispose(); return; }
+      activeFrame = frame;
+      frame.iframe.title = title;
+      await frame.fullyLoadedPromiseWithTimeout(10_000);
+    }).catch(() => { if (active && !controller.signal.aborted) setError(true); });
+    return () => { active = false; controller.abort(); activeFrame?.dispose(); };
   }, [html, title]);
-
-  if (status.type === "incomplete" && status.reason === "error") {
-    return (
-      <p className="study-tool-error" role="alert">
-        The tutor couldn’t prepare the HTML preview.
-      </p>
-    );
-  }
-
-  if (!title.trim() || !html) {
-    return <p className="study-tool-error" role="alert">This preview is invalid or too large.</p>;
-  }
-
-  return (
-    <section className="study-element html-preview">
-      <h3>{title}</h3>
-      <div
-        ref={containerRef}
-        className="html-preview-frame"
-        aria-label={`${title} isolated HTML preview`}
-      />
-      {error && <p className="study-tool-error" role="alert">{error}</p>}
-    </section>
-  );
+  return <>
+    <header className="generated-output-header"><h3>{title}</h3></header>
+    <div ref={containerRef} className="html-preview-frame" aria-label={`${title} isolated HTML preview`} />
+    {error && <p className="study-tool-error" role="alert">The preview could not load. Please try again.</p>}
+  </>;
 };
+
+const OutputContent: FC<{ output: GeneratedOutput; recordInteraction?: RecordInteraction }> = ({ output, recordInteraction }) => {
+  switch (output.kind) {
+    case "question": return <StudyItem element={output.element} recordInteraction={recordInteraction} elementIndex={0} />;
+    case "deck": return <StudyDeck title={output.title} elements={output.elements} recordInteraction={recordInteraction} />;
+    case "html": return <HtmlPreview title={output.title} html={output.html} />;
+    case "document": return <DocumentContent result={output.document} />;
+  }
+};
+
+export const GeneratedToolView: FC<{ tool: GeneratedTool; args: unknown; result: unknown; status: { type: string; reason?: string }; recordInteraction?: RecordInteraction }> = ({ tool, args, result, status, recordInteraction }) => {
+  const normalized = normalizeGeneratedOutput(tool, args, result, status);
+  return <section className="study-element generated-output">
+    {normalized.state === "loading" ? <p className="study-tool-status" role="status">Preparing…</p> :
+      normalized.state === "error" ? <p className="study-tool-error" role="alert">This content could not be prepared. Please ask again.</p> :
+      <OutputContent output={normalized.output} recordInteraction={recordInteraction} />}
+  </section>;
+};
+
+function toolRenderer(tool: GeneratedTool): ToolCallMessagePartComponent {
+  return ({ args, result, status, unstable_recordInteraction }) => <GeneratedToolView tool={tool} args={args} result={result} status={status} recordInteraction={unstable_recordInteraction} />;
+}
+export const StudyElementTool = toolRenderer("present_study_element");
+export const StudySetTool = toolRenderer("present_study_elements");
+export const HtmlPreviewTool = toolRenderer("present_html_preview");
