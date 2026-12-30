@@ -42,7 +42,10 @@ export function setWebSearchConsent(threadId: string | undefined, allowed: boole
 }
 
 export async function takeWebSearchConsent(threadId: string | undefined, user: SubmittedUser | undefined, remoteId?: string): Promise<boolean> {
-  if (!threadId || !user?.id) return false;
+  if (!threadId) return false;
+  const requested = consentThread === threadId;
+  if (requested) setWebSearchConsent(undefined, false);
+  if (!user?.id) return false;
   const stableThread = remoteId ?? threadId;
   const memoryKey = JSON.stringify([stableThread, user.id]);
   let fingerprint: string;
@@ -71,11 +74,7 @@ export async function takeWebSearchConsent(threadId: string | undefined, user: S
   const edited = [...submitted.entries()].some(([key, entry]) =>
     JSON.parse(key)[0] === stableThread && entry.parentId === user.parentId) ||
     (record !== undefined && stored.some((entry) => entry.parent === record.parent));
-  const allowed = !edited && consentThread === threadId;
-  if (consentThread === threadId) {
-    consentThread = undefined;
-    notify();
-  }
+  const allowed = !edited && requested;
   submitted.set(memoryKey, { parentId: user.parentId, fingerprint, allowed });
   if (submitted.size > limit) submitted.delete(submitted.keys().next().value!);
   if (allowed && record) {

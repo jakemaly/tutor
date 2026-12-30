@@ -30,6 +30,16 @@ it("retains consent for retries of the exact submitted message", async () => {
   expect(await takeWebSearchConsent("first", { ...next, id: "three", parentId: "reply-two" })).toBe(true);
 });
 
+it.each([false, true])("clears pending consent on retry (reloaded %s)", async (reload) => {
+  setWebSearchConsent("first", true);
+  expect(await takeWebSearchConsent("first", first)).toBe(true);
+  if (reload) vi.resetModules();
+  const retry = await import("../src/lib/web-search-consent");
+  retry.setWebSearchConsent("first", true);
+  expect(await retry.takeWebSearchConsent("first", first)).toBe(true);
+  expect(await retry.takeWebSearchConsent("first", next)).toBe(false);
+});
+
 it("does not apply consent to edited messages, including edits with the same id", async () => {
   setWebSearchConsent("first", true);
   expect(await takeWebSearchConsent("first", first)).toBe(true);
