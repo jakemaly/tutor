@@ -222,9 +222,9 @@ def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim(
 
     def claim(candidate):
         if candidate not in eligible:
-            return False
+            return "expired" if candidate == owner else "unlisted"
         eligible.remove(candidate)
-        return True
+        return "claimed"
 
     app.state.threads.claim_legacy = claim
     forged = GuestSessions(b"other-secret-01234567890123456789", 60).issue(token)
@@ -234,7 +234,23 @@ def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim(
     legacy = browser(app, token)
     assert open_app(legacy).split(".")[1] == token
     assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
-    assert open_app(browser(app, token)).split(".")[1] != token
+    assert browser(app, token).get("/api/session").status_code == 401
+
+
+def test_expired_legacy_claim_does_not_replace_recovered_cookie() -> None:
+    app = create_app(settings())
+    token = secrets.token_urlsafe(32)
+    thread = save_thread(browser(app, app.state.guests.issue(token)), "saved")
+    app.state.threads.claim_legacy = lambda owner: "claimed"
+    recovered = open_app(browser(app, token))
+    app.state.threads.claim_legacy = lambda owner: "expired"
+
+    for path in ("/api/session", "/api/threads", f"/api/threads/{thread}/history"):
+        response = browser(app, token).get(path)
+        assert response.status_code == 401
+        assert "session" in response.json()["detail"].lower()
+        assert "set-cookie" not in response.headers
+        assert browser(app, recovered).get(f"/api/threads/{thread}/history").status_code == 200
 
 
 def test_legacy_mint_limit_does_not_consume_eligibility() -> None:
@@ -242,7 +258,7 @@ def test_legacy_mint_limit_does_not_consume_eligibility() -> None:
     app = create_app(settings(), admissions=admissions)
     token = secrets.token_urlsafe(32)
     claims = []
-    app.state.threads.claim_legacy = lambda owner: claims.append(owner) or True
+    app.state.threads.claim_legacy = lambda owner: claims.append(owner) or "claimed"
     assert browser(app).get("/api/session").status_code == 204
     assert browser(app, token).get("/api/session").status_code == 429
     assert claims == []
@@ -283,14 +299,15 @@ def test_postgres_legacy_claim_is_atomic():
     stores = [PostgresThreads(dsn) for _ in range(12)]
     with ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(lambda store: store.claim_legacy(owner), stores))
-    assert all(results)
+    assert all(result == "claimed" for result in results)
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
             "WHERE owner = %s",
             (owner,),
         )
-    assert not stores[0].claim_legacy(owner)
+    assert stores[0].claim_legacy(owner) == "expired"
+    assert stores[0].claim_legacy(owner_of(secrets.token_urlsafe(32))) == "unlisted"
 
 
 def test_postgres_snapshot_upgrades_existing_history():
@@ -341,8 +358,11 @@ def test_postgres_snapshot_upgrades_existing_history():
                 (owner,),
             )
         replay = browser(app, token)
-        assert open_app(replay).split(".")[1] != token
-        assert replay.get(f"/api/threads/{thread}/history").status_code == 404
+        for path in ("/api/session", "/api/threads", f"/api/threads/{thread}/history"):
+            response = replay.get(path)
+            assert response.status_code == 401
+            assert "set-cookie" not in response.headers
+        assert clients[0].get(f"/api/threads/{thread}/history").status_code == 200
     finally:
         with psycopg.connect(dsn) as conn:
             conn.execute("DELETE FROM legacy_guest_owners WHERE owner = %s", (owner,))

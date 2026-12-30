@@ -36,7 +36,7 @@ This is an admission budget, not a provider billing meter. Before enabling a mod
 
 `GUEST_SESSION_DAILY_MINT_LIMIT` bounds credential issuance and renewal globally per UTC day (default 1000). Existing current credentials remain usable without minting. A shared storage failure returns 503; exhausting the mint limit returns 429. This global bound can deny new sessions during abuse. Shared Postgres is required across workers.
 
-`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Malformed, incorrectly signed, and ineligible unsigned cookies receive a new owner and cannot access the old owner's history. Eligible legacy unsigned credentials can be upgraded once as described below; the upgrade counts against the mint limit. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
+`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Malformed, incorrectly signed, and unlisted unsigned cookies receive a new owner and cannot access the old owner's history. Eligible legacy unsigned credentials can be upgraded once as described below; the upgrade counts against the mint limit. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
 
 ### Composer behaviour
 
@@ -66,6 +66,6 @@ For the production rollout from old main `2279bbb`, migration `008` creates an e
 INSERT INTO legacy_guest_owners (owner) SELECT DISTINCT owner FROM tutor_threads;
 ```
 
-Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. The runtime role can mark claims but cannot add eligible owners.
+Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. Requests carrying an expired claimed legacy token receive 401 without changing the cookie; reload to use any recovered signed cookie. If the browser still holds only the old token, it cannot recover that history. The runtime role can mark claims but cannot add eligible owners.
 
 Never repeat the snapshot or populate it from mixed or already-upgraded data. The old token alone would then grant access to signed accounts. A restored backup can also reopen claims. If provenance is uncertain, leave the eligibility table empty.

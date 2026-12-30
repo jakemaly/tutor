@@ -53,7 +53,7 @@ class MemoryThreads:
         self.turns = None
 
     def claim_legacy(self, owner):
-        return False
+        return "unlisted"
 
     def list(self, owner):
         with self.lock:
@@ -112,14 +112,18 @@ class PostgresThreads:
 
     def claim_legacy(self, owner):
         with self.connect() as conn:
-            return bool(
-                conn.execute(
-                    "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
-                    "WHERE owner = %s AND (claimed_at IS NULL OR "
-                    "claimed_at > now() - interval '2 minutes') RETURNING owner",
-                    (owner,),
-                ).fetchone()
-            )
+            claimed = conn.execute(
+                "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
+                "WHERE owner = %s AND (claimed_at IS NULL OR "
+                "claimed_at > now() - interval '2 minutes') RETURNING owner",
+                (owner,),
+            ).fetchone()
+            if claimed:
+                return "claimed"
+            exists = conn.execute(
+                "SELECT 1 FROM legacy_guest_owners WHERE owner = %s", (owner,)
+            ).fetchone()
+            return "expired" if exists else "unlisted"
 
     def list(self, owner):
         with self.connect() as conn:
