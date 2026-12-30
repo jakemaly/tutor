@@ -21,6 +21,7 @@ dependencies = [
     "sentry-sdk[fastapi]>=2,<3",
     "psycopg[binary]>=3.2,<4",
     "azure-storage-blob>=12,<13",
+    "pillow>=12,<14",
 ]
 
 [dependency-groups]

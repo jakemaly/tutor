@@ -5,6 +5,11 @@ from app.config import Settings
 from app.main import create_app
 
 
+def test_model_status_endpoint_is_removed():
+    client = TestClient(create_app(Settings(_env_file=None)))
+    assert client.get("/api/model-status?message_id=reply").status_code == 404
+
+
 @pytest.mark.parametrize(
     "override",
     [

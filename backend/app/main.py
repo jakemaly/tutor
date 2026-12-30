@@ -9,7 +9,6 @@ import math
 import os
 import re
 import secrets
-import time
 from contextlib import aclosing
 from datetime import UTC, datetime
 from time import perf_counter
@@ -31,7 +30,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -65,7 +64,6 @@ from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
 from app.guest import GuestSessions, VerifiedOwner
-from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
@@ -111,6 +109,7 @@ class ChatRequest(BaseModel):
     # Keep the incoming assistant-ui shape here; validate and convert each part below.
     messages: list[dict[str, Any]]
     thread_id: UUID | None = None
+    web_search: StrictBool = False
     unstable_assistantMessageId: str | None = None
     # Client-generated per Send/Regenerate and reused on retry so a retry is admitted only once.
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
@@ -716,6 +715,7 @@ def create_app(
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
+    app.state.web_graph = None
     app.state.model = model
     app.state.artifacts = artifacts
     threads = (
@@ -801,36 +801,9 @@ def create_app(
                 return JSONResponse({"detail": "This chat request is too large."}, status_code=413)
         return await call_next(request)
 
-    app.state.model_requests = {}
-
-    @app.get("/api/model-status")
-    async def model_status(message_id: str = "") -> dict[str, Any]:
-        now = time.time()
-        active = {
-            token: request
-            for token, request in app.state.model_requests.items()
-            if now - request[1] < 900
-        }
-        app.state.model_requests = active
-        if len(active) != 1:
-            if not active:
-                return {"stage": "unavailable"}
-            if not message_id or not any(run_id == message_id for run_id, _ in active.values()):
-                return {"stage": "waiting"}
-            service = await get_model_service_stats()
-            if not any(run_id == message_id for run_id, _ in app.state.model_requests.values()):
-                return {"stage": "waiting"}
-            return {"stage": "waiting", "service": service} if service else {"stage": "waiting"}
-        token, (run_id, started) = next(iter(active.items()))
-        if not message_id or message_id != run_id:
-            return {"stage": "waiting"}
-        status = await get_model_status(started)
-        if len(app.state.model_requests) != 1 or app.state.model_requests.get(token) != (
-            run_id,
-            started,
-        ):
-            return {"stage": "waiting"}
-        return status
+    @app.get("/api/capabilities")
+    async def capabilities() -> dict[str, bool]:
+        return {"web_search": bool(app_settings.searxng_url)}
 
     @app.get("/api/health")
     async def health() -> dict[str, str | bool]:
@@ -947,6 +920,10 @@ def create_app(
             raise HTTPException(status_code=413, detail="This chat has too many messages.")
         if request.thread_id is not None:
             await run_in_threadpool(threads.get, owner, request.thread_id)
+        if request.web_search and not app_settings.searxng_url:
+            raise HTTPException(
+                status_code=503, detail="Web search is unavailable. Turn it off and try again."
+            )
         selected_graph = app.state.graph
         if selected_graph is None:
             if not app_settings.model_configured:
@@ -964,6 +941,13 @@ def create_app(
             selected_graph = create_graph(chat_model, app_settings, artifacts)
             app.state.graph = selected_graph
             app.state.model = chat_model
+
+        if request.web_search:
+            if app.state.web_graph is None:
+                app.state.web_graph = create_graph(
+                    app.state.model, app_settings, artifacts, web_search=True
+                )
+            selected_graph = app.state.web_graph
 
         # Admit through the shared store before reading attachments or calling the model.
         request_id = request.request_id or request.unstable_assistantMessageId or uuid4().hex
@@ -1014,14 +998,8 @@ def create_app(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
 
-        request_token = uuid4().hex
-
         async def run(controller: RunController) -> None:
             """Forward graph text to the stream and translate failures into safe UI errors."""
-            app.state.model_requests[request_token] = (
-                request.unstable_assistantMessageId,
-                time.time(),
-            )
             first_text_ms = None
             outcome = "completed"
 
@@ -1080,7 +1058,6 @@ def create_app(
                         else MODEL_FAILURE_MESSAGE
                     )
                 finally:
-                    app.state.model_requests.pop(request_token, None)
                     await release()
                     if span:
                         metadata = {

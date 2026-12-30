@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
+import { setWebSearchConsent, useWebSearchConsent } from "@/lib/web-search-consent";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
   clearConcurrentLimit,
@@ -153,6 +154,15 @@ const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC = () => {
   const isEmpty = useAuiState(isNewChatView);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  const [webSearchAvailable, setWebSearchAvailable] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/capabilities", { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data: { web_search?: boolean } | null) => setWebSearchAvailable(data?.web_search === true))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   return (
     <ThreadPrimitive.Root
@@ -191,7 +201,7 @@ export const Thread: FC = () => {
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
-            <Composer isEmpty={isEmpty} inputRef={composerInput} />
+            <Composer isEmpty={isEmpty} inputRef={composerInput} webSearchAvailable={webSearchAvailable} />
             {!isEmpty && (
               <p className="aui-disclaimer">
                 Tutor can make mistakes. Check important work with your course materials.
@@ -255,11 +265,17 @@ const PromptSuggestions: FC<{ onSelect: () => void }> = ({ onSelect }) => {
   );
 };
 
-const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
+const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement>; webSearchAvailable: boolean }> = ({
   isEmpty,
   inputRef,
+  webSearchAvailable,
 }) => {
   const dailyLimited = useDailyLimitReached();
+  const threadId = useAuiState((s) => s.threads.mainThreadId);
+  const webSearch = useWebSearchConsent(threadId);
+  useEffect(() => {
+    setWebSearchConsent(undefined, false);
+  }, [threadId]);
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
 
@@ -314,6 +330,10 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
           aria-label="Message Tutor"
           onKeyDown={onInputKeyDown}
         />
+        {webSearchAvailable && <label className="flex items-center gap-2 px-3 text-sm text-muted-foreground">
+          <input type="checkbox" checked={webSearch} onChange={(event) => setWebSearchConsent(threadId, event.target.checked)} />
+          Allow web search for this message
+        </label>}
         <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
       </div>
     </ComposerPrimitive.Root>

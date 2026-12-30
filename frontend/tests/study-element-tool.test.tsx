@@ -1,11 +1,26 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { backendToolToolkit } from "../src/components/assistant-ui/study-element-tool";
+import { backendToolToolkit } from "../src/components/assistant-ui/backend-tool-toolkit";
 
 afterEach(cleanup);
 
 const StudyElementTool = backendToolToolkit.present_study_element.render;
+
+describe("historical HTML previews", () => {
+  it("shows the original markup as text without creating active content", () => {
+    const html = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+    const HtmlPreviewTool = backendToolToolkit.present_html_preview.render;
+    const { container } = render(
+      <HtmlPreviewTool
+        {...({ args: { title: "Old preview", html }, status: { type: "complete" } } as never)}
+      />,
+    );
+
+    expect(screen.getByText(html)).toBeTruthy();
+    expect(container.querySelector("iframe, img, script")).toBeNull();
+  });
+});
 
 describe("study element accessibility and validation", () => {
   it("includes the visible flashcard face in its accessible name", () => {

@@ -6,12 +6,16 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from uuid import UUID
 
+from PIL import Image
 from pypdf import PdfReader, apply_configuration
 
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_PDF_CHARACTERS = 200_000
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
+MAX_IMAGE_DIMENSION = 10_000
+MAX_IMAGE_PIXELS = 20_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,13 +85,22 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
         except Exception as error:
             raise ValueError("The PDF could not be read.") from error
     elif media_type in ALLOWED_IMAGE_TYPES:
-        valid_signature = (
-            (media_type == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
-            or (media_type == "image/jpeg" and data.startswith(b"\xff\xd8\xff"))
-            or (media_type == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP")
-        )
-        if not valid_signature:
-            raise ValueError("The file contents do not match the selected image type.")
+        try:
+            with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
+                width, height = image.size
+                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    raise ValueError("Image dimensions must be 10,000 pixels or smaller.")
+                if width * height > MAX_IMAGE_PIXELS:
+                    raise ValueError("Images must contain 20 million pixels or fewer.")
+                if getattr(image, "is_animated", False):
+                    raise ValueError("Animated images are not supported.")
+                image.verify()
+            with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
+                image.load()
+        except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+            raise ValueError(
+                "The file contents do not match the selected image type or are invalid."
+            ) from error
         pages = ("",)
     else:
         raise ValueError("Only PDF, JPEG, PNG, and WebP files are supported.")
