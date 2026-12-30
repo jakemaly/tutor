@@ -10,6 +10,7 @@ describe("generated output normalization", () => {
   it.each([
     ["present_study_element", { ...question, kind: "flashcard", options: [options[0]], correct_option_ids: [] }, undefined, "question"],
     ["present_study_element", question, { presented: true }, "question"],
+    ["present_study_element", { ...question, question: "𝑥".repeat(2000) }, undefined, "question"],
     ["present_study_element", { ...question, kind: "true_false" }, undefined, "question"],
     ["present_study_element", { ...question, kind: "multi_select", correct_option_ids: ["a", "b"] }, undefined, "question"],
     ["present_study_elements", { title: "Deck", elements: [question, question] }, { presented: true }, "deck"],

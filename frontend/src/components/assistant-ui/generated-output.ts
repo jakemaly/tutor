@@ -26,13 +26,13 @@ type OutputState = { state: "loading" } | { state: "error" } | { state: "ready";
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= max;
+  typeof value === "string" && value.trim().length > 0 && Array.from(value).length <= max;
 
 function studyElement(value: unknown): value is StudyElement {
   if (!object(value) || typeof value.kind !== "string" || !["flashcard", "mcq", "true_false", "multi_select"].includes(value.kind) ||
       !text(value.question, 2000) || !Array.isArray(value.options) || value.options.length < 1 || value.options.length > 8 ||
       !value.options.every((option: unknown) => object(option) && text(option.id, 64) && /^[A-Za-z0-9_-]+$/.test(option.id) && text(option.label, 500)) ||
-      !(value.explanation == null || (typeof value.explanation === "string" && value.explanation.length <= 2000))) return false;
+      !(value.explanation == null || (typeof value.explanation === "string" && Array.from(value.explanation).length <= 2000))) return false;
   const ids = value.options.map((option: StudyOption) => option.id);
   const correct = value.correct_option_ids ?? [];
   if (!Array.isArray(correct) || correct.length > 8 || correct.some((id: unknown) => typeof id !== "string" || !ids.includes(id)) ||
