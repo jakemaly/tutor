@@ -364,27 +364,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   text-align: center;
 }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
-.workspace-split { display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
-.workspace-split.has-whiteboard { flex-direction: row; }
+.workspace { display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
 .chat-panel { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
-.workspace-divider {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 8px;
-  cursor: col-resize;
-  touch-action: none;
-  outline: none;
-}
-.workspace-divider::after {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 3px;
-  width: 2px;
-  background: var(--border);
-  content: "";
-}
-.workspace-divider:hover::after, .workspace-divider:focus-visible::after { background: var(--ring); }
 .board-slot:not([hidden]) { display: contents; }
 .whiteboard-panel {
   position: relative;
@@ -394,7 +375,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   flex: 1;
   flex-direction: column;
 }
-.workspace-split.has-whiteboard .chat-panel { flex-grow: 0; }
 .whiteboard-loading { align-items: center; justify-content: center; color: var(--muted-foreground); }
 .whiteboard-canvas { position: relative; min-height: 0; flex: 1; }
 .whiteboard-dots { display: block; width: calc(100% + 48px); height: calc(100% + 84px); max-width: none; fill: var(--tl-color-text); opacity: 0.18; }
@@ -421,8 +401,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   position: static;
   padding-left: 0;
 }
-.chat-panel[hidden] { display: none; }
-.chat-panel > .board-chat-toggle { align-self: flex-end; margin: 4px 12px 0; }
 .board-chat-toggle {
   flex: none;
   display: grid;
@@ -433,18 +411,67 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   color: var(--color-text-secondary);
 }
 .board-chat-toggle:hover { background: var(--color-surface-hover); }
-.whiteboard-ask {
+.whiteboard-dock {
   position: absolute;
   z-index: 1;
   bottom: max(24px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  width: min(580px, calc(100% - 32px));
+  width: min(680px, calc(100% - 24px));
+  max-height: calc(100% - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.whiteboard-dock > section {
+  height: min(36dvh, 320px);
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-composer);
+  border: 1px solid var(--color-border-default);
+  box-shadow: 0 4px 20px rgb(24 43 41 / 12%);
+}
+.whiteboard-dock .aui-thread-content { padding-top: 16px; }
+.whiteboard-dock .aui-message-group { gap: 16px; padding-bottom: 12px; }
+.board-files {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  gap: 12px;
+  padding: 6px 8px;
+}
+.board-file { flex: none; position: relative; }
+.board-file .image-preview, .board-file a { width: 104px; height: 80px; }
+.board-file img { object-fit: contain; }
+.board-file a {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--color-surface-student);
+  border-radius: var(--radius-control);
+  font-size: var(--type-size-meta);
+}
+.board-file > button:last-child {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: var(--color-surface-base);
+  border: 1px solid var(--color-border-default);
+  border-radius: 50%;
+}
+.whiteboard-ask {
+  flex: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 10px 10px 10px 20px;
+  padding: 10px;
   background: var(--color-surface-base);
   border: 1px solid var(--color-border-default);
   border-radius: 28px;
@@ -455,7 +482,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   min-width: 0;
   flex: 1;
   field-sizing: content;
-  max-height: 8lh;
+  max-height: min(6lh, 20dvh);
   resize: none;
   outline: none;
   background: transparent;
@@ -477,17 +504,9 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .whiteboard-ask-error { width: 100%; margin: 0; }
 
-@media (orientation: portrait) {
-  .workspace-split.has-whiteboard { flex-direction: column-reverse; }
-  .workspace-divider { cursor: row-resize; }
-  .workspace-divider::after {
-    top: 3px;
-    right: 0;
-    bottom: auto;
-    left: 0;
-    width: auto;
-    height: 2px;
-  }
+@media (max-width: 480px) {
+  .whiteboard-ask { gap: 4px; padding: 7px; }
+  .whiteboard-dock { bottom: max(12px, env(safe-area-inset-bottom)); }
 }
 
 .generated-output {

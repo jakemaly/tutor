@@ -36,3 +36,28 @@ test("image upload remains visible after sending and restoring a thread", async 
   await expect(preview).toHaveCount(1);
   await expect(preview.locator("img")).toHaveJSProperty("naturalWidth", 1);
 });
+
+test("whiteboard attachments have room for preview, removal and sending", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach a PDF or image" }).click();
+  await (await chooser).setFiles(["diagram.png", "second.png"].map(name => ({ name, mimeType: "image/png", buffer: image })));
+  const question = page.getByRole("textbox", { name: "Ask about the whiteboard" });
+  const preview = page.getByRole("button", { name: "Enlarge diagram.png" });
+  await expect(preview).toBeVisible();
+  const rect = (await preview.boundingBox())!;
+  expect(rect.height).toBeGreaterThanOrEqual(64);
+  expect(rect.y + rect.height).toBeLessThan((await question.boundingBox())!.y);
+  await preview.click();
+  await expect(page.getByRole("dialog", { name: "diagram.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Remove second.png" }).click();
+  await question.fill("Explain this diagram");
+  await question.press("Enter");
+  await expect(page.getByRole("region", { name: "Chat" })).toContainText("Try drawing a fraction bar.");
+  await expect(preview).toBeVisible();
+  await expect(question).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});

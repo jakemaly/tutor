@@ -71,7 +71,7 @@ Only the first two are visual styling decisions in the current baseline. The han
 
 The home screen centers the heading, composer, and suggestions within the available space. The desktop sidebar opens by default, with the TMI logo as part of its home link at the top left. The conversation list toggle sits at the top left of the chat area, and New chat sits at the top right. On phones, the toggle opens the conversation list in a drawer. Once a student sends a message, the composer moves to the bottom of the conversation.
 
-Whiteboard opens across the workspace with a floating question field. Sending a question opens resizable chat beside the drawing, or above it on portrait screens. The browser stores drawings by conversation. The composer’s plus button accepts a PDF or image. Image thumbnails open a larger preview. The send button gives way to a stop button while the tutor is replying.
+Whiteboard opens across the workspace with a floating question field. Replies expand above the bottom composer. Attachments have their own preview row, and the canvas stays full width. The browser stores drawings by conversation. The composer’s plus button accepts a PDF or image. Image thumbnails open a larger preview. The send button gives way to a stop button while the tutor is replying.
 
 ## Third-party font license
 

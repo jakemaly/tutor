@@ -1,13 +1,10 @@
-import { PlusIcon, XIcon } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 import {
   Component,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import {
@@ -44,25 +41,10 @@ import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolk
 const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
 type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
-type SplitAxis = "landscape" | "portrait";
-
-const DEFAULT_CHAT_SIZES: Record<SplitAxis, number> = { landscape: 32, portrait: 43 };
-const MIN_CHAT_SIZE = 20;
-const MAX_CHAT_SIZE = 45;
-
 export default function App() {
   const error = useSyncExternalStore(subscribeAppError, getAppError);
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
-  const [boardChatOpen, setBoardChatOpen] = useState(false);
-  const split = whiteboardOpen && boardChatOpen;
-  const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
-  const [isPortrait, setIsPortrait] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
-  );
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const chatPanel = useRef<HTMLElement>(null);
-  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis; bounds: DOMRect; size: number } | null>(null);
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -115,77 +97,6 @@ export default function App() {
     },
   });
 
-  useEffect(() => {
-    const orientation = window.matchMedia("(orientation: portrait)");
-    const updateOrientation = () => setIsPortrait(orientation.matches);
-    orientation.addEventListener("change", updateOrientation);
-    return () => orientation.removeEventListener("change", updateOrientation);
-  }, []);
-
-  const threadId = useSyncExternalStore(runtime.threads.subscribe, () => runtime.threads.getState().mainThreadId);
-  useEffect(() => {
-    setBoardChatOpen(false);
-    dividerDrag.current = null;
-  }, [threadId]);
-
-  const selectWorkspace = (open: boolean) => {
-    if (open && !whiteboardOpen) {
-      setChatSizes(DEFAULT_CHAT_SIZES);
-    }
-    if (!open) {
-      dividerDrag.current = null;
-      setBoardChatOpen(false);
-    }
-    setWhiteboardOpen(open);
-  };
-
-  const resizeChat = (axis: SplitAxis, size: number) => {
-    setChatSizes((current) => ({
-      ...current,
-      [axis]: Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, size)),
-    }));
-  };
-
-  const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!workspaceRef.current || dividerDrag.current) return;
-    const axis = isPortrait ? "portrait" : "landscape";
-    const bounds = workspaceRef.current.getBoundingClientRect();
-    dividerDrag.current = { pointerId: event.pointerId, axis, bounds, size: chatSizes[axis] };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-
-  const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dividerDrag.current;
-    if (!drag || drag.pointerId !== event.pointerId || !chatPanel.current) return;
-    const { bounds } = drag;
-
-    const total = drag.axis === "portrait" ? bounds.height : bounds.width;
-    if (!total) return;
-    const size =
-      drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
-    drag.size = Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, (size / total) * 100));
-    chatPanel.current.style.flexBasis = `${drag.size}%`;
-    const percent = Math.round(drag.size);
-    event.currentTarget.setAttribute("aria-valuenow", String(percent));
-    event.currentTarget.setAttribute("aria-valuetext", `${percent}% chat pane`);
-  };
-
-  const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dividerDrag.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dividerDrag.current = null;
-    resizeChat(drag.axis, drag.size);
-  };
-
-  const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const axis: SplitAxis = isPortrait ? "portrait" : "landscape";
-    const growsChat = isPortrait ? event.key === "ArrowUp" : event.key === "ArrowLeft";
-    const shrinksChat = isPortrait ? event.key === "ArrowDown" : event.key === "ArrowRight";
-    if (!growsChat && !shrinksChat) return;
-    event.preventDefault();
-    resizeChat(axis, chatSizes[axis] + (growsChat ? 2 : -2));
-  };
-
   const startNewChat = () => {
     clearAppError("new-chat");
     void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
@@ -197,7 +108,7 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={selectWorkspace} />
+            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={setWhiteboardOpen} />
             {error && (
               <ErrorState
                 className="app-error"
@@ -215,48 +126,9 @@ export default function App() {
                 }}
               />
             )}
-            <div
-              ref={workspaceRef}
-              className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
-            >
-              <WhiteboardHost split={split} open={whiteboardOpen} onSent={() => setBoardChatOpen(true)} />
-              {split && (
-                <div
-                  className="workspace-divider"
-                  role="separator"
-                  aria-label={isPortrait ? "Resize chat pane height" : "Resize chat pane width"}
-                  aria-orientation={isPortrait ? "horizontal" : "vertical"}
-                  aria-valuemin={MIN_CHAT_SIZE}
-                  aria-valuemax={MAX_CHAT_SIZE}
-                  aria-valuenow={Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}
-                  aria-valuetext={`${Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}% chat pane`}
-                  tabIndex={0}
-                  onPointerDown={onDividerPointerDown}
-                  onPointerMove={onDividerPointerMove}
-                  onPointerUp={onDividerPointerUp}
-                  onPointerCancel={onDividerPointerUp}
-                  onLostPointerCapture={onDividerPointerUp}
-                  onKeyDown={onDividerKeyDown}
-                />
-              )}
-              <section
-                ref={chatPanel}
-                className="chat-panel"
-                hidden={whiteboardOpen && !split}
-                aria-label="Chat"
-                style={
-                  split
-                    ? { flex: `0 0 ${chatSizes[isPortrait ? "portrait" : "landscape"]}%` }
-                    : undefined
-                }
-              >
-                {split && (
-                  <button className="board-chat-toggle" type="button" aria-label="Hide chat" onClick={() => setBoardChatOpen(false)}>
-                    <XIcon size={18} />
-                  </button>
-                )}
-                <Thread />
-              </section>
+            <div className="workspace">
+              <WhiteboardHost open={whiteboardOpen} />
+              {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
             </div>
           </SidebarInset>
         </SidebarProvider>
@@ -298,9 +170,7 @@ function useSavedRuntimeAdapters() {
   return { history };
 }
 
-type BoardWorkspace = { open: boolean; split: boolean; onSent: () => void };
-
-function WhiteboardHost({ open, split, onSent }: BoardWorkspace) {
+function WhiteboardHost({ open }: { open: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const [recent, setRecent] = useState<string[]>([]);
   const previous = recent.find((id) => id !== threadId);
@@ -311,10 +181,10 @@ function WhiteboardHost({ open, split, onSent }: BoardWorkspace) {
   }, [threadId, keepPrevious, previous]);
 
   const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
-  return boards.map((id) => <ConversationBoard split={split && id === threadId} onSent={onSent} key={id} open={open && id === threadId} threadId={id} />);
+  return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
 }
 
-function ConversationBoard({ open, split, threadId, onSent }: BoardWorkspace & { threadId: string }) {
+function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
 
@@ -338,7 +208,9 @@ function ConversationBoard({ open, split, threadId, onSent }: BoardWorkspace & {
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
     <WhiteboardErrorBoundary>
-      <board.Panel split={split} onSent={onSent} open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
+      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`}>
+        <Thread board />
+      </board.Panel>
     </WhiteboardErrorBoundary>
   </div>;
 }
