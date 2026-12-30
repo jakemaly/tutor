@@ -52,7 +52,7 @@ from app.attachment_store import (
     MemoryAttachments,
     UnavailableAttachments,
 )
-from app.compaction import ContextTooLargeError
+from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
@@ -999,9 +999,12 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
+                        compacted_messages = await compact_messages(
+                            app.state.model, input_messages, app_settings
+                        )
                         reply = await _stream_graph(
                             selected_graph,
-                            input_messages,
+                            compacted_messages,
                             controller,
                             sources,
                             allowed_source_ids,
@@ -1018,12 +1021,6 @@ def create_app(
                     # Text already streamed stays in the reply; the guest sees why it stopped.
                     outcome = "timeout"
                     controller.add_error(TIMEOUT_MESSAGE)
-                except ContextTooLargeError:
-                    outcome = "error"
-                    controller.add_error(
-                        "The context is too large. Send a shorter message "
-                        "or a smaller attachment excerpt."
-                    )
                 except asyncio.CancelledError:
                     # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"

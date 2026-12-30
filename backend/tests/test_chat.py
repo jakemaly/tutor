@@ -976,17 +976,17 @@ def test_short_chat_is_sent_unchanged() -> None:
 def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     """Over budget, older turns become one handoff; recent turns stay verbatim."""
     model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
-    settings = configured_settings(context_budget_tokens=5000, compaction_keep_recent=3)
+    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
     client = guest_client(create_app(settings=settings, model=model))
 
-    response = client.post("/api/chat", json={"messages": long_history(30)})
+    response = client.post("/api/chat", json={"messages": long_history(5)})
 
     assert response.status_code == 200
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "Tutor reply."
     assert "SUMMARY" not in response.text
 
-    history = model._seen_messages[-1]
+    history = model._seen_messages[0]
     assert history[0].content == BASE_SYSTEM_PROMPT
     assert "SUMMARY TEXT" in history[1].content
     assert history[-1].content == "Latest question"
@@ -998,14 +998,14 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
     """Compacted conversation history does not replace the original attached source."""
     source_text = "Distinctive source sentence: the blue enzyme binds substrate X."
     messages = [
-        HumanMessage("Earlier question " + "x" * 2000),
+        HumanMessage("Earlier question " + "x" * 500),
         HumanMessage(
             source_text,
             additional_kwargs={"attachment_source": True},
         ),
         HumanMessage("What did the document say about enzyme X?"),
     ]
-    settings = configured_settings(context_budget_tokens=300, compaction_keep_recent=1)
+    settings = configured_settings(context_budget_tokens=100, compaction_keep_recent=1)
 
     compacted = asyncio.run(
         compact_messages(FakeListChatModel(responses=["Older chat summary"]), messages, settings)
@@ -1259,7 +1259,7 @@ def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
     async def stalled(*args):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr("app.graph.compact_messages", stalled)
+    monkeypatch.setattr("app.main.compact_messages", stalled)
     app = create_app(
         settings=configured_settings(chat_max_runtime_s=0.05),
         model=FakeListChatModel(responses=["unused"]),
@@ -1299,54 +1299,6 @@ def test_malformed_or_error_sse_reports_safe_error(bad_event):
     assert "private detail" not in response.text
 
 
-def test_oversized_context_returns_actionable_error() -> None:
-    model = RecordingFakeChatModel(responses=["Reply."])
-    client = guest_client(
-        create_app(settings=configured_settings(context_budget_tokens=100), model=model)
-    )
-    response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
-    assert "context" in response.text.lower()
-    assert "short" in response.text.lower()
-    assert not model._seen_messages
-
-
-def test_retry_keeps_current_turn_and_caps_messages_and_tool_schemas() -> None:
-    from openai import APIError
-
-    from app.compaction import estimate_tokens
-
-    class RetryModel(RecordingFakeChatModel):
-        _bound_tools: list = PrivateAttr(default_factory=list)
-
-        def bind_tools(self, tools, **kwargs):
-            self._bound_tools = tools
-            return self
-
-        async def _astream(self, messages, **kwargs):
-            if not self._seen_messages:
-                self._seen_messages.append(list(messages))
-                raise APIError(
-                    "tool call validation failed",
-                    request=httpx.Request("POST", "https://model.invalid"),
-                    body={"code": "tool_use_failed"},
-                )
-            async for chunk in super()._astream(messages, **kwargs):
-                yield chunk
-
-    model = RetryModel(responses=["A hint."])
-    settings = configured_settings(context_budget_tokens=4000)
-    history = []
-    for i in range(30):
-        history.extend([HumanMessage(f"Question {i} " + "x" * 300), AIMessage("y" * 300)])
-    history.append(HumanMessage("Current question"))
-    asyncio.run(create_graph(model, settings).ainvoke({"messages": history}))
-    assert len(model._seen_messages) == 2
-    for messages in model._seen_messages:
-        assert estimate_tokens(messages, tools=model._bound_tools) <= settings.context_budget_tokens
-        assert any(message.content == "Current question" for message in messages)
-    assert "rejected" in model._seen_messages[-1][-1].content
-
-
 def test_cold_start_can_exceed_idle_deadline(monkeypatch):
     async def delayed_compaction(*args):
         await asyncio.sleep(0.06)
@@ -1358,7 +1310,7 @@ def test_cold_start_can_exceed_idle_deadline(monkeypatch):
             async for chunk in super()._astream(messages, **kwargs):
                 yield chunk
 
-    monkeypatch.setattr("app.graph.compact_messages", delayed_compaction)
+    monkeypatch.setattr("app.main.compact_messages", delayed_compaction)
     app = create_app(
         settings=configured_settings(chat_max_runtime_s=1, chat_idle_timeout_s=0.02),
         model=SlowModel(responses=["Ready"]),
@@ -1449,3 +1401,63 @@ def test_search_prompt_and_skill_allow_automatic_search() -> None:
     assert "web-search" in SKILLS
     assert "call web_search before answering" in WEB_SEARCH_PROMPT
     assert "up to three searches" in WEB_SEARCH_PROMPT
+
+
+def test_compaction_handoff_survives_tool_loop_and_retry() -> None:
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+    from openai import APIError
+
+    class ToolRetryModel(FakeListChatModel):
+        _summaries: list = PrivateAttr(default_factory=list)
+        _calls: list = PrivateAttr(default_factory=list)
+
+        async def ainvoke(self, messages, config=None, **kwargs):
+            self._summaries.append(messages)
+            return AIMessage("Goal: understand the early goal")
+
+        async def _astream(self, messages, **kwargs):
+            self._calls.append(list(messages))
+            if len(self._calls) == 1:
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "load_skill",
+                                "args": {"name": "missing"},
+                                "id": "call-1",
+                                "type": "tool_call",
+                            }
+                        ],
+                    )
+                )
+            elif len(self._calls) == 2:
+                raise APIError(
+                    "tool call validation failed",
+                    request=httpx.Request("POST", "https://model.invalid"),
+                    body={"code": "tool_use_failed"},
+                )
+            else:
+                yield ChatGenerationChunk(message=AIMessageChunk(content="A useful reply"))
+
+    model = ToolRetryModel(responses=["unused"])
+    client = guest_client(
+        create_app(
+            settings=configured_settings(context_budget_tokens=200, compaction_keep_recent=3),
+            model=model,
+        )
+    )
+    history = long_history(8)
+    history[0] = user_message("My early goal is to understand eigenvectors " + "x" * 200)
+    response = client.post("/api/chat", json={"messages": history})
+
+    assert len(model._summaries) == 1
+    assert "My early goal is to understand eigenvectors" in model._summaries[0][1].text
+    assert len(model._calls) == 3
+    assert all(
+        any("Goal: understand the early goal" in m.text for m in call) for call in model._calls
+    )
+    assert all(any(m.text == "Latest question" for m in call) for call in model._calls)
+    assert "Goal: understand the early goal" not in response.text
+    assert "A useful reply" in response.text

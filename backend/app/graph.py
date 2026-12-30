@@ -10,7 +10,6 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from openai import APIError
 
 from app.artifacts import ArtifactBackend, ArtifactStore
-from app.compaction import compact_messages, estimate_tokens
 from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
 from app.skills import build_system_prompt, discover_skills, make_load_skill
@@ -119,27 +118,11 @@ def create_graph(
         | tutor
     )
 
-    active_settings = settings or Settings(_env_file=None)
-    overhead = estimate_tokens([SystemMessage(content=system_prompt)], tools=tools)
-
     async def chat(state: MessagesState) -> dict[str, list[BaseMessage]]:
         """Stream one assistant reply and return it as the graph's new message."""
         feedback = []
         for attempt in range(MAX_TOOL_CALL_RETRIES + 1):
-            messages = await compact_messages(
-                model,
-                list(state["messages"]),
-                active_settings.model_copy(
-                    update={
-                        "context_budget_tokens": (
-                            active_settings.context_budget_tokens
-                            - overhead
-                            - estimate_tokens(feedback)
-                        )
-                    }
-                ),
-            )
-            messages += feedback
+            messages = [*state["messages"], *feedback]
             # Stream the chain so the API can forward tokens before the full reply is ready.
             response = None
             seen_token = False
