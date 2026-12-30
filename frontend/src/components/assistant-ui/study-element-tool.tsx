@@ -9,7 +9,7 @@ type RecordInteraction = (input: { type: "action"; payload: unknown }) => Promis
 
 const StudyItem: FC<{
   element: StudyElement;
-  recordInteraction?: (input: { type: "action"; payload: unknown }) => Promise<void>;
+  recordInteraction?: RecordInteraction;
   elementIndex: number;
 }> = ({ element, recordInteraction, elementIndex }) => {
   const id = useId();
@@ -104,7 +104,7 @@ const StudyItem: FC<{
                 name={id}
                 value={option.id}
                 checked={selectedIds.includes(option.id)}
-                        disabled={graded !== null || savingAnswer}
+                disabled={graded !== null || savingAnswer}
                 onChange={() => toggleOption(option.id)}
               />
               <span>{option.label}</span>
@@ -114,7 +114,7 @@ const StudyItem: FC<{
       </fieldset>
       <button
         type="button"
-        className="study-submit"
+        className="generated-action generated-action-primary"
         disabled={!selectedIds.length || graded !== null || savingAnswer}
         onClick={submitAnswer}
       >
@@ -151,8 +151,8 @@ const StudyDeck: FC<{ title: string; elements: StudyElement[]; recordInteraction
       <StudyItem element={element} recordInteraction={recordInteraction} elementIndex={index} />
     </div>)}
     <nav className="study-set-navigation" aria-label="Study set cards">
-      <button type="button" disabled={activeIndex === 0} onClick={() => setActiveIndex((value) => value - 1)}>Previous</button>
-      <button type="button" disabled={activeIndex === elements.length - 1} onClick={() => setActiveIndex((value) => value + 1)}>Next</button>
+      <button className="generated-action" type="button" disabled={activeIndex === 0} onClick={() => setActiveIndex((value) => value - 1)}>Previous</button>
+      <button className="generated-action" type="button" disabled={activeIndex === elements.length - 1} onClick={() => setActiveIndex((value) => value + 1)}>Next</button>
     </nav>
   </>;
 };
@@ -193,7 +193,7 @@ const OutputContent: FC<{ output: GeneratedOutput; recordInteraction?: RecordInt
 
 export const GeneratedToolView: FC<{ tool: GeneratedTool; args: unknown; result: unknown; status: { type: string; reason?: string }; recordInteraction?: RecordInteraction }> = ({ tool, args, result, status, recordInteraction }) => {
   const normalized = normalizeGeneratedOutput(tool, args, result, status);
-  return <section className="study-element generated-output">
+  return <section className="generated-output">
     {normalized.state === "loading" ? <p className="study-tool-status" role="status">Preparing…</p> :
       normalized.state === "error" ? <p className="study-tool-error" role="alert">This content could not be prepared. Please ask again.</p> :
       <OutputContent output={normalized.output} recordInteraction={recordInteraction} />}
@@ -201,8 +201,9 @@ export const GeneratedToolView: FC<{ tool: GeneratedTool; args: unknown; result:
 };
 
 function toolRenderer(tool: GeneratedTool): ToolCallMessagePartComponent {
-  return ({ args, result, status, unstable_recordInteraction }) => <GeneratedToolView tool={tool} args={args} result={result} status={status} recordInteraction={unstable_recordInteraction} />;
+  return ({ args, result, status, isError, unstable_recordInteraction }) => <GeneratedToolView tool={tool} args={args} result={result} status={isError ? { type: "incomplete" } : status} recordInteraction={unstable_recordInteraction} />;
 }
 export const StudyElementTool = toolRenderer("present_study_element");
 export const StudySetTool = toolRenderer("present_study_elements");
 export const HtmlPreviewTool = toolRenderer("present_html_preview");
+export const DocumentCard = toolRenderer("create_study_document");

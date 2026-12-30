@@ -23,6 +23,9 @@ describe("generated output normalization", () => {
   it.each([
     ["present_study_element", { ...question, options: [options[0], options[0]] }, undefined],
     ["present_study_element", { ...question, explanation: {} }, undefined],
+    ["present_study_element", { ...question, kind: ["mcq"] }, undefined],
+    ["present_study_element", question, { presented: false }],
+    ["present_html_preview", { title: "Diagram", html: "<p>Example</p>" }, { presented: false }],
     ["present_study_element", { ...question, correct_option_ids: ["a", "a"] }, undefined],
     ["present_study_elements", { title: "Deck", elements: [question, null] }, undefined],
     ["present_html_preview", { title: "Diagram", html: " ".repeat(3) }, undefined],

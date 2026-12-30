@@ -29,7 +29,7 @@ const text = (value: unknown, max: number): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
 
 function studyElement(value: unknown): value is StudyElement {
-  if (!object(value) || !["flashcard", "mcq", "true_false", "multi_select"].includes(String(value.kind)) ||
+  if (!object(value) || typeof value.kind !== "string" || !["flashcard", "mcq", "true_false", "multi_select"].includes(value.kind) ||
       !text(value.question, 2000) || !Array.isArray(value.options) || value.options.length < 1 || value.options.length > 8 ||
       !value.options.every((option: unknown) => object(option) && text(option.id, 64) && /^[A-Za-z0-9_-]+$/.test(option.id) && text(option.label, 500)) ||
       !(value.explanation == null || (typeof value.explanation === "string" && value.explanation.length <= 2000))) return false;
@@ -56,7 +56,7 @@ function documentResult(value: unknown): value is DocumentResult {
 }
 
 export function normalizeGeneratedOutput(tool: GeneratedTool, args: unknown, result: unknown, status: { type: string; reason?: string }): OutputState {
-  if (status.type === "incomplete" || (object(result) && result.error)) return { state: "error" };
+  if (status.type === "incomplete" || (object(result) && (result.error || result.presented === false))) return { state: "error" };
   if (status.type === "running") return { state: "loading" };
   if (tool === "create_study_document") return documentResult(result) ? { state: "ready", output: { kind: "document", document: result } } : { state: "error" };
   if (tool === "present_study_element") return studyElement(args) ? { state: "ready", output: { kind: "question", element: args } } : { state: "error" };

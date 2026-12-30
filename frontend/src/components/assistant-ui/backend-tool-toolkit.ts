@@ -1,5 +1,5 @@
 import { defineToolkit } from "@assistant-ui/react";
-import { HtmlPreviewTool, StudyElementTool, StudySetTool } from "./study-element-tool";
+import { DocumentCard, HtmlPreviewTool, StudyElementTool, StudySetTool } from "./study-element-tool";
 
 export const backendToolToolkit = defineToolkit({
   present_study_element: {
@@ -11,6 +11,11 @@ export const backendToolToolkit = defineToolkit({
     type: "backend",
     display: "standalone",
     render: StudySetTool,
+  },
+  create_study_document: {
+    type: "backend",
+    display: "standalone",
+    render: DocumentCard,
   },
   present_html_preview: {
     type: "backend",

@@ -91,11 +91,11 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
     <>
       <div className="generated-document-header">
         <FileTextIcon className="text-muted-foreground size-8 shrink-0" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{result.title}</p>
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <p className="font-semibold">{result.title}</p>
           <p className="text-muted-foreground text-sm">
-            {result.format.toUpperCase()} · {formatSize(result.size)} ·{" "}
-            {expired ? "expired, ask me to create it again" : "available for 30 minutes"}
+            {result.format.toUpperCase()} · {formatSize(result.size)}
+            {!expired && ` · Expires ${new Date(expiresAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
           </p>
         </div>
         {!expired && (
@@ -124,9 +124,9 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
           </div>
         )}
       </div>
-      {problem && (
+      {(problem || expired) && (
         <p role="alert" className="study-tool-error">
-          {problem}
+          {expired ? EXPIRED_MESSAGE : problem}
         </p>
       )}
       {showPreview && (
