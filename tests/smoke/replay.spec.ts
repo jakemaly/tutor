@@ -28,4 +28,5 @@ test("a completed reply survives a lost client history write and replays once", 
   if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   await page.getByText(question, { exact: true }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Can I try another fraction?" })).toBeVisible();
 });
