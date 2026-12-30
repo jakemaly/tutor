@@ -100,22 +100,50 @@ html, body, #root { width: 100%; min-width: 320px; height: 100%; margin: 0; }
 body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] { transition: none; }
 .aui-sidebar-header { height: 54px; justify-content: center; }
 .chat-controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 20px;
+  gap: 4px;
+  padding: 10px 12px;
 }
 
 @media (min-width: 768px) {
-  .chat-controls { justify-content: flex-end; }
-  .chat-controls [data-slot="sidebar-trigger"] {
-    position: fixed;
-    top: 13px;
-    left: 20px;
-    z-index: 20;
-  }
+  .chat-controls { padding-inline: 20px; }
   .aui-sidebar-header { padding-inline-start: 52px; }
+}
+
+.chat-controls [data-slot="sidebar-trigger"] { justify-self: start; }
+.chat-controls > .new-chat-button { justify-self: end; white-space: nowrap; }
+.workspace-control {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--muted);
+  font-family: var(--font-ui);
+}
+.workspace-control button {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--foreground);
+  font-size: var(--type-size-control-secondary);
+  font-weight: 500;
+}
+.workspace-control button[aria-pressed="true"] {
+  background: var(--background);
+  color: var(--color-text-accent-hover);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+.workspace-control button:hover { color: var(--color-text-accent-hover); }
+.workspace-control button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+@media (max-width: 380px) {
+  .chat-controls { padding-inline: 8px; }
+  .workspace-control button { padding-inline: 7px; font-size: 12px; }
+  .chat-controls > .new-chat-button { gap: 4px; padding-inline: 7px; font-size: 12px; }
+  .chat-controls > .new-chat-button span { display: none; }
 }
 
 .new-chat-button {

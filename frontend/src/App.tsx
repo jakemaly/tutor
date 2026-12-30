@@ -10,7 +10,6 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
   AuiConfig,
   AssistantRuntimeProvider,
@@ -117,9 +116,9 @@ export default function App() {
     return () => orientation.removeEventListener("change", updateOrientation);
   }, []);
 
-  const toggleWhiteboard = () => {
-    if (!whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
-    setWhiteboardOpen(!whiteboardOpen);
+  const selectWorkspace = (open: boolean) => {
+    if (open && !whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
+    setWhiteboardOpen(open);
   };
 
   const resizeChat = (axis: SplitAxis, size: number) => {
@@ -175,7 +174,7 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onToggleWhiteboard={toggleWhiteboard} />
+            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={selectWorkspace} />
             {error && (
               <div className="error-banner" role="alert">
                 <span>{error}</span>
@@ -232,7 +231,7 @@ export default function App() {
   );
 }
 
-function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {
+function ChatControls({ onNewChat, whiteboardOpen, onSelectWorkspace }: { onNewChat: () => void; whiteboardOpen: boolean; onSelectWorkspace: (open: boolean) => void }) {
   const { open, openMobile, isMobile } = useSidebar();
 
   return (
@@ -241,10 +240,10 @@ function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNew
         aria-label="Toggle conversation list"
         aria-expanded={isMobile ? openMobile : open}
       />
-      <button className="new-chat-button" type="button" onClick={onToggleWhiteboard} aria-pressed={whiteboardOpen}>
-        {whiteboardOpen ? <ArrowLeftIcon className="inline size-3.5" aria-hidden="true" /> : <PenLineIcon className="inline size-3.5" aria-hidden="true" />}
-        {whiteboardOpen ? " Back to Tutor" : " Whiteboard"}
-      </button>
+      <div className="workspace-control" role="group" aria-label="Workspace">
+        <button type="button" aria-pressed={!whiteboardOpen} onClick={() => onSelectWorkspace(false)}>Chat</button>
+        <button type="button" aria-pressed={whiteboardOpen} onClick={() => onSelectWorkspace(true)}>Whiteboard</button>
+      </div>
       <button className="new-chat-button" type="button" onClick={onNewChat}>
         <span aria-hidden="true">＋</span> New chat
       </button>
