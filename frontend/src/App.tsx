@@ -1,3 +1,4 @@
+import { PlusIcon } from "lucide-react";
 import {
   Component,
   lazy,
@@ -6,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -20,6 +22,8 @@ import {
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
+import { ErrorState } from "@/components/error-state";
+import { getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -48,7 +52,8 @@ const MIN_CHAT_SIZE = 20;
 const MAX_CHAT_SIZE = 45;
 
 export default function App() {
-  const [error, setError] = useState<string | null>(null);
+  const error = useSyncExternalStore(subscribeAppError, getAppError);
+  const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
   const [isPortrait, setIsPortrait] = useState(
@@ -99,7 +104,7 @@ export default function App() {
         },
         adapters: { attachments: attachmentAdapter },
         onResponse: async (response) => {
-          if (response.ok) setError(null);
+          if (response.ok) reportAppError(null);
           // A missing or expired credential: renew it before the guest presses Retry.
           if (response.status === 401) resetGuest();
           await recordChatResponse(response);
@@ -162,10 +167,8 @@ export default function App() {
   };
 
   const startNewChat = () => {
-    setError(null);
-    void runtime.threads.switchToNewThread().catch((cause: unknown) => {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    });
+    reportAppError(null);
+    void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
   };
 
   return (
@@ -176,16 +179,22 @@ export default function App() {
           <SidebarInset className="app-main">
             <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={selectWorkspace} />
             {error && (
-              <div className="error-banner" role="alert">
-                <span>{error}</span>
-                <button
-                  className="error-dismiss"
-                  onClick={() => setError(null)}
-                  aria-label="Dismiss error"
-                >
-                  ×
-                </button>
-              </div>
+              <ErrorState
+                className="app-error"
+                title={error === "session" ? "Could not start your session." : error === "new-chat" ? "Could not start a new chat." : "Could not access saved chats."}
+                detail={error === "session" ? "Retry, then send your message again." : error === "storage" ? "Try the action again." : "Please try again."}
+                actionLabel={error === "storage" ? "Dismiss" : "Retry"}
+                retrying={retrying}
+                onRetry={() => {
+                  if (error === "new-chat") { startNewChat(); return; }
+                  if (error === "storage") { reportAppError(null); return; }
+                  setRetrying(true);
+                  void ensureGuest().then(async () => {
+                    if (runtime.threads.getState().loadError) await runtime.threads.reload();
+                    reportAppError(null);
+                  }).catch(() => {}).finally(() => setRetrying(false));
+                }}
+              />
             )}
             <div
               ref={workspaceRef}
@@ -245,7 +254,7 @@ function ChatControls({ onNewChat, whiteboardOpen, onSelectWorkspace }: { onNewC
         <button type="button" aria-pressed={whiteboardOpen} onClick={() => onSelectWorkspace(true)}>Whiteboard</button>
       </div>
       <button className="new-chat-button" type="button" onClick={onNewChat}>
-        <span aria-hidden="true">＋</span> New chat
+        <PlusIcon aria-hidden="true" className="size-4" /> New chat
       </button>
     </header>
   );
@@ -280,9 +289,8 @@ function WhiteboardHost() {
   }, [aui, threadId, attempt]);
 
   if (board?.threadId === threadId && board.error) {
-    return <div className="whiteboard-panel whiteboard-loading" role="alert">
-      <p>Could not open the whiteboard.</p>
-      <button type="button" onClick={() => { setBoard(undefined); setAttempt((value) => value + 1); }}>Try again</button>
+    return <div className="whiteboard-panel whiteboard-loading">
+      <ErrorState title="Could not open the whiteboard." detail="Try opening it again." retrying={false} onRetry={() => { setBoard(undefined); setAttempt((value) => value + 1); }} />
     </div>;
   }
   if (board?.threadId !== threadId || !board.remoteId) {
@@ -299,9 +307,8 @@ class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { faile
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading" role="alert">
-      <p>Could not open the whiteboard.</p>
-      <button type="button" onClick={() => window.location.reload()}>Reload page</button>
+    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading">
+      <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." retrying={false} actionLabel="Reload page" onRetry={() => window.location.reload()} />
     </div>;
     return this.props.children;
   }

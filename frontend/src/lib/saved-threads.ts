@@ -1,4 +1,5 @@
 import { createAssistantStream } from "assistant-stream";
+import { reportAppError } from "./app-error";
 import {
   createSimpleTitleAdapter,
   type RemoteThreadListAdapter,
@@ -22,6 +23,7 @@ export function ensureGuest() {
     })
     .catch((error: unknown) => {
       guestReady = undefined;
+      reportAppError("session");
       throw error;
     });
   return guestReady;
@@ -34,13 +36,27 @@ export function resetGuest() {
 
 async function request(path: string, method = "GET", body?: object) {
   await ensureGuest();
-  const response = await fetch(`/api/threads${path}`, {
-    method,
-    cache: "no-store",
-    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
-  });
-  if (!response.ok) throw new Error("Could not access your saved conversation. Please try again.");
-  return response;
+  try {
+    const response = await fetch(`/api/threads${path}`, {
+      method,
+      cache: "no-store",
+      ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok) throw new Error();
+    return response;
+  } catch {
+    reportAppError("storage");
+    throw new Error("Could not access your saved conversation. Please try again.");
+  }
+}
+
+async function readStoredJson<T>(response: Response): Promise<T> {
+  try {
+    return await response.json() as T;
+  } catch {
+    reportAppError("storage");
+    throw new Error("Could not access your saved conversation. Please try again.");
+  }
 }
 
 function hydrateThread(thread: ThreadMetadata): ThreadMetadata {
@@ -52,16 +68,20 @@ function hydrateThread(thread: ThreadMetadata): ThreadMetadata {
 
 export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   async list() {
-    const result: ThreadList = await (await request("")).json();
+    const result = await readStoredJson<ThreadList>(await request(""));
+    if (!result || !Array.isArray(result.threads)) {
+      reportAppError("storage");
+      throw new Error("Could not access your saved conversation. Please try again.");
+    }
     return { threads: result.threads.map(hydrateThread) };
   }
 
   async initialize(id: string) {
-    return (await request("", "POST", { id })).json();
+    return readStoredJson<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>(await request("", "POST", { id }));
   }
 
   async fetch(id: string) {
-    return hydrateThread(await (await request(`/${id}`)).json());
+    return hydrateThread(await readStoredJson<ThreadMetadata>(await request(`/${id}`)));
   }
 
   async rename(id: string, title: string) {
@@ -96,7 +116,7 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
   async load(): Promise<History> {
     const id = this.getThreadId();
     if (!id) return { messages: [] };
-    const history: History = await (await request(`/${id}/history`)).json();
+    const history = await readStoredJson<History>(await request(`/${id}/history`));
     return {
       ...history,
       messages: history.messages.map((item) => ({

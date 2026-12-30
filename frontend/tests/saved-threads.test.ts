@@ -41,3 +41,21 @@ describe("saved thread history", () => {
     });
   });
 });
+
+it("reports malformed saved thread data without exposing its contents", async () => {
+  const { getAppError, reportAppError } = await import("../src/lib/app-error");
+  const { resetGuest, SavedThreadListAdapter } = await import("../src/lib/saved-threads");
+  resetGuest();
+  reportAppError(null);
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+    .mockResolvedValueOnce(new Response("provider secret", { status: 200 })));
+  try {
+    await expect(new SavedThreadListAdapter().list()).rejects.toThrow("Could not access your saved conversation");
+    expect(getAppError()).toBe("storage");
+  } finally {
+    vi.unstubAllGlobals();
+    resetGuest();
+    reportAppError(null);
+  }
+});

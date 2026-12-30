@@ -128,7 +128,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   padding: 0 10px;
   border-radius: 6px;
   color: var(--foreground);
-  font-size: var(--type-size-control-secondary);
+  font-size: var(--type-size-control);
   font-weight: 500;
 }
 .workspace-control button[aria-pressed="true"] {
@@ -141,9 +141,9 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 
 @media (max-width: 380px) {
   .chat-controls { padding-inline: 8px; }
-  .workspace-control button { padding-inline: 7px; font-size: 12px; }
-  .chat-controls > .new-chat-button { gap: 4px; padding-inline: 7px; font-size: 12px; }
-  .chat-controls > .new-chat-button span { display: none; }
+  .workspace-control button { padding-inline: 7px; font-size: var(--type-size-meta); }
+  .chat-controls > .new-chat-button { gap: 4px; padding-inline: 7px; font-size: var(--type-size-meta); }
+  .chat-controls > .new-chat-button svg { display: none; }
 }
 
 .new-chat-button {
@@ -160,7 +160,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .new-chat-button:hover { background: var(--color-surface-hover); }
 .new-chat-button:focus-visible,
-.error-dismiss:focus-visible,
 .aui-prompt-row button:focus-visible,
 .aui-followup-suggestions button:focus-visible {
   outline: 2px solid var(--color-focus);
@@ -436,7 +435,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border: 1px solid var(--border);
   border-radius: 18px;
   background: transparent;
-  font-size: 0.9rem;
+  font-size: var(--type-size-message);
 }
 .whiteboard-ask-send {
   display: inline-flex;
@@ -447,10 +446,10 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: 18px;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: 0.82rem;
+  font-size: var(--type-size-control);
 }
 .whiteboard-ask-send:disabled { opacity: 0.45; }
-.whiteboard-ask-error { width: 100%; margin: 0; color: var(--destructive); font-size: 0.82rem; }
+.whiteboard-ask-error { width: 100%; margin: 0; }
 
 @media (orientation: portrait) {
   .workspace-split.has-whiteboard { flex-direction: column-reverse; }
@@ -572,15 +571,11 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .generated-document-preview { width: 100%; height: 28rem; border: 1px solid var(--border); background: white; }
 .generated-document-outline { margin: 0; padding-left: 1.5rem; color: var(--muted-foreground); font-size: var(--type-size-control); }
 
-.error-banner {
+.error-state {
   display: flex;
-  flex-shrink: 0;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  margin: 10px auto 0;
+  gap: 10px;
   padding: 12px 14px;
-  width: min(calc(100% - 32px), var(--layout-content-width));
   border: 1px solid var(--color-feedback-error-border);
   border-radius: var(--radius-error);
   background: var(--color-feedback-error-surface);
@@ -588,7 +583,15 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   font-size: var(--type-size-control);
   overflow-wrap: anywhere;
 }
-.error-dismiss { flex-shrink: 0; padding: 0 3px; font-size: 1.2rem; }
+.error-state-icon { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+.error-state-copy { flex: 1; min-width: 0; }
+.error-state-copy p { margin: 0; }
+.error-state-title { font-weight: 650; }
+.error-state-action { display: flex; align-items: center; gap: 5px; flex: none; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+.error-state-action svg { width: 13px; height: 13px; }
+.error-state-action:disabled { opacity: 0.55; }
+.error-state-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.app-error { flex-shrink: 0; margin: 10px auto 0; width: min(calc(100% - 32px), var(--layout-content-width)); }
 
 @container (max-width: 1160px) {
   /* Keep timestamps inside the scrollable column when the side gutters are narrow. */
@@ -613,7 +616,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   .aui-composer-attachment,
   .aui-composer-send,
   .aui-composer-cancel { width: 44px; height: 44px; }
-  .new-chat-button, .aui-prompt-row button { min-height: 44px; }
+  .workspace-control button, .new-chat-button, .aui-prompt-row button { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

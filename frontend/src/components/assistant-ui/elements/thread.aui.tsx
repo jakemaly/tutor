@@ -283,9 +283,9 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
       <div data-slot="aui_composer-shell" className="aui-composer-shell">
         <ComposerPrimitive.Attachments>
           {({ attachment }) => (
+            <div key={attachment.id}>
             <AttachmentPrimitive.Root
               className="flex min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2"
-              key={attachment.id}
             >
               {attachment.type === "image" ? (
                 <ImagePreview file={attachment.file} name={attachment.name} compact />
@@ -299,6 +299,10 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
                 <XIcon className="size-4" />
               </AttachmentPrimitive.Remove>
             </AttachmentPrimitive.Root>
+            {attachment.status.type === "incomplete" && attachment.status.reason === "error" && (
+              <ErrorState title="Could not upload attachment." detail={attachment.status.message || "Remove the file and try again."} />
+            )}
+            </div>
           )}
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
@@ -318,9 +322,9 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
 
 const AttachmentAddError: FC = () => {
   const [error, setError] = useState<string | null>(null);
-  useAuiEvent("composer.attachmentAddError", ({ message }) => setError(message));
+  useAuiEvent("composer.attachmentAddError", () => setError("Choose a PDF, JPEG, PNG, or WebP file up to 4 MiB, then try again."));
   useAuiEvent("composer.attachmentAdd", () => setError(null));
-  return error ? <p className="px-2 text-xs text-destructive" role="alert">{error}</p> : null;
+  return error ? <ErrorState title="Could not add attachment." detail={error} /> : null;
 };
 
 const ComposerLimitNotice: FC = () => {

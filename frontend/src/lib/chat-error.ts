@@ -39,7 +39,12 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
   if (!message) return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
 
   const response = /^Status (\d+): ([\s\S]*)$/.exec(message);
-  if (!response) return { title: FALLBACK_TITLE, detail: message };
+  if (!response) {
+    if (message === "The reply took too long and was stopped. Try again, or ask for something shorter.") {
+      return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
+    }
+    return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
+  }
 
   let body: LimitBody;
   try {
@@ -55,13 +60,13 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
     const used = typeof body.limit === "number" && Number.isFinite(body.limit) ? `You've used all ${body.limit} replies for today.` : "";
     const when = reset ? `Chat is available again ${reset}.` : "Chat is available again tomorrow.";
     return {
-      title: typeof body.detail === "string" && body.detail || "Daily reply limit reached.",
+      title: "Daily reply limit reached.",
       detail: [used, when].filter(Boolean).join(" "),
     };
   }
   if (body.reason === "concurrent_limit") {
     return {
-      title: typeof body.detail === "string" && body.detail || "A reply is already running.",
+      title: "A reply is already running.",
       detail: "Wait for it to finish, then try again.",
     };
   }
@@ -72,8 +77,8 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
       detail: "Press Retry to continue. Your saved chats are safe.",
     };
   }
-  return {
-    title: FALLBACK_TITLE,
-    detail: typeof body.detail === "string" && body.detail ? body.detail : FALLBACK_DETAIL,
-  };
+  if (response[1] === "504") return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
+  if (response[1] === "413") return { title: "This message is too large.", detail: "Shorten it or remove an attachment, then send it again." };
+  if (response[1] === "422" || response[1] === "400") return { title: "Could not send this message.", detail: "Check the message and attachments, then send it again." };
+  return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
 }

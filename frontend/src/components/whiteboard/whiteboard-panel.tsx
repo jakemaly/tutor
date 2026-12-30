@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { SendIcon } from "lucide-react";
@@ -275,7 +276,8 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
       });
       setPrompt("");
     } catch (cause) {
-      if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      if (!abort.signal.aborted) setError(cause instanceof Error && cause.message === "The selection is too large to send. Select a smaller area."
+        ? cause.message : "Could not send the selection. Check your connection and try again.");
     } finally {
       if (!abort.signal.aborted) setSending(false);
       if (controller.current === abort) controller.current = null;
@@ -306,9 +308,7 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
       </button>
       {sending && <button type="button" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
       {error && (
-        <p className="whiteboard-ask-error" role="alert">
-          {error}
-        </p>
+        <ErrorState className="whiteboard-ask-error" title="Could not send selection." detail={error} />
       )}
     </form>
   );

@@ -44,13 +44,11 @@ async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncG
     if (request.status >= 200 && request.status < 300) {
       progress = 100;
     } else {
-      let message = "Upload failed. Please try again.";
-      try {
-        const body: unknown = JSON.parse(request.responseText);
-        if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string" && body.detail.trim()) message = body.detail;
-      } catch {
-        // Keep the generic message when the server does not return JSON.
-      }
+      const message = request.status === 413
+        ? "Attachments must be 4 MiB or smaller."
+        : request.status === 415 || request.status === 422
+          ? "Could not upload this file. Choose a valid PDF, JPEG, PNG, or WebP file."
+          : "Upload failed. Remove the file and try again.";
       failure = new Error(message);
     }
     finished = true;
@@ -137,7 +135,7 @@ export const attachmentAdapter = {
         status: {
           type: "incomplete",
           reason: "error",
-          message: error instanceof Error ? error.message : "Upload failed. Please try again.",
+          message: error instanceof Error && ["Upload failed. Check your connection.", "Upload was cancelled.", "Attachments must be 4 MiB or smaller.", "Could not upload this file. Choose a valid PDF, JPEG, PNG, or WebP file.", "Upload failed. Remove the file and try again."].includes(error.message) ? error.message : "Upload failed. Remove the file and try again.",
         },
       };
     }
@@ -195,4 +193,3 @@ export function safeImageSource(src: string | undefined): string | undefined {
   if (/^blob:/.test(src)) return src;
   return undefined;
 }
-
