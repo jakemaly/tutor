@@ -6,8 +6,8 @@ Every `POST /api/chat` is admitted through a shared Postgres (Neon) check **befo
 
 - `CHAT_DAILY_LIMIT` (default 250) admitted replies per guest per UTC day, including Regenerate.
 - One active generation per guest, and at most `CHAT_MAX_CONCURRENT` (default 20) across all instances.
-- Requests rejected before admission use no allowance. Input rejected after admission is discarded from the per-guest count but retains its spend reservation.
-- A retry with the same `request_id` reuses the per-guest admission (up to 3 attempts) but reserves spend again.
+- Requests rejected before admission (oversized, invalid, unconfigured model) use no allowance; input rejected right after admission is discarded and does not count either.
+- A retry with the same `request_id` reuses the original admission (up to 3 attempts in total).
 - Stop, errors and the `CHAT_MAX_RUNTIME_S` timeout release the slot; text already streamed stays in the reply. A slot whose worker died is reclaimed when its lease (runtime + 30 s) expires.
 - Request size (`CHAT_MAX_REQUEST_BYTES`, `CHAT_MAX_MESSAGES`) and output length (`CHAT_MAX_OUTPUT_TOKENS`) are bounded.
 - If admission storage is unreachable, new generations get `503`. On Vercel without `DATABASE_URL`, chat fails closed; locally an in-memory store is used.
@@ -21,20 +21,16 @@ Send a fresh `request_id` (`[A-Za-z0-9_-]{1,128}`, e.g. a UUID) with each Send/R
 | Daily limit | `429` | `{"reason":"daily_limit","limit":250,"reset_at":"2026-12-06T00:00:00Z","detail":"…"}` | `Retry-After: <seconds>` |
 | Busy slot | `429` | `{"reason":"concurrent_limit","detail":"A reply is already running."}` | — |
 | Retry attempts used up | `409` | `{"reason":"duplicate_request","detail":"…"}` | — |
-| Daily spend budget | `429` | `{"reason":"spend_daily_limit","reset_at":"…","detail":"…"}` | `Retry-After: <seconds>` |
-| Lifetime spend budget | `503` | `{"reason":"spend_total_limit","detail":"…"}` | — |
 | Admission storage down | `503` | `{"detail":"…"}` | — |
 | Missing, expired or invalid guest credential | `401` | `{"detail":"…"}` | — |
 
-## Spend reservations and guest sessions
+## Guest sessions (#78)
 
-Each generation attempt reserves `CHAT_SPEND_RESERVATION_UNITS` micro Canadian dollars (1,000,000 units = C$1) before model execution. Local development defaults to 10,000 units (500 attempts per UTC day); this is not an estimate of model cost. On Vercel, explicitly set this value to a verified worst-case cost or session issuance and chat fail closed with 503. Leaving it unset is the safe way to disable admission until a bound is established. Shared Postgres counters deny admission above C$5 per UTC day or C$150 across the lifetime of the database. The total does not reset monthly. Retries, stopped generations, failed generations and discarded admissions keep their reservations. Local in-memory counters reset on process restart and are only suitable for local development. Apply migration 006 before deploying.
+Guests stay anonymous and same-browser. `GET /api/session` sets the `tutor_guest` cookie (HttpOnly, SameSite=Lax) to a signed credential `v1.<token>.<expires>.<HMAC-SHA256>`. The owner key for saved chats, files and admissions is `sha256(token)`.
 
-This is an admission budget, not a provider billing meter. Before enabling a model, the operator must set the reservation to at least the worst-case cost of **all** model calls in one generation, including retries, tool loops, cold starts, billed idle time, input and output tokens, provider charges, and currency conversion. The request and model limits must actually bound those calls and costs. If no bound at or below C$5 can be established, do not enable generation. Monitor provider billing independently; other workloads, price changes and charges outside this app are not covered. Preserve and back up `chat_spend_days`; deleting or restoring old counters weakens the lifetime cap.
+A valid signature, including an expired signed credential, preserves the owner and can be renewed. Credentials are renewed once half their lifetime has passed (`GUEST_SESSION_TTL_S`, default 30 days); the cookie itself lives a year. Malformed, incorrectly signed and unlisted unsigned cookies receive a new owner and cannot access the old owner's history. Eligible legacy unsigned credentials can be upgraded as described below.
 
-`GUEST_SESSION_DAILY_MINT_LIMIT` bounds credential issuance and renewal globally per UTC day (default 1000). Existing current credentials remain usable without minting. A shared storage failure returns 503; exhausting the mint limit returns 429. This global bound can deny new sessions during abuse. Shared Postgres is required across workers.
-
-`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Unsigned, malformed, and incorrectly signed cookies receive a new owner and cannot access the old owner's history. Legacy unsigned sessions cannot be migrated securely. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
+`POST /api/chat` requires a current signed credential and never issues one. Saved-chat and attachment routes remain available during generation limits. Set `GUEST_SESSION_SECRET` to at least 32 random characters and share it across instances. Preserve it across deployments and rollbacks: changing it loses access to existing signed history. A missing or short secret on Vercel makes session and history access fail closed with `503`. Locally, an unset secret is random per process, so restarting loses access to signed history.
 
 ### Composer behaviour
 
@@ -55,6 +51,19 @@ GRANT tutor_runtime TO tutor_app;
 ```
 
 Use that user in the app's `DATABASE_URL`; keep the owner credentials for migrations only.
+
+## Legacy session rollout
+
+For the production rollout from old main `2279bbb`, migration `008` creates an empty legacy eligibility table. To retain old saved chats, the database owner may explicitly take a one-time snapshot **before any signed-identity version has served this database**. Stop writes during the snapshot and cutover, apply migrations, then run this separate command once against the production database:
+
+```sql
+INSERT INTO legacy_guest_owners (owner) SELECT DISTINCT owner FROM tutor_threads;
+```
+
+Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. Requests carrying an expired claimed legacy token receive 401 without changing the cookie; reload to use any recovered signed cookie. If the browser still holds only the old token, it cannot recover that history. The runtime role can mark claims but cannot add eligible owners.
+
+Never repeat the snapshot or populate it from mixed or already-upgraded data. The old token alone would then grant access to signed accounts. A restored backup can also reopen claims. If provenance is uncertain, leave the eligibility table empty.
+
 
 ## Tests
 

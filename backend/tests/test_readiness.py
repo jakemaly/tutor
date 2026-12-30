@@ -9,7 +9,6 @@ from app.main import create_app
     "override",
     [
         {"database_url": None},
-        {"chat_spend_reservation_units": None},
         {"guest_session_secret": "too-short"},
         {"llm_model": "socratic-tutor-base"},
         {"llm_base_url": None},
@@ -21,7 +20,6 @@ def test_deployment_config_gate_is_private_and_does_not_wake_model(monkeypatch, 
     monkeypatch.setenv("VERCEL", "1")
     configured = {
         "llm_model": "socratic-tutor",
-        "chat_spend_reservation_units": 1234,
         "llm_base_url": "https://model.invalid",
         "llm_api_key": "private",
         "database_url": "postgresql://database.invalid/tutor",

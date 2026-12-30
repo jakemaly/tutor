@@ -182,9 +182,8 @@ def test_request_rejected_after_admission_uses_no_allowance() -> None:
 
 def test_unavailable_admission_storage_stops_new_generations() -> None:
     model = RecordingModel(responses=["ok"])
-    app = create_app(settings(), model=model, admissions=UnavailableAdmissions())
-    client = TestClient(
-        app, cookies={"tutor_guest": app.state.guests.issue(secrets.token_urlsafe(32))}
+    client, _ = guest_client(
+        create_app(settings(), model=model, admissions=UnavailableAdmissions())
     )
 
     response = client.post("/api/chat", json=chat_body())
@@ -202,14 +201,10 @@ def test_unreachable_postgres_raises_admission_unavailable() -> None:
 
 def test_vercel_without_database_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    app = create_app(
-        settings(guest_session_secret="a" * 32), model=RecordingModel(responses=["ok"])
-    )
-    client = TestClient(
-        app, cookies={"tutor_guest": app.state.guests.issue(secrets.token_urlsafe(32))}
+    client, _ = guest_client(
+        create_app(settings(guest_session_secret="a" * 32), model=RecordingModel(responses=["ok"]))
     )
 
-    assert client.get("/api/session").status_code == 503
     assert client.post("/api/chat", json=chat_body()).status_code == 503
 
 
@@ -230,18 +225,29 @@ def test_oversized_request_is_rejected_before_admission() -> None:
 
 
 def test_timeout_releases_capacity_and_keeps_partial_text() -> None:
-    admissions = store()
-    model = RecordingModel(responses=["a long streamed response"], sleep=0.05)
-    client, _ = guest_client(
-        create_app(settings(chat_max_runtime_s=0.2), model=model, admissions=admissions)
+    class BlockingModel(RecordingModel):
+        async def _astream(self, messages, **kwargs):
+            async for chunk in super()._astream(messages, **kwargs):
+                yield chunk
+                await asyncio.Event().wait()
+
+    admissions = store(max_concurrent=1)
+    model = BlockingModel(responses=["a long streamed response"])
+    client, owner = guest_client(
+        create_app(
+            settings(chat_max_runtime_s=30, chat_idle_timeout_s=0.01),
+            model=model,
+            admissions=admissions,
+        )
     )
 
     response = client.post("/api/chat", json=chat_body())
 
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
-    assert deltas and "".join(deltas) != "a long streamed response"
+    assert "".join(deltas) == "a"
     assert "took too long" in response.text
     assert active(admissions) == 0
+    assert admissions.admit(owner, "next").admitted
 
 
 def test_stop_releases_capacity() -> None:
@@ -283,7 +289,7 @@ def database():
     with psycopg.connect(TEST_DSN, autocommit=True) as conn:
         for migration in sorted(MIGRATIONS.glob("*.sql")):
             conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions, chat_spend_days, guest_session_mints")
+        conn.execute("TRUNCATE chat_admissions")
     return TEST_DSN
 
 
@@ -357,22 +363,3 @@ def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
         conn.execute("CREATE TABLE runtime_cannot_migrate (id int)")
     with psycopg.connect(runtime_dsn) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
         conn.execute("ALTER TABLE chat_admissions ADD COLUMN nope int")
-
-
-def test_spend_limits_are_reported_before_model_execution() -> None:
-    from datetime import date
-
-    admissions = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
-    model = RecordingModel(responses=["ok"])
-    client, _ = guest_client(create_app(settings(), model=model, admissions=admissions))
-    admissions.spend[datetime.now(UTC).date()] = 5_000_000
-    daily = client.post("/api/chat", json=chat_body())
-    assert daily.status_code == 429
-    assert daily.json()["reason"] == "spend_daily_limit"
-    assert daily.json()["reset_at"]
-    assert int(daily.headers["Retry-After"]) > 0
-    admissions.spend = {date(2020, 1, 1): 150_000_000}
-    total = client.post("/api/chat", json=chat_body())
-    assert total.status_code == 503
-    assert total.json()["reason"] == "spend_total_limit"
-    assert model._calls == 0

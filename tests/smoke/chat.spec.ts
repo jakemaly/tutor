@@ -13,6 +13,7 @@ test("Tutor restores a guest chat after reload", async ({ page, browser }) => {
   expect(response.request().postDataJSON().thread_id).toMatch(/^[0-9a-f-]{36}$/);
   const answer = page.getByText("Try drawing a fraction bar.", { exact: true });
   await expect(answer).toBeVisible();
+  await expect(page.getByRole("button", { name: "Can I try another fraction?" })).toBeVisible();
   await expect.poll(async () => {
     const list = await (await page.request.get("/api/threads")).json();
     const id = list.threads[0]?.remoteId;

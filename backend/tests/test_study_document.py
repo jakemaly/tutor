@@ -96,6 +96,7 @@ def test_tool_call_creates_a_downloadable_pdf_without_bytes_in_the_stream() -> N
         "create_study_document",
         "present_study_element",
         "present_study_elements",
+        "present_html_preview",
     }
     kinds = tool_events(response.text)
     assert [kind for kind, _ in kinds] == ["b", "c", "a"]
