@@ -42,12 +42,15 @@ test("consent follows the original message through retry and reload", async ({ p
   expect(first.thread_id).toBeTruthy();
   expect(first.history_user.message.id).toBeTruthy();
 
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await consent.check();
   const retryRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/chat");
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   const retry = (await retryRequest).postDataJSON();
   expect(retry.web_search).toBe(true);
   expect(retry.thread_id).toBe(first.thread_id);
   expect(retry.history_user.message.id).toBe(first.history_user.message.id);
+  await expect(consent).not.toBeChecked();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await expect.poll(async () => {
     const history = await (await page.request.get(`/api/threads/${first.thread_id}/history`)).json();
