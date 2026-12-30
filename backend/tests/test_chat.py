@@ -4,9 +4,7 @@
 import asyncio
 import io
 import json
-import runpy
 from hashlib import sha256
-from pathlib import Path
 from uuid import uuid4
 
 # pytest and httpx test routes and emulate the model endpoint without a network.
@@ -14,7 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import ToolException, tool
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
@@ -28,6 +26,7 @@ from app.graph import BASE_SYSTEM_PROMPT, create_graph
 from app.main import (
     ChatRequest,
     _citation_link,
+    _deadline_events,
     _messages_for_graph,
     create_app,
 )
@@ -46,8 +45,6 @@ def configured_settings(**overrides: object) -> Settings:
     defaults: dict[str, object] = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
-        # Off by default so tests that count model calls are unaffected; suggestion tests opt in.
-        "suggested_prompts_enabled": False,
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)
@@ -608,7 +605,7 @@ def test_model_adapter_uses_only_the_current_endpoint_configuration(monkeypatch)
         configured_settings(
             llm_base_url="https://second.example/v1",
             llm_model="model-b",
-            llm_api_key="",
+            llm_api_key="second-key",
         )
     )
 
@@ -617,18 +614,25 @@ def test_model_adapter_uses_only_the_current_endpoint_configuration(monkeypatch)
     assert calls[0]["api_key"] == "first-key"
     assert calls[1]["base_url"] == "https://second.example/v1"
     assert calls[1]["model"] == "model-b"
-    assert callable(calls[1]["api_key"])
-    assert calls[1]["api_key"]() == ""
+    assert calls[1]["api_key"] == "second-key"
+    assert calls[1]["max_retries"] == 0
     assert calls[1]["use_responses_api"] is False
     assert calls[1]["stream_usage"] is False
 
 
-def test_model_without_api_key_sends_no_authorization_header() -> None:
-    """An endpoint that needs no key receives no placeholder Authorization header."""
+def test_local_model_without_key_does_not_inherit_openai_key(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-secret")
     model = create_chat_model(configured_settings(llm_api_key=""))
+    assert model.openai_api_key.get_secret_value() != "unrelated-secret"
+    assert model.openai_api_key.get_secret_value()
 
-    assert model.root_client.auth_headers == {}
-    assert model.root_async_client.auth_headers == {}
+
+@pytest.mark.parametrize("model_name,key", [("socratic-tutor", ""), ("other", "key")])
+def test_vercel_rejects_invalid_model_configuration(monkeypatch, model_name, key):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValueError):
+        create_chat_model(configured_settings(llm_model=model_name, llm_api_key=key))
 
 
 def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
@@ -718,11 +722,9 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert len(deltas) > 1
     sent_messages = sent_requests[0]["messages"]
     assert sent_messages[0]["role"] == "system"
-    recipe = Path(__file__).resolve().parents[2] / "training/tutor_rl/prompts.py"
-    training_prompt = runpy.run_path(str(recipe))["TUTOR_SYSTEM"]
     system_prompt = sent_messages[0]["content"]
-    assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
-    assert training_prompt.format(problem="See the student's message.") in system_prompt
+    assert system_prompt.startswith("You are Tutor. Stay focused on the student's learning goal.")
+    assert "without revealing" in system_prompt
     assert "First turn" not in system_prompt
     assert "worked-example (invocation only):" in system_prompt
     assert "socratic-questioning (preloaded):" in system_prompt
@@ -731,7 +733,6 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
         "create_study_document",
         "present_study_element",
         "present_study_elements",
-        "present_html_preview",
     ]
     assert sent_requests[0]["stop"] == ["<end_of_conversation>"]
     assert [message["content"] for message in sent_messages] == [
@@ -965,25 +966,21 @@ def test_short_chat_is_sent_unchanged() -> None:
     assert [m.content for m in model._seen_messages[0]] == [BASE_SYSTEM_PROMPT, "Hi"]
 
 
-def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
-    """Over budget, older turns become one handoff; recent turns stay verbatim."""
-    model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
-    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
+def test_long_chat_trims_older_turns_without_a_summary_call() -> None:
+    model = RecordingFakeChatModel(responses=["Tutor reply."])
+    settings = configured_settings(context_budget_tokens=5000)
     client = guest_client(create_app(settings=settings, model=model))
+    messages = long_history(30)
 
-    response = client.post("/api/chat", json={"messages": long_history(5)})
+    response = client.post("/api/chat", json={"messages": messages})
 
     assert response.status_code == 200
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "Tutor reply."
-    assert "SUMMARY" not in response.text
-
     history = model._seen_messages[0]
-    assert history[0].content == BASE_SYSTEM_PROMPT
-    assert "SUMMARY TEXT" in history[1].content
     assert history[-1].content == "Latest question"
-    # System prompt + handoff + the last three messages kept verbatim.
-    assert len(history) == 5
+    assert len(history) < len(messages) + 1
+    assert len(model._seen_messages) == 1
 
 
 def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> None:
@@ -997,11 +994,9 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
         ),
         HumanMessage("What did the document say about enzyme X?"),
     ]
-    settings = configured_settings(context_budget_tokens=100, compaction_keep_recent=1)
+    settings = configured_settings(context_budget_tokens=100)
 
-    compacted = asyncio.run(
-        compact_messages(FakeListChatModel(responses=["Older chat summary"]), messages, settings)
-    )
+    compacted = asyncio.run(compact_messages(messages, settings))
 
     source_messages = [
         message
@@ -1010,47 +1005,17 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
     ]
     assert len(source_messages) == 1
     assert source_messages[0].content == source_text
-    assert any("Older chat summary" in str(message.content) for message in compacted)
+    assert not any("Earlier question" in str(message.content) for message in compacted)
 
 
-def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
-    """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
-    model = FakeListChatModel(
-        responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
+def test_reply_uses_one_model_request() -> None:
+    model = RecordingFakeChatModel(responses=["What rule applies here?"])
+    response = guest_client(create_app(settings=configured_settings(), model=model)).post(
+        "/api/chat", json={"messages": [user_message("How do I start?")]}
     )
-    settings = configured_settings(suggested_prompts_enabled=True)
-    client = guest_client(create_app(settings=settings, model=model))
-
-    response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
-
     assert response.status_code == 200
-    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
-    assert "".join(deltas) == "What rule applies here?"
-    assert "suggest_next_prompts" in response.text
-    assert "Give me a hint" in response.text and "Check my answer" in response.text
-
-
-def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
-    """An empty list or unparsable output adds nothing to the stream."""
-    for output in ["[]", "Sure! Here are some ideas."]:
-        model = FakeListChatModel(responses=["Hi there!", output])
-        settings = configured_settings(suggested_prompts_enabled=True)
-        client = guest_client(create_app(settings=settings, model=model))
-
-        response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
-
-        assert response.status_code == 200
-        assert "suggest_next_prompts" not in response.text
-
-
-def test_suggestion_parser_caps_count_and_length() -> None:
-    """At most three distinct, short prompts are kept."""
-    from app.suggestions import _parse
-
-    long = "x" * 200
-    assert _parse('["a", "b", "a", "c", "d"]') == ["a", "b", "c"]
-    assert _parse(f'["ok", "{long}", 5]') == ["ok"]
-    assert _parse("no list here") == []
+    assert "suggest_next_prompts" not in response.text
+    assert len(model._seen_messages) == 1
 
 
 def test_suggestion_tool_parts_are_dropped_from_history() -> None:
@@ -1164,7 +1129,6 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
         "load_skill",
         "present_study_element",
         "present_study_elements",
-        "present_html_preview",
     } <= tool_names
     assert requests[1]["messages"][-1]["role"] == "tool"
     assert json.loads(requests[1]["messages"][-1]["content"]) == {"presented": True}
@@ -1178,3 +1142,225 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
     assert events[0][1]["toolName"] == "present_study_element"
     assert json.loads(events[1][1]["argsTextDelta"]) == args
     assert events[2][1]["result"] == {"presented": True}
+
+
+@pytest.mark.parametrize(
+    "finish,has_error", [("stop", False), ("length", True), (None, True), ("content_filter", True)]
+)
+def test_stream_terminal_state(finish, has_error):
+    def event(delta, reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    events = [event({"role": "assistant"}), event({"content": "Partial answer."})]
+    if finish is not None:
+        events += [event({}, finish), "data: [DONE]\n\n"]
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
+        )
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="fixture",
+        streaming=True,
+        http_async_client=transport,
+        max_retries=0,
+    )
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
+    asyncio.run(transport.aclose())
+    assert "Partial answer." in response.text
+    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("after_delta", [False, True])
+def test_sse_stall_times_out(after_delta):
+    class StalledStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if after_delta:
+                payload = {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [
+                        {"index": 0, "delta": {"content": "Partial answer."}, "finish_reason": None}
+                    ],
+                }
+                yield ("data: " + json.dumps(payload) + "\n\n").encode()
+            await asyncio.Event().wait()
+
+    def respond(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=StalledStream()
+        )
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="fixture",
+        streaming=True,
+        http_async_client=transport,
+        max_retries=0,
+    )
+    settings = configured_settings(chat_max_runtime_s=0.5, chat_idle_timeout_s=0.1)
+    response = guest_client(create_app(settings=settings, model=model)).post(
+        "/api/chat", json={"messages": [user_message("Explain")]}
+    )
+    asyncio.run(transport.aclose())
+    assert "too long" in response.text
+    if after_delta:
+        assert "Partial answer." in response.text
+
+
+def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
+    async def stalled(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.graph.compact_messages", stalled)
+    app = create_app(
+        settings=configured_settings(chat_max_runtime_s=0.05),
+        model=FakeListChatModel(responses=["unused"]),
+    )
+    client = guest_client(app)
+    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
+    assert "too long" in response.text
+    assert not app.state.model_requests
+    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "bad_event", ["data: {bad}\n\n", 'data: {"error":{"message":"private detail"}}\n\n']
+)
+def test_malformed_or_error_sse_reports_safe_error(bad_event):
+    def respond(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=StaticEventStream([bad_event]),
+        )
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="fixture",
+        streaming=True,
+        http_async_client=transport,
+        max_retries=0,
+    )
+    response = guest_client(create_app(settings=configured_settings(), model=model)).post(
+        "/api/chat", json={"messages": [user_message("Explain")]}
+    )
+    asyncio.run(transport.aclose())
+    assert any(line.startswith("3:") for line in response.text.splitlines())
+    assert "private detail" not in response.text
+
+
+def test_oversized_context_returns_actionable_error() -> None:
+    model = RecordingFakeChatModel(responses=["Reply."])
+    client = guest_client(
+        create_app(settings=configured_settings(context_budget_tokens=100), model=model)
+    )
+    response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
+    assert "context" in response.text.lower()
+    assert "short" in response.text.lower()
+    assert not model._seen_messages
+
+
+def test_retry_keeps_current_turn_and_caps_messages_and_tool_schemas() -> None:
+    from openai import APIError
+
+    from app.compaction import estimate_tokens
+
+    class RetryModel(RecordingFakeChatModel):
+        _bound_tools: list = PrivateAttr(default_factory=list)
+
+        def bind_tools(self, tools, **kwargs):
+            self._bound_tools = tools
+            return self
+
+        async def _astream(self, messages, **kwargs):
+            if not self._seen_messages:
+                self._seen_messages.append(list(messages))
+                raise APIError(
+                    "tool call validation failed",
+                    request=httpx.Request("POST", "https://model.invalid"),
+                    body={"code": "tool_use_failed"},
+                )
+            async for chunk in super()._astream(messages, **kwargs):
+                yield chunk
+
+    model = RetryModel(responses=["A hint."])
+    settings = configured_settings(context_budget_tokens=4000)
+    history = []
+    for i in range(30):
+        history.extend([HumanMessage(f"Question {i} " + "x" * 300), AIMessage("y" * 300)])
+    history.append(HumanMessage("Current question"))
+    asyncio.run(create_graph(model, settings).ainvoke({"messages": history}))
+    assert len(model._seen_messages) == 2
+    for messages in model._seen_messages:
+        assert estimate_tokens(messages, tools=model._bound_tools) <= settings.context_budget_tokens
+        assert any(message.content == "Current question" for message in messages)
+    assert "rejected" in model._seen_messages[-1][-1].content
+
+
+def test_cold_start_can_exceed_idle_deadline(monkeypatch):
+    async def delayed_compaction(*args):
+        await asyncio.sleep(0.06)
+        return args[0]
+
+    class SlowModel(FakeListChatModel):
+        async def _astream(self, messages, **kwargs):
+            await asyncio.sleep(0.06)
+            async for chunk in super()._astream(messages, **kwargs):
+                yield chunk
+
+    monkeypatch.setattr("app.graph.compact_messages", delayed_compaction)
+    app = create_app(
+        settings=configured_settings(chat_max_runtime_s=1, chat_idle_timeout_s=0.02),
+        model=SlowModel(responses=["Ready"]),
+    )
+    response = guest_client(app).post("/api/chat", json={"messages": [user_message("Hi")]})
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "Ready"
+    assert "too long" not in response.text
+
+
+def test_idle_deadline_begins_with_provider_event():
+    from langchain_core.messages import AIMessageChunk
+
+    async def events():
+        yield "updates", {}
+        await asyncio.sleep(0.06)
+        yield "messages", (AIMessageChunk(content="first"), {})
+        await asyncio.Event().wait()
+
+    async def consume():
+        received = []
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                async for event in _deadline_events(events(), 0.02):
+                    received.append(event)
+        assert len(received) == 2
+
+    asyncio.run(consume())

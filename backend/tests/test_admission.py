@@ -53,7 +53,6 @@ def settings(**overrides) -> Settings:
     values = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
-        "suggested_prompts_enabled": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)

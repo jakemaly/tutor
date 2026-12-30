@@ -1,6 +1,8 @@
 """Model adapter construction kept separate from the LangGraph workflow."""
 
 # BaseChatModel is the graph's provider-neutral interface; ChatOpenAI speaks the compatible API.
+import os
+
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
@@ -14,11 +16,14 @@ def create_chat_model(settings: Settings) -> BaseChatModel:
 
     # SecretStr reveals the key only at the point where the HTTP client needs it.
     api_key = settings.llm_api_key.get_secret_value().strip() if settings.llm_api_key else ""
+    if os.environ.get("VERCEL") and (not api_key or settings.llm_model != "socratic-tutor"):
+        raise ValueError("Set LLM_API_KEY and use the socratic-tutor model on Vercel.")
+    api_key = api_key or "no-api-key"
     return ChatOpenAI(
         model=settings.llm_model,
         base_url=settings.llm_base_url,
-        # An empty callable lets the OpenAI client omit auth without a placeholder token.
-        api_key=api_key or (lambda: ""),
+        api_key=api_key,
+        max_retries=0,
         # Ask for counts on the final stream chunk when tracing is configured.
         use_responses_api=False,
         stream_usage=bool(settings.langfuse_public_key and settings.langfuse_secret_key),
