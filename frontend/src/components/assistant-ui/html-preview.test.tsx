@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 const frame = vi.hoisted(() => ({ renderHtml: vi.fn(), dispose: vi.fn(), loaded: vi.fn() }));
 vi.mock("safe-content-frame", () => ({ SafeContentFrame: class { renderHtml = frame.renderHtml; } }));
-import { backendToolToolkit } from "./study-element-tool";
+import { backendToolToolkit } from "./backend-tool-toolkit";
 
 const HtmlPreview = backendToolToolkit.present_html_preview.render;
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
