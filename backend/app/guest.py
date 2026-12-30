@@ -11,6 +11,8 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Response
 
+from app.admission import AdmissionUnavailable, UnavailableAdmissions
+
 COOKIE = "tutor_guest"
 # The browser keeps the cookie longer than the credential is valid, so /api/session can renew an
 # expired credential for the same owner instead of starting an empty guest.
@@ -44,8 +46,6 @@ class GuestSessions:
     """Issue and verify guest credentials: `v1.<token>.<expires>.<HMAC signature>`."""
 
     def __init__(self, secret: bytes | None, ttl_s: int):
-        # Without a secret (a multi-instance deployment missing GUEST_SESSION_SECRET) nothing
-        # verifies, so chat fails closed while saved chats stay readable.
         self.secret = secret
         self.ttl_s = ttl_s
 
@@ -60,7 +60,7 @@ class GuestSessions:
 
     def issue(self, token: str, now: float | None = None) -> str:
         if self.secret is None:
-            return token
+            raise AdmissionUnavailable
         expires_at = int(now if now is not None else time.time()) + self.ttl_s
         return f"{VERSION}.{token}.{expires_at}.{self._signature(token, expires_at)}"
 
@@ -107,25 +107,24 @@ def _set_cookie(request: Request, response: Response, value: str) -> None:
     )
 
 
-def start_guest(request: Request, response: Response, *, renew: bool) -> str:
-    """Keep the browser's existing guest (legacy, expired or re-keyed) or start a new one.
-
-    Possessing the 256-bit token is what proves the guest, exactly as before signing; the
-    signature only proves the credential is current, which chat requires.
-    """
+def guest_owner(request: Request, response: Response) -> str:
     guests = _sessions(request)
+    if not guests.available or isinstance(request.app.state.admissions, UnavailableAdmissions):
+        raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE)
     credential = guests.read(request.cookies.get(COOKIE, ""))
-    if credential is None:
+    if credential is None or not credential.signed:
         credential = Credential(token=secrets.token_urlsafe(32), expires_at=None, signed=False)
-        renew = True
-    if renew or guests.needs_refresh(credential) or (guests.available and not credential.signed):
+    if guests.needs_refresh(credential):
+        try:
+            allowed = request.app.state.admissions.mint_session()
+        except AdmissionUnavailable:
+            raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
+        if not allowed:
+            raise HTTPException(
+                status_code=429, detail="Guest session limit reached. Try again later."
+            )
         _set_cookie(request, response, guests.issue(credential.token))
     return credential.owner
-
-
-def guest_owner(request: Request, response: Response) -> str:
-    """Saved chats and files: never lock a guest out of their own work."""
-    return start_guest(request, response, renew=False)
 
 
 def verified_guest_owner(request: Request) -> str:

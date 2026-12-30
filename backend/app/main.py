@@ -37,6 +37,7 @@ from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
 from app.admission import (
+    DEFAULT_RESERVATION_UNITS,
     LEASE_GRACE_S,
     AdmissionStore,
     AdmissionUnavailable,
@@ -122,6 +123,22 @@ def _limit_response(decision: Decision) -> JSONResponse:
             },
             status_code=429,
             headers={"Retry-After": str(retry_after)},
+        )
+    if decision.reason == "spend_daily_limit":
+        reset_at = decision.reset_at
+        retry_after = max(1, math.ceil((reset_at - datetime.now(UTC)).total_seconds()))
+        return JSONResponse(
+            {
+                "reason": "spend_daily_limit",
+                "reset_at": reset_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "detail": "Daily chat budget reached.",
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    if decision.reason == "spend_total_limit":
+        return JSONResponse(
+            {"reason": "spend_total_limit", "detail": "Chat budget exhausted."}, status_code=503
         )
     if decision.reason == "duplicate_request":
         return JSONResponse(
@@ -696,19 +713,29 @@ def create_app(
         attachments = MemoryAttachments()
     if admissions is None:
         lease_s = app_settings.chat_max_runtime_s + LEASE_GRACE_S
-        if app_settings.database_url:
+        reservation = app_settings.chat_spend_reservation_units
+        if os.environ.get("VERCEL") and reservation is None:
+            logger.error("CHAT_SPEND_RESERVATION_UNITS is not set; admissions are unavailable.")
+            admissions = UnavailableAdmissions()
+        elif app_settings.database_url:
             admissions = PostgresAdmissions(
                 app_settings.database_url.get_secret_value(),
                 app_settings.chat_daily_limit,
                 app_settings.chat_max_concurrent,
                 lease_s,
+                reservation_units=reservation or DEFAULT_RESERVATION_UNITS,
+                session_daily_limit=app_settings.guest_session_daily_mint_limit,
             )
         elif os.environ.get("VERCEL"):
             # Per-instance memory can't enforce shared limits, so stop new generations instead.
             admissions = UnavailableAdmissions()
         else:
             admissions = MemoryAdmissions(
-                app_settings.chat_daily_limit, app_settings.chat_max_concurrent, lease_s
+                app_settings.chat_daily_limit,
+                app_settings.chat_max_concurrent,
+                lease_s,
+                reservation_units=reservation or DEFAULT_RESERVATION_UNITS,
+                session_daily_limit=app_settings.guest_session_daily_mint_limit,
             )
     app.state.admissions = admissions
     guest_secret: bytes | None
@@ -716,8 +743,9 @@ def create_app(
         guest_secret = app_settings.guest_session_secret.get_secret_value().encode()
         if len(guest_secret) < 32:
             logger.warning("GUEST_SESSION_SECRET should be at least 32 characters long.")
+            if os.environ.get("VERCEL"):
+                guest_secret = None
     elif os.environ.get("VERCEL"):
-        # Instances would reject each other's credentials, so chat fails closed until it is set.
         logger.error("GUEST_SESSION_SECRET is not set; chat is unavailable on this deployment.")
         guest_secret = None
     else:
@@ -798,7 +826,7 @@ def create_app(
                 and app_settings.llm_api_key.get_secret_value().strip()
                 and app_settings.database_url
                 and guest_secret
-                and len(guest_secret) >= 32
+                and app_settings.chat_spend_reservation_units
             )
         return JSONResponse(
             {"ready": configured},

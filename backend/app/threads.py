@@ -6,12 +6,12 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.guest import guest_owner, start_guest
+from app.guest import guest_owner
 
 Owner = Annotated[str, Depends(guest_owner)]
 
@@ -165,9 +165,8 @@ def thread_routes(store: MemoryThreads | PostgresThreads) -> APIRouter:
         return result
 
     @router.get("/session", status_code=204)
-    def session(request: Request, response: Response):
-        # Issue or renew the signed credential chat requires, keeping an existing guest's owner.
-        start_guest(request, response, renew=True)
+    def session(owner: Owner):
+        return None
 
     @router.get("/threads")
     def list_threads(owner: Owner):

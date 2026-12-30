@@ -6,8 +6,8 @@ Every `POST /api/chat` is admitted through a shared Postgres (Neon) check **befo
 
 - `CHAT_DAILY_LIMIT` (default 250) admitted replies per guest per UTC day, including Regenerate.
 - One active generation per guest, and at most `CHAT_MAX_CONCURRENT` (default 20) across all instances.
-- Requests rejected before admission (oversized, invalid, unconfigured model) use no allowance; input rejected right after admission is discarded and does not count either.
-- A retry with the same `request_id` reuses the original admission (up to 3 attempts in total).
+- Requests rejected before admission use no allowance. Input rejected after admission is discarded from the per-guest count but retains its spend reservation.
+- A retry with the same `request_id` reuses the per-guest admission (up to 3 attempts) but reserves spend again.
 - Stop, errors and the `CHAT_MAX_RUNTIME_S` timeout release the slot; text already streamed stays in the reply. A slot whose worker died is reclaimed when its lease (runtime + 30 s) expires.
 - Request size (`CHAT_MAX_REQUEST_BYTES`, `CHAT_MAX_MESSAGES`) and output length (`CHAT_MAX_OUTPUT_TOKENS`) are bounded.
 - If admission storage is unreachable, new generations get `503`. On Vercel without `DATABASE_URL`, chat fails closed; locally an in-memory store is used.
@@ -21,19 +21,20 @@ Send a fresh `request_id` (`[A-Za-z0-9_-]{1,128}`, e.g. a UUID) with each Send/R
 | Daily limit | `429` | `{"reason":"daily_limit","limit":250,"reset_at":"2026-12-06T00:00:00Z","detail":"…"}` | `Retry-After: <seconds>` |
 | Busy slot | `429` | `{"reason":"concurrent_limit","detail":"A reply is already running."}` | — |
 | Retry attempts used up | `409` | `{"reason":"duplicate_request","detail":"…"}` | — |
+| Daily spend budget | `429` | `{"reason":"spend_daily_limit","reset_at":"…","detail":"…"}` | `Retry-After: <seconds>` |
+| Lifetime spend budget | `503` | `{"reason":"spend_total_limit","detail":"…"}` | — |
 | Admission storage down | `503` | `{"detail":"…"}` | — |
 | Missing, expired or invalid guest credential | `401` | `{"detail":"…"}` | — |
 
-## Guest sessions (#78)
+## Spend reservations and guest sessions
 
-Guests stay anonymous and same-browser; the limits above are the only gate. `GET /api/session` sets the `tutor_guest` cookie (HttpOnly, SameSite=Lax) to a signed credential `v1.<token>.<expires>.<HMAC-SHA256>`:
+Each generation attempt reserves `CHAT_SPEND_RESERVATION_UNITS` micro Canadian dollars (1,000,000 units = C$1) before model execution. Local development defaults to 10,000 units (500 attempts per UTC day); this is not an estimate of model cost. On Vercel, explicitly set this value to a verified worst-case cost or session issuance and chat fail closed with 503. Leaving it unset is the safe way to disable admission until a bound is established. Shared Postgres counters deny admission above C$5 per UTC day or C$150 across the lifetime of the database. The total does not reset monthly. Retries, stopped generations, failed generations and discarded admissions keep their reservations. Local in-memory counters reset on process restart and are only suitable for local development. Apply migration 006 before deploying.
 
-- The owner key for saved chats, files and admissions is still `sha256(token)`, so existing guests keep everything. A legacy bare-token cookie, an expired credential, or one signed with an older secret is re-signed for the **same** token; only a missing or malformed cookie starts a new guest.
-- Each `/api/session` call renews the credential for `GUEST_SESSION_TTL_S` (default 30 days), and saved-chat routes renew it once half its lifetime has passed; the cookie itself lives a year so an expired credential can still be renewed.
-- `POST /api/chat` requires a current credential signed with `GUEST_SESSION_SECRET` and never issues one. Anything else gets `401` before admission, so it uses no allowance and never reaches the model.
-- Saved-chat and attachment routes accept any credential for the guest's token, so saved work stays reachable during a limit or after expiry.
+This is an admission budget, not a provider billing meter. Before enabling a model, the operator must set the reservation to at least the worst-case cost of **all** model calls in one generation, including retries, tool loops, cold starts, billed idle time, input and output tokens, provider charges, and currency conversion. The request and model limits must actually bound those calls and costs. If no bound at or below C$5 can be established, do not enable generation. Monitor provider billing independently; other workloads, price changes and charges outside this app are not covered. Preserve and back up `chat_spend_days`; deleting or restoring old counters weakens the lifetime cap.
 
-Set `GUEST_SESSION_SECRET` (32+ random characters, e.g. `openssl rand -base64 48`) and share it across instances. Without it, Vercel deployments fail chat closed with `503`; locally a random per-process secret is used and the browser re-signs automatically after a restart.
+`GUEST_SESSION_DAILY_MINT_LIMIT` bounds credential issuance and renewal globally per UTC day (default 1000). Existing current credentials remain usable without minting. A shared storage failure returns 503; exhausting the mint limit returns 429. This global bound can deny new sessions during abuse. Shared Postgres is required across workers.
+
+`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Unsigned, malformed, and incorrectly signed cookies receive a new owner and cannot access the old owner's history. Legacy unsigned sessions cannot be migrated securely. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
 
 ### Composer behaviour
 

@@ -127,19 +127,14 @@ def test_chat_never_mints_a_credential() -> None:
     assert COOKIE not in response.cookies
 
 
-def test_existing_legacy_guest_reloads_and_reopens_saved_chats() -> None:
+def test_unsigned_legacy_cookie_cannot_reopen_saved_chats() -> None:
     app = create_app(settings(), model=RecordingModel(responses=["ok"]))
     token = secrets.token_urlsafe(32)
-    # Saved before credentials were signed, under the bare-token cookie.
-    thread = save_thread(browser(app, token), "legacy-draft")
-
+    thread = save_thread(browser(app, app.state.guests.issue(token)), "legacy-draft")
     reloaded = browser(app, token)
     credential = open_app(reloaded)
-
-    assert credential.split(".")[1] == token
-    assert [t["remoteId"] for t in reloaded.get("/api/threads").json()["threads"]] == [thread]
-    history = reloaded.get(f"/api/threads/{thread}/history").json()
-    assert history["headId"] == "legacy-draft-m1"
+    assert credential.split(".")[1] != token
+    assert reloaded.get(f"/api/threads/{thread}/history").status_code == 404
     assert chat(reloaded).status_code == 200
 
 
@@ -154,38 +149,34 @@ def test_expired_credential_keeps_saved_chats_and_renews_for_the_same_guest() ->
     stale = browser(app, expired)
     assert stale.get(f"/api/threads/{thread}/history").status_code == 200
 
-    renewed = open_app(stale)
+    renewed = open_app(browser(app, expired))
 
     assert renewed.split(".")[1] == token
     assert app.state.guests.is_current(app.state.guests.read(renewed))
     assert chat(stale).status_code == 200
 
 
-def test_restart_with_a_new_secret_keeps_the_same_guest() -> None:
+def test_restart_with_a_new_secret_creates_a_new_guest() -> None:
     token = secrets.token_urlsafe(32)
     before = create_app(settings(guest_session_secret=None))
     old_credential = before.state.guests.issue(token)
 
-    # A second app shares no secret with the first (as after a local restart without
-    # GUEST_SESSION_SECRET); /api/session re-signs the same token, so the owner is unchanged.
     after = create_app(settings(guest_session_secret=None), model=RecordingModel(responses=["ok"]))
     client = browser(after, old_credential)
     assert chat(client).status_code == 401
-    assert open_app(client).split(".")[1] == token
+    assert open_app(client).split(".")[1] != token
     assert chat(client).status_code == 200
 
 
-def test_vercel_without_a_guest_secret_fails_chat_closed_but_keeps_saved_work(monkeypatch) -> None:
+def test_vercel_without_a_guest_secret_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
     admissions = MemoryAdmissions(250, 20, 60)
     model = RecordingModel(responses=["ok"])
     app = create_app(settings(guest_session_secret=None), model=model, admissions=admissions)
     client = browser(app)
-    open_app(client)
-    thread = save_thread(client, "draft")
-
+    assert client.get("/api/session").status_code == 503
+    assert client.get("/api/threads").status_code == 503
     assert chat(client).status_code == 503
-    assert client.get(f"/api/threads/{thread}/history").status_code == 200
     assert model._calls == 0
 
 

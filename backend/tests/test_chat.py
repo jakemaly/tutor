@@ -364,7 +364,8 @@ def test_uploads_serves_and_removes_validated_image_source() -> None:
 
 def test_attachment_is_available_to_apps_using_the_same_store() -> None:
     store = MemoryAttachments()
-    first = guest_client(create_app(settings=configured_settings(), attachment_store=store))
+    settings = configured_settings(guest_session_secret="a" * 32)
+    first = guest_client(create_app(settings=settings, attachment_store=store))
     source_id = str(uuid4())
     png = b"\x89PNG\r\n\x1a\nimage data"
     assert (
@@ -376,7 +377,7 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
         == 200
     )
     second = guest_client(
-        create_app(settings=configured_settings(), attachment_store=store), cookies=first.cookies
+        create_app(settings=settings, attachment_store=store), cookies=first.cookies
     )
     assert second.get(f"/api/attachments/{source_id}").content == png
     assert second.delete(f"/api/attachments/{source_id}").status_code == 204
@@ -385,7 +386,14 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
 
 def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    client = guest_client(create_app(settings=configured_settings()))
+    from app.admission import MemoryAdmissions
+
+    client = guest_client(
+        create_app(
+            settings=configured_settings(guest_session_secret="a" * 32),
+            admissions=MemoryAdmissions(250, 20, 60),
+        )
+    )
     response = client.put(
         f"/api/attachments/{uuid4()}",
         content=b"\x89PNG\r\n\x1a\nimage data",
