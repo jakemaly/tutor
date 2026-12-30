@@ -86,9 +86,10 @@ export default function App() {
           const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
           const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
           const user = messages[userIndex];
+          const remoteId = (await aui.threadListItem.initialize()).remoteId;
           return {
-            thread_id: (await aui.threadListItem.initialize()).remoteId,
-            web_search: takeWebSearchConsent(consentThread, user?.role === "user" ? user : undefined),
+            thread_id: remoteId,
+            web_search: await takeWebSearchConsent(consentThread, user?.role === "user" ? user : undefined, remoteId),
             history_user: user?.role !== "user" ? undefined : {
               parentId: user.parentId,
               message: {
