@@ -37,7 +37,6 @@ from starlette.concurrency import run_in_threadpool
 
 # Local modules separate configuration, graph behavior, and endpoint-specific model setup.
 from app.admission import (
-    DEFAULT_RESERVATION_UNITS,
     LEASE_GRACE_S,
     AdmissionStore,
     AdmissionUnavailable,
@@ -63,6 +62,7 @@ from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
+from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ BACKEND_TOOL_NAMES = {
 }
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, "suggest_next_prompts"}
+UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
 
@@ -123,22 +123,6 @@ def _limit_response(decision: Decision) -> JSONResponse:
             },
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-        )
-    if decision.reason == "spend_daily_limit":
-        reset_at = decision.reset_at
-        retry_after = max(1, math.ceil((reset_at - datetime.now(UTC)).total_seconds()))
-        return JSONResponse(
-            {
-                "reason": "spend_daily_limit",
-                "reset_at": reset_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "detail": "Daily chat budget reached.",
-            },
-            status_code=429,
-            headers={"Retry-After": str(retry_after)},
-        )
-    if decision.reason == "spend_total_limit":
-        return JSONResponse(
-            {"reason": "spend_total_limit", "detail": "Chat budget exhausted."}, status_code=503
         )
     if decision.reason == "duplicate_request":
         return JSONResponse(
@@ -669,6 +653,18 @@ async def _stream_graph(
     return "".join(reply_parts)
 
 
+async def _add_suggestions(
+    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+) -> None:
+    """Attach optional follow-up prompts as a UI-only tool call after the reply."""
+    prompts = await suggest_next_prompts(model, messages, reply)
+    if not prompts or controller.is_cancelled:
+        return
+    tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
+    tool.append_args_text(json.dumps({"prompts": prompts}))
+    tool.set_response({"shown": True})
+
+
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
@@ -713,29 +709,19 @@ def create_app(
         attachments = MemoryAttachments()
     if admissions is None:
         lease_s = app_settings.chat_max_runtime_s + LEASE_GRACE_S
-        reservation = app_settings.chat_spend_reservation_units
-        if os.environ.get("VERCEL") and reservation is None:
-            logger.error("CHAT_SPEND_RESERVATION_UNITS is not set; admissions are unavailable.")
-            admissions = UnavailableAdmissions()
-        elif app_settings.database_url:
+        if app_settings.database_url:
             admissions = PostgresAdmissions(
                 app_settings.database_url.get_secret_value(),
                 app_settings.chat_daily_limit,
                 app_settings.chat_max_concurrent,
                 lease_s,
-                reservation_units=reservation or DEFAULT_RESERVATION_UNITS,
-                session_daily_limit=app_settings.guest_session_daily_mint_limit,
             )
         elif os.environ.get("VERCEL"):
             # Per-instance memory can't enforce shared limits, so stop new generations instead.
             admissions = UnavailableAdmissions()
         else:
             admissions = MemoryAdmissions(
-                app_settings.chat_daily_limit,
-                app_settings.chat_max_concurrent,
-                lease_s,
-                reservation_units=reservation or DEFAULT_RESERVATION_UNITS,
-                session_daily_limit=app_settings.guest_session_daily_mint_limit,
+                app_settings.chat_daily_limit, app_settings.chat_max_concurrent, lease_s
             )
     app.state.admissions = admissions
     guest_secret: bytes | None
@@ -746,11 +732,13 @@ def create_app(
             if os.environ.get("VERCEL"):
                 guest_secret = None
     elif os.environ.get("VERCEL"):
+        # Instances would reject each other's credentials, so chat fails closed until it is set.
         logger.error("GUEST_SESSION_SECRET is not set; chat is unavailable on this deployment.")
         guest_secret = None
     else:
         guest_secret = secrets.token_bytes(32)
     app.state.guests = GuestSessions(guest_secret, app_settings.guest_session_ttl_s)
+    app.state.threads = threads
     app.include_router(thread_routes(threads))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
@@ -826,7 +814,7 @@ def create_app(
                 and app_settings.llm_api_key.get_secret_value().strip()
                 and app_settings.database_url
                 and guest_secret
-                and app_settings.chat_spend_reservation_units
+                and len(guest_secret) >= 32
             )
         return JSONResponse(
             {"ready": configured},
@@ -1011,7 +999,7 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
-                        await _stream_graph(
+                        reply = await _stream_graph(
                             selected_graph,
                             input_messages,
                             controller,
@@ -1022,6 +1010,10 @@ def create_app(
                         )
                         if controller.is_cancelled:
                             outcome = "cancelled"
+                        elif app_settings.suggested_prompts_enabled:
+                            await _add_suggestions(
+                                app.state.model, input_messages, reply, controller
+                            )
                 except TimeoutError:
                     # Text already streamed stays in the reply; the guest sees why it stopped.
                     outcome = "timeout"
