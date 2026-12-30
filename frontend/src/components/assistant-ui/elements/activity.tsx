@@ -90,8 +90,8 @@ export const AssistantWaiting: FC = () => {
     {modelIsReady
       ? <RotatingThinkingIndicator key={messageId} elapsed={elapsed > 0 ? `${elapsed}s` : undefined} />
       : <RotatingModalIndicator key={`${messageId}-${label}`} label={label} elapsed={elapsed > 0 ? `${elapsed}s` : undefined} />}
-    {!modelIsReady && status && <details className="text-muted-foreground mt-2 border-l border-border pl-3 text-xs" data-slot="modal-telemetry">
-      <summary className="cursor-pointer">Startup details</summary>
+    {!modelIsReady && status && <details className="text-muted-foreground mt-2 text-xs [overflow-wrap:anywhere]" data-slot="modal-telemetry">
+      <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Startup details</summary>
       <div className="mt-1 space-y-1">
       {gpuQueueObserved && !startupObserved ? <p>Modal has not started a GPU container yet.</p> : status.detail ? <p className="text-foreground/80">{status.detail}</p> :
         <p>{status.stage === "unavailable" ? "Modal telemetry is unavailable." : "No startup event received yet."}</p>}
