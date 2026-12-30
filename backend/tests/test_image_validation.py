@@ -41,3 +41,51 @@ def test_accepts_valid_images(image_format, media_type):
 def test_rejects_invalid_or_unsafe_images(data, media_type):
     with pytest.raises(ValueError):
         create_source(str(uuid4()), "image", media_type, data)
+
+
+@pytest.mark.parametrize("size", [(6000, 4000), (8000, 6000), (6001, 4001)])
+def test_phone_jpegs_are_downsampled(size):
+    data = image_bytes("JPEG", size)
+    source = create_source(str(uuid4()), "phone.jpg", "image/jpeg", data)
+    with Image.open(io.BytesIO(source.data)) as image:
+        assert image.format == "JPEG"
+        assert image.width * image.height <= 20_000_000
+        assert image.size == ((size[0] + 1) // 2, (size[1] + 1) // 2)
+        image.load()
+    assert len(source.data) <= 4 * 1024 * 1024
+
+
+def test_downsampled_jpeg_preserves_orientation():
+    output = io.BytesIO()
+    image = Image.new("RGB", (6000, 4000), "red")
+    exif = Image.Exif()
+    exif[274] = 6
+    image.save(output, format="JPEG", exif=exif)
+    source = create_source(str(uuid4()), "phone.jpg", "image/jpeg", output.getvalue())
+    with Image.open(io.BytesIO(source.data)) as normalized:
+        assert normalized.size == (2000, 3000)
+        assert normalized.getexif().get(274, 1) == 1
+
+
+@pytest.mark.parametrize(
+    "image_format,media_type,size",
+    [
+        ("PNG", "image/png", (2560, 1440)),
+        ("JPEG", "image/jpeg", (3508, 2480)),
+    ],
+)
+def test_screenshot_and_scan_are_accepted(image_format, media_type, size):
+    data = image_bytes(image_format, size)
+    assert create_source(str(uuid4()), "image", media_type, data).data == data
+
+
+def test_oversized_jpeg_suggests_resizing():
+    data = image_bytes("JPEG", (9000, 7200))
+    with pytest.raises(ValueError, match="Resize"):
+        create_source(str(uuid4()), "photo.jpg", "image/jpeg", data)
+
+
+def test_truncated_phone_jpeg_is_rejected():
+    data = image_bytes("JPEG", (6000, 4000))
+    with pytest.raises(ValueError, match="invalid"):
+        create_source(str(uuid4()), "photo.jpg", "image/jpeg", data[: len(data) // 2])

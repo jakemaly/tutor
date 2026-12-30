@@ -1,7 +1,9 @@
 import {
+  defineToolkit,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
-import { useId, useState, type FC } from "react";
+import { SafeContentFrame } from "safe-content-frame";
+import { useEffect, useId, useRef, useState, type FC } from "react";
 
 type StudyOption = {
   id: string;
@@ -29,6 +31,9 @@ type HtmlPreviewArgs = {
   title: string;
   html: string;
 };
+
+const MAX_PREVIEW_HTML_LENGTH = 28_000;
+const htmlFrame = new SafeContentFrame("socratic-ai-tutor");
 
 function isStudyElement(value: unknown): value is StudyElement {
   if (!value || typeof value !== "object") return false;
@@ -230,7 +235,7 @@ const StudyItem: FC<{
   );
 };
 
-export const StudyElementTool: ToolCallMessagePartComponent<
+const StudyElementTool: ToolCallMessagePartComponent<
   StudyElement,
   PresentedResult
 > = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
@@ -252,7 +257,7 @@ export const StudyElementTool: ToolCallMessagePartComponent<
   );
 };
 
-export const StudySetTool: ToolCallMessagePartComponent<
+const StudySetTool: ToolCallMessagePartComponent<
   StudySetArgs,
   PresentedResult
 > = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
@@ -302,10 +307,54 @@ export const StudySetTool: ToolCallMessagePartComponent<
   );
 };
 
-export const HtmlPreviewTool: ToolCallMessagePartComponent<
+const HtmlPreviewTool: ToolCallMessagePartComponent<
   HtmlPreviewArgs,
   PresentedResult
 > = ({ args, status }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  const title = typeof args?.title === "string" ? args.title : "";
+  const html =
+    typeof args?.html === "string" &&
+    args.html.length > 0 &&
+    args.html.length <= MAX_PREVIEW_HTML_LENGTH
+      ? args.html
+      : "";
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !html) return;
+
+    const controller = new AbortController();
+    let activeFrame: Awaited<ReturnType<typeof htmlFrame.renderHtml>> | undefined;
+    let active = true;
+    setError(null);
+
+    htmlFrame
+      .renderHtml(html, container, { signal: controller.signal })
+      .then(async (frame) => {
+        if (!active) {
+          frame.dispose();
+          return;
+        }
+        activeFrame = frame;
+        frame.iframe.title = title;
+        await frame.fullyLoadedPromiseWithTimeout(10_000);
+      })
+      .catch((cause: unknown) => {
+        if (!active || controller.signal.aborted) return;
+        setError(
+          cause instanceof Error ? cause.message : "The isolated preview could not load.",
+        );
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      activeFrame?.dispose();
+    };
+  }, [html, title]);
+
   if (status.type === "incomplete" && status.reason === "error") {
     return (
       <p className="study-tool-error" role="alert">
@@ -314,14 +363,37 @@ export const HtmlPreviewTool: ToolCallMessagePartComponent<
     );
   }
 
-  if (typeof args?.title !== "string" || !args.title.trim() || typeof args?.html !== "string" || !args.html) {
-    return <p className="study-tool-error" role="alert">This preview is invalid.</p>;
+  if (!title.trim() || !html) {
+    return <p className="study-tool-error" role="alert">This preview is invalid or too large.</p>;
   }
 
   return (
     <section className="study-element html-preview">
-      <h3>{args.title}</h3>
-      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{args.html}</pre>
+      <h3>{title}</h3>
+      <div
+        ref={containerRef}
+        className="html-preview-frame"
+        aria-label={`${title} isolated HTML preview`}
+      />
+      {error && <p className="study-tool-error" role="alert">{error}</p>}
     </section>
   );
 };
+
+export const backendToolToolkit = defineToolkit({
+  present_study_element: {
+    type: "backend",
+    display: "standalone",
+    render: StudyElementTool,
+  },
+  present_study_elements: {
+    type: "backend",
+    display: "standalone",
+    render: StudySetTool,
+  },
+  present_html_preview: {
+    type: "backend",
+    display: "standalone",
+    render: HtmlPreviewTool,
+  },
+});

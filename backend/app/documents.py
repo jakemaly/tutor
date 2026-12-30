@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from uuid import UUID
 
-from PIL import Image
+from PIL import Image, ImageOps
 from pypdf import PdfReader, apply_configuration
 
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -16,6 +16,7 @@ ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 MAX_IMAGE_DIMENSION = 10_000
 MAX_IMAGE_PIXELS = 20_000_000
+MAX_JPEG_PIXELS = 64_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,14 +90,32 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
             with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
                 width, height = image.size
                 if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-                    raise ValueError("Image dimensions must be 10,000 pixels or smaller.")
-                if width * height > MAX_IMAGE_PIXELS:
-                    raise ValueError("Images must contain 20 million pixels or fewer.")
+                    raise ValueError(
+                        "Resize the image so each dimension is 10,000 pixels or smaller."
+                    )
+                if width * height > (
+                    MAX_JPEG_PIXELS if media_type == "image/jpeg" else MAX_IMAGE_PIXELS
+                ):
+                    raise ValueError(
+                        "Image resolution is too large. Resize it or save it as a smaller JPEG."
+                    )
                 if getattr(image, "is_animated", False):
-                    raise ValueError("Animated images are not supported.")
+                    raise ValueError("Animated images are not supported. Upload a still image.")
                 image.verify()
             with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
-                image.load()
+                if image.width * image.height > MAX_IMAGE_PIXELS:
+                    image.draft("RGB", (image.width // 2, image.height // 2))
+                    if image.width * image.height > MAX_IMAGE_PIXELS:
+                        raise ValueError("Resize the image before uploading it.")
+                    image.load()
+                    normalized = ImageOps.exif_transpose(image).convert("RGB")
+                    output = io.BytesIO()
+                    normalized.save(output, format="JPEG", quality=85)
+                    data = output.getvalue()
+                    if len(data) > MAX_ATTACHMENT_BYTES:
+                        raise ValueError("Resize or compress the image to 4 MiB or smaller.")
+                else:
+                    image.load()
         except (OSError, SyntaxError, Image.DecompressionBombError) as error:
             raise ValueError(
                 "The file contents do not match the selected image type or are invalid."
