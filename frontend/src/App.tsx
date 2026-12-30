@@ -1,4 +1,5 @@
 import {
+  Component,
   lazy,
   Suspense,
   useEffect,
@@ -7,6 +8,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
@@ -14,6 +16,7 @@ import {
   AssistantRuntimeProvider,
   Tools,
   useAui,
+  useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
@@ -31,8 +34,8 @@ import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
-  useSidebar,
 } from "@/components/ui/sidebar";
+import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/study-element-tool";
 
@@ -176,11 +179,7 @@ export default function App() {
               className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
             >
               {whiteboardOpen && (
-                <Suspense
-                  fallback={<div className="whiteboard-panel whiteboard-loading">Loading whiteboard…</div>}
-                >
-                  <WhiteboardPanel />
-                </Suspense>
+                <WhiteboardHost />
               )}
               {whiteboardOpen && (
                 <div
@@ -257,4 +256,47 @@ function useSavedRuntimeAdapters() {
   );
 
   return { history };
+}
+
+function WhiteboardHost() {
+  const aui = useAui();
+  const threadId = useAuiState((state) => state.threads.mainThreadId);
+  const [attempt, setAttempt] = useState(0);
+  const [board, setBoard] = useState<{ threadId: string; remoteId?: string; error?: boolean }>();
+
+  useEffect(() => {
+    let active = true;
+    void aui.threads.item({ id: threadId }).initialize().then(
+      ({ remoteId }) => { if (active) setBoard({ threadId, remoteId }); },
+      () => { if (active) setBoard({ threadId, error: true }); },
+    );
+    return () => { active = false; };
+  }, [aui, threadId, attempt]);
+
+  if (board?.threadId === threadId && board.error) {
+    return <div className="whiteboard-panel whiteboard-loading" role="alert">
+      <p>Could not open the whiteboard.</p>
+      <button type="button" onClick={() => { setBoard(undefined); setAttempt((value) => value + 1); }}>Try again</button>
+    </div>;
+  }
+  if (board?.threadId !== threadId || !board.remoteId) {
+    return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
+  }
+  return <WhiteboardErrorBoundary key={`${threadId}-${attempt}`}>
+    <Suspense fallback={<div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>}>
+      <WhiteboardPanel key={threadId} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
+    </Suspense>
+  </WhiteboardErrorBoundary>;
+}
+
+class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading" role="alert">
+      <p>Could not open the whiteboard.</p>
+      <button type="button" onClick={() => window.location.reload()}>Reload page</button>
+    </div>;
+    return this.props.children;
+  }
 }

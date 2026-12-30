@@ -43,23 +43,25 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
 
   let body: LimitBody;
   try {
-    body = JSON.parse(response[2]) as LimitBody;
+    const parsed: unknown = JSON.parse(response[2]);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+    body = parsed as LimitBody;
   } catch {
     return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
   }
 
   if (body.reason === "daily_limit") {
-    const reset = body.reset_at ? formatReset(body.reset_at) : undefined;
-    const used = body.limit ? `You've used all ${body.limit} replies for today.` : "";
+    const reset = typeof body.reset_at === "string" ? formatReset(body.reset_at) : undefined;
+    const used = typeof body.limit === "number" && Number.isFinite(body.limit) ? `You've used all ${body.limit} replies for today.` : "";
     const when = reset ? `Chat is available again ${reset}.` : "Chat is available again tomorrow.";
     return {
-      title: body.detail || "Daily reply limit reached.",
+      title: typeof body.detail === "string" && body.detail || "Daily reply limit reached.",
       detail: [used, when].filter(Boolean).join(" "),
     };
   }
   if (body.reason === "concurrent_limit") {
     return {
-      title: body.detail || "A reply is already running.",
+      title: typeof body.detail === "string" && body.detail || "A reply is already running.",
       detail: "Wait for it to finish, then try again.",
     };
   }

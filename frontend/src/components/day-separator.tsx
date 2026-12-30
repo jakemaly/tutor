@@ -14,23 +14,28 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-export function MessageDaySeparator() {
-  const messageId = useAuiState((state) => state.message.id);
-  const createdAt = useAuiState((state) => state.message.createdAt);
-  const messages = useAuiState((state) => state.thread.messages);
-  const messageIndex = messages.findIndex((message) => message.id === messageId);
-  const previousMessage = messages
-    .slice(0, messageIndex)
-    .reverse()
-    .find((message) => message.role !== "system");
+const daySeparators = new WeakMap<object, Set<string>>();
 
-  if (
-    messageIndex < 0 ||
-    (previousMessage &&
-      dayFormat.format(previousMessage.createdAt) === dayFormat.format(createdAt))
-  ) {
-    return null;
-  }
+export function MessageDaySeparator() {
+  const show = useAuiState((state) => {
+    const messages = state.thread.messages;
+    let separators = daySeparators.get(messages);
+    if (!separators) {
+      separators = new Set<string>();
+      let previousDay: string | undefined;
+      for (const message of messages) {
+        if (message.role === "system") continue;
+        const day = dayFormat.format(message.createdAt);
+        if (day !== previousDay) separators.add(message.id);
+        previousDay = day;
+      }
+      daySeparators.set(messages, separators);
+    }
+    return separators.has(state.message.id);
+  });
+  const createdAt = useAuiState((state) => state.message.createdAt);
+
+  if (!show) return null;
 
   return (
     <div

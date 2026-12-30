@@ -1,0 +1,35 @@
+import { expect, test } from "@playwright/test";
+
+test("archives and restores a saved chat with the keyboard after reload", async ({ page }) => {
+  const question = "How can I visualize one half?";
+  await page.goto("/");
+  const toggle = page.getByRole("button", { name: "Toggle conversation list" });
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await page.getByRole("textbox", { name: "Message Tutor" }).fill(question);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
+  const item = page.locator('[data-slot="aui_thread-list-item"]').filter({ hasText: question });
+  await expect(item).toBeVisible();
+  await item.getByRole("button", { name: "More options" }).click();
+  await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
+  await expect(item).toHaveCount(0);
+  await page.reload();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  const archived = page.getByRole("button", { name: "Archived chats" });
+  await archived.focus();
+  await page.keyboard.press("Enter");
+  const archivedItem = page.locator('#archived-chats [data-slot="aui_thread-list-item"]').filter({ hasText: question });
+  await expect(archivedItem).toBeVisible();
+  const restore = archivedItem.getByRole("button", { name: "Restore" });
+  await restore.focus();
+  await page.keyboard.press("Enter");
+  await expect(archivedItem).toHaveCount(0);
+  await archived.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-slot="aui_thread-list-item"]').filter({ hasText: question })).toBeVisible();
+  await page.reload();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await page.getByText(question, { exact: true }).click();
+  await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Chats are saved in this browser.")).toHaveCount(0);
+});

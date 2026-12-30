@@ -246,19 +246,13 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   height: 36px;
   margin-inline-start: -6px;
 }
-.aui-composer-voice {
-  display: grid;
-  width: 36px;
-  height: 36px;
-  place-items: center;
-}
+
 .aui-composer-send,
 .aui-composer-cancel {
   width: 40px;
   height: 40px;
   border-radius: var(--radius-control);
 }
-.aui-composer-voice img { width: 18px; height: 18px; }
 .aui-composer-send:not(:disabled) {
   background: var(--color-action-accent);
   color: var(--foreground);

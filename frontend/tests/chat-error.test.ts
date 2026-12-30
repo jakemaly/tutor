@@ -51,3 +51,12 @@ describe("chat error popup text", () => {
     });
   });
 });
+
+it("handles null and invalid gateway responses without exposing the response body", () => {
+  for (const message of ["Status 502: null", "Status 502: <html>bad gateway</html>"]) {
+    expect(describeChatError(message)).toEqual({
+      title: "Something went wrong",
+      detail: "The response could not be completed. Please try again.",
+    });
+  }
+});

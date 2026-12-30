@@ -1,7 +1,7 @@
 import { groupAdjacentTools } from "./group-activity";
 import { ActivityGroup, AssistantWaiting, SkillToolStatus, WebSearchToolStatus } from "./activity";
 import { FollowupSuggestions } from "./followup-suggestions";
-import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
+import { createDeferredMarkdown } from "./deferred-markdown";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   MessageDaySeparator,
@@ -20,7 +20,6 @@ import {
   useDailyLimitReached,
 } from "@/lib/chat-limits";
 import attachmentIcon from "@/assets/attachment.svg";
-import microphoneIcon from "@/assets/microphone.svg";
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -65,6 +64,10 @@ import {
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
+const loadMarkdown = () => import("./markdown-text").then(({ MarkdownText }) => ({ default: MarkdownText }));
+const DeferredMarkdown = createDeferredMarkdown(loadMarkdown);
+const warmMarkdown = () => { void loadMarkdown().catch(() => {}); };
+
 const isNewChatView = (s: AssistantState) =>
   s.thread.messages.length === 0 &&
   (!s.thread.isLoading || s.threads.isLoading);
@@ -304,6 +307,7 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
         <AttachmentAddError />
         <ComposerPrimitive.Input
           ref={inputRef}
+          onFocus={warmMarkdown}
           placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
           className="aui-composer-input"
           rows={1}
@@ -388,15 +392,6 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
         </TooltipIconButton>
       </ComposerPrimitive.AddAttachment>
       <div className="aui-composer-submit">
-        <button
-          className="aui-composer-voice"
-          type="button"
-          disabled
-          aria-label="Voice input is unavailable"
-          title="Voice input is unavailable"
-        >
-          <img src={microphoneIcon} alt="" width={22} height={22} />
-        </button>
         <AuiIf
           condition={(s) =>
             !s.composer.canCancel ||
@@ -470,7 +465,7 @@ const AssistantMessage: FC = () => {
         <MessagePrimitive.Unstable_PartsGrouped
           groupingFunction={groupAdjacentTools}
           components={{
-            Text: MarkdownText,
+            Text: DeferredMarkdown,
             Group: ActivityGroup,
             tools: {
               by_name: {
