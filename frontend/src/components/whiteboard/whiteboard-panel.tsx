@@ -198,10 +198,16 @@ const COMPONENTS: TLComponents = {
   Background: IsometricDotBackground,
 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId: string; persistenceKey: string }) {
+const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
+
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true }: { threadId: string; persistenceKey: string; open?: boolean }) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
   const [legacyOpen, setLegacyOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) editor?.blur();
+  }, [editor, open]);
 
   useEffect(() => {
     let active = true;
@@ -231,6 +237,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId
           persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
           licenseKey={LICENSE_KEY}
           components={COMPONENTS}
+          options={BOARD_OPTIONS}
           onMount={(mounted) => {
             // Fit the saved drawing in view (never zooming past 100%) instead of restoring the
             // last camera offset. Wait a frame so the viewport size has been measured.
@@ -242,7 +249,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId
           }}
         />
       </div>
-      {editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
+      {open && editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
     </div>
   );
 }

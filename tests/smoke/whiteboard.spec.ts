@@ -20,7 +20,11 @@ test("workspace controls keep chat accessible at phone width", async ({ page }) 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await chat.click();
   await expect(chat).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".tl-container")).toHaveCount(0);
+  await expect(page.locator(".tl-container")).toBeHidden();
+  const draft = page.getByRole("textbox", { name: "Message Tutor" });
+  await draft.click();
+  await page.keyboard.type("draw a triangle");
+  await expect(draft).toHaveValue("draw a triangle");
 });
 
 test("drawings stay with their conversations across switching and reload", async ({ page }) => {
@@ -51,9 +55,11 @@ test("drawings stay with their conversations across switching and reload", async
   await send("How can I visualize one half?");
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
   await draw();
+  const canvas = await page.locator(".tl-canvas").elementHandle();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
   await expect(page.locator(".tl-shape")).toHaveCount(1);
+  expect(await canvas!.evaluate((element) => element === document.querySelector(".tl-canvas"))).toBe(true);
 
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.locator(".tl-shape")).toHaveCount(0);
@@ -115,6 +121,8 @@ test("the divider keeps its dragged size and still responds to the keyboard", as
   await page.mouse.move(bounds.x + 4, bounds.y + 80);
   await page.mouse.down();
   await page.mouse.move(page.viewportSize()!.width * 0.6, bounds.y + 80, { steps: 10 });
+  await expect(divider).toHaveAttribute("aria-valuenow", "40");
+  await expect(divider).toHaveAttribute("aria-valuetext", "40% chat pane");
   await page.mouse.up();
   await expect(divider).toHaveAttribute("aria-valuenow", "40");
   await divider.press("ArrowRight");

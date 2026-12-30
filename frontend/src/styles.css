@@ -385,6 +385,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   content: "";
 }
 .workspace-divider:hover::after, .workspace-divider:focus-visible::after { background: var(--ring); }
+.board-slot:not([hidden]) { display: contents; }
 .whiteboard-panel {
   display: flex;
   min-width: 0;
