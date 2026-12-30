@@ -187,3 +187,12 @@ export async function uploadAttachment(file: File, signal?: AbortSignal): Promis
     throw error;
   }
 }
+
+export function safeImageSource(src: string | undefined): string | undefined {
+  if (!src) return undefined;
+  if (/^\/api\/attachments\/[a-zA-Z0-9-]+$/.test(src)) return src;
+  if (/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(src)) return src;
+  if (/^blob:/.test(src)) return src;
+  return undefined;
+}
+

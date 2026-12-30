@@ -9,6 +9,8 @@ import {
 } from "@/components/day-separator";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
+import { ImagePreview } from "./image-preview";
+import type { ImageMessagePartProps } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
@@ -44,7 +46,6 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   FileTextIcon,
-  ImageIcon,
   RefreshCwIcon,
   SquareIcon,
   XIcon,
@@ -287,7 +288,7 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
               key={attachment.id}
             >
               {attachment.type === "image" ? (
-                <ImageIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <ImagePreview file={attachment.file} name={attachment.name} compact />
               ) : (
                 <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               )}
@@ -461,6 +462,7 @@ const AssistantMessage: FC = () => {
           groupingFunction={groupAdjacentTools}
           components={{
             Text: DeferredMarkdown,
+            Image: MessageImage,
             Group: ActivityGroup,
             tools: {
               by_name: {
@@ -586,6 +588,12 @@ const AssistantActionBar: FC = () => {
   );
 };
 
+const MessageImage: FC<ImageMessagePartProps> = ({ image, filename }) => {
+  const duplicate = useAuiState((s) => s.message.attachments?.some((attachment) => attachment.type === "image" && (image === `/api/attachments/${attachment.id}` || image === attachment.id)));
+  if (duplicate) return null;
+  return <ImagePreview src={image} name={filename || "Image"} />;
+};
+
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -596,20 +604,19 @@ const UserMessage: FC = () => {
       <MessageDaySeparator />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts />
+          <MessagePrimitive.Parts components={{ Image: MessageImage }} />
         </div>
         <MessageTimestamp align="end" />
         <MessagePrimitive.Attachments>
           {({ attachment }) => (
-            <a
-              href={`/api/attachments/${encodeURIComponent(attachment.id)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 flex max-w-64 items-center gap-2 rounded-lg border bg-background p-2 text-xs hover:bg-muted"
-            >
-              {attachment.type === "image" ? <ImageIcon className="size-4" /> : <FileTextIcon className="size-4" />}
-              <span className="min-w-0 truncate">{attachment.name}</span>
-            </a>
+            attachment.type === "image" ? (
+              <div className="mt-2"><ImagePreview src={`/api/attachments/${encodeURIComponent(attachment.id)}`} name={attachment.name} /></div>
+            ) : (
+              <a href={`/api/attachments/${encodeURIComponent(attachment.id)}`} target="_blank" rel="noreferrer" className="mt-2 flex max-w-64 items-center gap-2 rounded-lg border bg-background p-2 text-xs hover:bg-muted">
+                <FileTextIcon className="size-4" />
+                <span className="min-w-0 truncate">{attachment.name}</span>
+              </a>
+            )
           )}
         </MessagePrimitive.Attachments>
         <div className="aui-user-action-bar-wrapper pointer-events-none absolute inset-s-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 opacity-0 transition-opacity group-focus-within/message-root:pointer-events-auto group-focus-within/message-root:opacity-100 group-hover/message-root:pointer-events-auto group-hover/message-root:opacity-100 peer-empty:hidden rtl:translate-x-full">

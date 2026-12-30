@@ -20,6 +20,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { SyntaxHighlighter } from "@/shiki-highlighter";
+import { ImagePreview } from "./image-preview";
 import { WebCitationChip } from "@/components/assistant-ui/elements/citations";
 
 
@@ -129,6 +130,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
 };
 
 const defaultComponents = memoizeMarkdownComponents({
+  img: ({ src, alt }) => <ImagePreview src={src} name={alt || "Image"} />,
   h1: ({ className, ...props }) => (
     <h1
       className={cn(
