@@ -283,7 +283,16 @@ function useSavedRuntimeAdapters() {
 
 function WhiteboardHost({ open }: { open: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
-  return <ConversationBoard key={threadId} open={open} threadId={threadId} />;
+  const [recent, setRecent] = useState<string[]>([]);
+  const previous = recent.find((id) => id !== threadId);
+  const keepPrevious = useAuiState((state) => open && !!previous && state.threads.threadIds.includes(previous));
+
+  useEffect(() => {
+    setRecent(keepPrevious && previous ? [threadId, previous] : [threadId]);
+  }, [threadId, keepPrevious, previous]);
+
+  const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
+  return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
 }
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {

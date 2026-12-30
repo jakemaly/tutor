@@ -35,7 +35,7 @@ test("drawings stay with their conversations across switching and reload", async
     await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   };
   const draw = async (count = 1) => {
-    const canvas = page.locator(".tl-canvas");
+    const canvas = page.locator(".tl-canvas:visible");
     await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     if (!box) throw new Error("Whiteboard canvas has no bounds");
@@ -44,7 +44,7 @@ test("drawings stay with their conversations across switching and reload", async
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 8 });
     await page.mouse.up();
-    await expect(page.locator(".tl-shape")).toHaveCount(count);
+    await expect(page.locator(".tl-shape:visible")).toHaveCount(count);
   };
   const selectThread = async (index: number) => {
     const toggle = page.getByRole("button", { name: "Toggle conversation list" });
@@ -55,25 +55,33 @@ test("drawings stay with their conversations across switching and reload", async
   await send("How can I visualize one half?");
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
   await draw();
-  const canvas = await page.locator(".tl-canvas").elementHandle();
+  const canvas = await page.locator(".tl-canvas:visible").elementHandle();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
   expect(await canvas!.evaluate((element) => element === document.querySelector(".tl-canvas"))).toBe(true);
 
   await page.getByRole("button", { name: "New chat", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(0);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
   await send("How can I visualize one half?");
   await draw();
   await draw(2);
   await selectThread(1);
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
+  expect(await canvas!.evaluate((element) => element.isConnected && element.getBoundingClientRect().width > 0)).toBe(true);
+  await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
+  await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
   await selectThread(0);
-  await expect(page.locator(".tl-shape")).toHaveCount(2);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(2);
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
+  await expect(page.locator(".tl-container")).toHaveCount(2);
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(page.locator(".tl-container")).toHaveCount(1);
 });
 
 test("board code loads while the conversation is being saved", async ({ page }) => {
@@ -88,11 +96,11 @@ test("board code loads while the conversation is being saved", async ({ page }) 
   try {
     await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
     await loading;
-    await expect(page.locator(".tl-canvas")).toHaveCount(0);
+    await expect(page.locator(".tl-canvas:visible")).toHaveCount(0);
   } finally {
     release();
   }
-  await expect(page.locator(".tl-canvas")).toBeVisible();
+  await expect(page.locator(".tl-canvas:visible")).toBeVisible();
 });
 
 test("panning moves the dot layer without regenerating its pattern", async ({ page }) => {
@@ -115,7 +123,7 @@ test("panning moves the dot layer without regenerating its pattern", async ({ pa
 test("the divider keeps its dragged size and still responds to the keyboard", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
-  await expect(page.locator(".tl-canvas")).toBeVisible();
+  await expect(page.locator(".tl-canvas:visible")).toBeVisible();
   const divider = page.getByRole("separator", { name: "Resize chat pane width" });
   const bounds = (await divider.boundingBox())!;
   await page.mouse.move(bounds.x + 4, bounds.y + 80);
