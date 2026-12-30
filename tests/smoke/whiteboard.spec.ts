@@ -69,3 +69,55 @@ test("drawings stay with their conversations across switching and reload", async
   await selectThread(0);
   await expect(page.locator(".tl-shape")).toHaveCount(2);
 });
+
+test("board code loads while the conversation is being saved", async ({ page }) => {
+  let release!: () => void;
+  const saved = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/threads", async (route) => {
+    if (route.request().method() === "POST") await saved;
+    await route.continue();
+  });
+  await page.goto("/");
+  const loading = page.waitForRequest(/\/whiteboard-panel-.*\.js$/, { timeout: 4000 });
+  try {
+    await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+    await loading;
+    await expect(page.locator(".tl-canvas")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.locator(".tl-canvas")).toBeVisible();
+});
+
+test("panning moves the dot layer without regenerating its pattern", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  const dots = page.locator(".whiteboard-dots");
+  await expect(dots).toBeVisible();
+  const pattern = await dots.innerHTML();
+  const position = () => dots.evaluate((element) => getComputedStyle(element).transform);
+  const before = await position();
+  await page.keyboard.press("h");
+  await page.mouse.move(350, 280);
+  await page.mouse.down();
+  await page.mouse.move(481, 370, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(position).not.toBe(before);
+  expect(await dots.innerHTML()).toBe(pattern);
+});
+
+test("the divider keeps its dragged size and still responds to the keyboard", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await expect(page.locator(".tl-canvas")).toBeVisible();
+  const divider = page.getByRole("separator", { name: "Resize chat pane width" });
+  const bounds = (await divider.boundingBox())!;
+  await page.mouse.move(bounds.x + 4, bounds.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(page.viewportSize()!.width * 0.6, bounds.y + 80, { steps: 10 });
+  await page.mouse.up();
+  await expect(divider).toHaveAttribute("aria-valuenow", "40");
+  await divider.press("ArrowRight");
+  await expect(divider).toHaveAttribute("aria-valuenow", "38");
+  await expect.poll(async () => Math.round((await page.getByRole("region", { name: "Chat" }).boundingBox())!.width * 100 / page.viewportSize()!.width)).toBe(38);
+});

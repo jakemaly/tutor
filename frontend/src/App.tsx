@@ -43,7 +43,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
 // tldraw is large, so it loads only when the learner opens the whiteboard.
-const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
+const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
+const WhiteboardPanel = lazy(loadWhiteboard);
 
 type SplitAxis = "landscape" | "portrait";
 
@@ -60,7 +61,8 @@ export default function App() {
     () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
   );
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
+  const chatPanel = useRef<HTMLElement>(null);
+  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis; bounds: DOMRect; size: number } | null>(null);
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -121,7 +123,10 @@ export default function App() {
   }, []);
 
   const selectWorkspace = (open: boolean) => {
-    if (open && !whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
+    if (open && !whiteboardOpen) {
+      void loadWhiteboard().catch(() => {});
+      setChatSizes(DEFAULT_CHAT_SIZES);
+    }
     setWhiteboardOpen(open);
   };
 
@@ -133,27 +138,31 @@ export default function App() {
   };
 
   const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    dividerDrag.current = {
-      pointerId: event.pointerId,
-      axis: isPortrait ? "portrait" : "landscape",
-    };
+    if (!workspaceRef.current || dividerDrag.current) return;
+    const axis = isPortrait ? "portrait" : "landscape";
+    const bounds = workspaceRef.current.getBoundingClientRect();
+    dividerDrag.current = { pointerId: event.pointerId, axis, bounds, size: chatSizes[axis] };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dividerDrag.current;
-    const bounds = workspaceRef.current?.getBoundingClientRect();
-    if (!drag || drag.pointerId !== event.pointerId || !bounds) return;
+    if (!drag || drag.pointerId !== event.pointerId || !chatPanel.current) return;
+    const { bounds } = drag;
 
     const total = drag.axis === "portrait" ? bounds.height : bounds.width;
     if (!total) return;
     const size =
       drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
-    resizeChat(drag.axis, (size / total) * 100);
+    drag.size = Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, (size / total) * 100));
+    chatPanel.current.style.flexBasis = `${drag.size}%`;
   };
 
   const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dividerDrag.current?.pointerId === event.pointerId) dividerDrag.current = null;
+    const drag = dividerDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dividerDrag.current = null;
+    resizeChat(drag.axis, drag.size);
   };
 
   const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -216,10 +225,12 @@ export default function App() {
                   onPointerMove={onDividerPointerMove}
                   onPointerUp={onDividerPointerUp}
                   onPointerCancel={onDividerPointerUp}
+                  onLostPointerCapture={onDividerPointerUp}
                   onKeyDown={onDividerKeyDown}
                 />
               )}
               <section
+                ref={chatPanel}
                 className="chat-panel"
                 aria-label="Chat"
                 style={
