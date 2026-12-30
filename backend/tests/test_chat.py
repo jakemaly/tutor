@@ -1252,7 +1252,9 @@ def test_sse_stall_times_out(after_delta):
         http_async_client=transport,
         max_retries=0,
     )
-    settings = configured_settings(chat_max_runtime_s=10, chat_idle_timeout_s=0.1)
+    settings = configured_settings(
+        chat_max_runtime_s=10 if after_delta else 0.5, chat_idle_timeout_s=0.1
+    )
     response = guest_client(create_app(settings=settings, model=model)).post(
         "/api/chat", json={"messages": [user_message("Explain")]}
     )
