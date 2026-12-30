@@ -1,8 +1,16 @@
+"""Request-scoped context compaction for long tutoring chats."""
+
 import logging
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.messages.utils import count_tokens_approximately, trim_messages
 
 from app.config import Settings
 
@@ -49,105 +57,52 @@ def _transcript(messages: list[BaseMessage]) -> str:
     return "\n\n".join(lines)
 
 
-class ContextTooLargeError(ValueError):
-    pass
-
-
-def estimate_tokens(messages, **kwargs):
-    return count_tokens_approximately(messages, tokens_per_image=2048, **kwargs)
-
-
-def _is_source(message: BaseMessage) -> bool:
-    return message.additional_kwargs.get("attachment_source") is True
-
-
-async def _bounded_messages(messages: list[BaseMessage], settings: Settings) -> list[BaseMessage]:
-    budget = settings.context_budget_tokens
+def _trim(messages: list[BaseMessage], budget: int) -> list[BaseMessage]:
+    """Fallback: keep the newest messages that fit, starting on a user turn."""
     if budget <= 0:
-        raise ContextTooLargeError("The context budget is too small for this request.")
-    if estimate_tokens(messages) <= budget:
-        return messages
+        return messages[_split_index(messages, 1) :]
+    trimmed = trim_messages(
+        messages,
+        max_tokens=budget,
+        token_counter=count_tokens_approximately,
+        strategy="last",
+        start_on="human",
+    )
+    # Always send at least the latest user turn, even if it alone exceeds the budget.
+    return trimmed or messages[_split_index(messages, 1) :]
 
-    sources = [message for message in messages if _is_source(message)]
-    turns: list[list[BaseMessage]] = []
-    for message in messages:
-        if _is_source(message):
-            continue
-        if isinstance(message, HumanMessage) or not turns:
-            turns.append([])
-        turns[-1].append(message)
 
-    recent = turns[-1] if turns else []
-    if estimate_tokens(recent) > budget:
-        raise ContextTooLargeError(
-            "This turn is too large for the context budget. Send a shorter message or excerpt."
-        )
-
-    kept_sources = []
-    omitted = False
-    for source in sources:
-        if estimate_tokens([*kept_sources, source, *recent]) <= budget:
-            kept_sources.append(source)
-        else:
-            omitted = True
-    if omitted:
-        notice = HumanMessage(
-            "An attached source was omitted because the context is too large. "
-            "Ask the learner for a smaller excerpt.",
-            additional_kwargs={"attachment_source": True},
-        )
-        while kept_sources and estimate_tokens([*kept_sources, notice, *recent]) > budget:
-            kept_sources.pop()
-        if estimate_tokens([*kept_sources, notice, *recent]) > budget:
-            raise ContextTooLargeError(
-                "The attached source exceeds the context budget. Send a shorter excerpt."
-            )
-        kept_sources.append(notice)
-
-    result = recent
-    for turn in reversed(turns[:-1]):
-        candidate = [*turn, *result]
-        if estimate_tokens([*kept_sources, *candidate]) > budget:
-            break
-        result = candidate
-    return [*kept_sources, *result]
+def _is_source_context(message: BaseMessage) -> bool:
+    return message.additional_kwargs.get("attachment_source") is True
 
 
 async def compact_messages(
     model: BaseChatModel, messages: list[BaseMessage], settings: Settings
 ) -> list[BaseMessage]:
+    """Summarize older turns when the history exceeds the budget; keep recent turns verbatim."""
     budget = settings.context_budget_tokens
-    if budget <= 0:
-        raise ContextTooLargeError("The context budget is too small for this request.")
-    if estimate_tokens(messages) <= budget:
+    if budget <= 0 or count_tokens_approximately(messages) <= budget:
         return messages
 
-    sources = [message for message in messages if _is_source(message)]
-    conversation = [message for message in messages if not _is_source(message)]
+    source_context = [message for message in messages if _is_source_context(message)]
+    conversation = [message for message in messages if not _is_source_context(message)]
+    if not conversation:
+        return source_context
+
+    conversation_budget = max(0, budget - count_tokens_approximately(source_context))
     split = _split_index(conversation, settings.compaction_keep_recent)
     if split == 0:
-        return await _bounded_messages(messages, settings)
+        return [*source_context, *_trim(conversation, conversation_budget)]
+
     older, recent = conversation[:split], conversation[split:]
-    prompt = SystemMessage(HANDOFF_PROMPT)
-    transcript = _transcript(older)
-    if estimate_tokens([prompt, HumanMessage("")]) > budget:
-        return await _bounded_messages(messages, settings)
-    low, high = 0, len(transcript)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if estimate_tokens([prompt, HumanMessage(transcript[-middle:])]) <= budget:
-            low = middle
-        else:
-            high = middle - 1
     try:
+        # A plain call outside the graph, so the summary is never streamed to the learner.
         summary = await model.ainvoke(
-            [prompt, HumanMessage(transcript[-low:] if low else "")],
-            config={"tags": ["nostream"]},
+            [SystemMessage(HANDOFF_PROMPT), HumanMessage(_transcript(older))]
         )
-        handoff = HumanMessage(f"{HANDOFF_LABEL}\n\n{summary.text}")
-        return await _bounded_messages([*sources, handoff, *recent], settings)
-    except ContextTooLargeError:
-        return await _bounded_messages(messages, settings)
     except Exception:
         logger.warning("Context compaction failed; trimming history instead", exc_info=True)
-        return await _bounded_messages(messages, settings)
+        return [*source_context, *_trim(conversation, conversation_budget)]
+
+    handoff = HumanMessage(f"{HANDOFF_LABEL}\n\n{summary.text}")
+    return [handoff, *source_context, *recent]
