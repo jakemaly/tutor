@@ -14,7 +14,11 @@ def validate_models(payload):
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise ValueError("Invalid model list")
     models = payload["data"]
-    if len(models) != 1 or not isinstance(models[0], dict) or (models[0].get("id"), models[0].get("root")) != (MODEL, ADAPTER_PATH):
+    if (
+        len(models) != 1
+        or not isinstance(models[0], dict)
+        or (models[0].get("id"), models[0].get("root")) != (MODEL, ADAPTER_PATH)
+    ):
         raise ValueError("Endpoint does not expose only the trained alias")
 
 
@@ -46,10 +50,21 @@ def main():
     if not base.startswith("https://") or not key:
         parser.error("Set HTTPS LLM_BASE_URL and LLM_API_KEY in the environment")
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "Explain one way to add two fractions."}], "stream": True, "max_tokens": 128}).encode()
+    body = json.dumps(
+        {
+            "model": MODEL,
+            "messages": [
+                {"role": "user", "content": "Explain one way to add two fractions."}
+            ],
+            "stream": True,
+            "max_tokens": 128,
+        }
+    ).encode()
 
     def trial(cancel=False):
-        request = urllib.request.Request(base + "/chat/completions", data=body, headers=headers)
+        request = urllib.request.Request(
+            base + "/chat/completions", data=body, headers=headers
+        )
         started = time.monotonic()
         with urllib.request.urlopen(request, timeout=args.timeout) as response:
             first_content(response)
@@ -67,7 +82,14 @@ def main():
     warm = trial()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         concurrent_results = list(pool.map(lambda _: trial(), range(args.concurrency)))
-    result = {"model_list": models, "expected_adapter_revision": ADAPTER_REVISION, "first_request_seconds": cold_candidate, "warm_first_text_seconds": warm, "concurrent_first_text_seconds": concurrent_results, "cold_start_verified": False}
+    result = {
+        "model_list": models,
+        "expected_adapter_revision": ADAPTER_REVISION,
+        "first_request_seconds": cold_candidate,
+        "warm_first_text_seconds": warm,
+        "concurrent_first_text_seconds": concurrent_results,
+        "cold_start_verified": False,
+    }
     if args.cancel:
         result["cancel_client_closed_after_first_text_seconds"] = trial(cancel=True)
         result["server_cancellation_verified"] = False

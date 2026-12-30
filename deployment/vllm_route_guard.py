@@ -46,7 +46,9 @@ class RouteGuard:
         token = os.environ.get(TOKEN_ENV) if token is None else token
         if not token:
             # Fail closed: without a token the server would have no internal-only access path.
-            raise RuntimeError(f"{TOKEN_ENV} must be set to start vLLM with RouteGuard.")
+            raise RuntimeError(
+                f"{TOKEN_ENV} must be set to start vLLM with RouteGuard."
+            )
         self._token = token.encode()
 
     def _is_internal(self, scope) -> bool:
@@ -82,6 +84,7 @@ class RouteGuard:
                     break
             body = b"".join(chunks)
             try:
+
                 def unique(pairs):
                     result = {}
                     for key, value in pairs:
@@ -124,12 +127,20 @@ class RouteGuard:
                     return
                 try:
                     payload = json.loads(b"".join(chunks))
-                    payload["data"] = [item for item in payload["data"] if item.get("id") == TRAINED_MODEL]
+                    payload["data"] = [
+                        item
+                        for item in payload["data"]
+                        if item.get("id") == TRAINED_MODEL
+                    ]
                     body = json.dumps(payload).encode()
                 except (ValueError, TypeError, KeyError, AttributeError):
                     await self._error(send, 502, "Invalid model list")
                     return
-                headers = [(key, value) for key, value in start.get("headers", []) if key.lower() != b"content-length"]
+                headers = [
+                    (key, value)
+                    for key, value in start.get("headers", [])
+                    if key.lower() != b"content-length"
+                ]
                 headers.append((b"content-length", str(len(body)).encode()))
                 await send({**start, "headers": headers})
                 await send({"type": "http.response.body", "body": body})
@@ -157,5 +168,14 @@ class RouteGuard:
 
     async def _error(self, send, status, detail):
         body = json.dumps({"error": detail}).encode()
-        await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
         await send({"type": "http.response.body", "body": body})
