@@ -8,6 +8,8 @@
 @custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
 
 @theme inline {
+  --font-sans: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-popover: var(--popover);
@@ -44,26 +46,26 @@
   --foreground: var(--color-text-primary);
   --popover: var(--color-surface-base);
   --popover-foreground: var(--color-text-primary);
-  --primary: var(--color-text-primary);
+  --primary: var(--color-action-accent);
   --primary-foreground: var(--color-surface-base);
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
+  --secondary: var(--color-surface-student);
+  --secondary-foreground: var(--color-text-primary);
   --muted: var(--color-surface-student);
   --muted-foreground: var(--color-text-secondary);
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #b91c1c;
+  --accent: var(--color-surface-accent-hover);
+  --accent-foreground: var(--color-text-accent-hover);
+  --destructive: var(--color-feedback-error-text);
   --border: var(--color-border-default);
   --input: var(--color-border-default);
   --ring: var(--color-focus);
-  --sidebar: #fff;
-  --sidebar-foreground: #18181b;
-  --sidebar-primary: #18181b;
-  --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #f4f4f5;
-  --sidebar-accent-foreground: #18181b;
-  --sidebar-border: #e4e4e7;
-  --sidebar-ring: #a1a1aa;
+  --sidebar: var(--color-surface-base);
+  --sidebar-foreground: var(--color-text-primary);
+  --sidebar-primary: var(--color-action-accent);
+  --sidebar-primary-foreground: var(--color-surface-base);
+  --sidebar-accent: var(--color-surface-accent-hover);
+  --sidebar-accent-foreground: var(--color-text-accent-hover);
+  --sidebar-border: var(--color-border-subtle);
+  --sidebar-ring: var(--color-focus);
   font-family: var(--font-ui);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -76,6 +78,8 @@
 @layer base {
   * { @apply border-border; }
   button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline-color: var(--color-focus); }
+  ::selection { background: var(--color-border-accent-hover); color: var(--color-text-primary); }
 }
 
 html, body, #root { width: 100%; min-width: 320px; height: 100%; margin: 0; }
@@ -133,8 +137,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   outline-offset: 2px;
 }
 
-.chat-panel { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .aui-thread-root {
+  min-height: 0;
   --composer-bg: var(--color-surface-base);
   --composer-radius: var(--radius-composer);
 }
@@ -255,7 +259,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-composer-send:not(:disabled) {
   background: var(--color-action-accent);
-  color: var(--foreground);
+  color: var(--color-surface-base);
 }
 .aui-composer-send:not(:disabled):hover {
   background: color-mix(in srgb, var(--color-action-accent) 95%, var(--foreground));
@@ -295,10 +299,13 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   line-height: var(--type-line-student);
 }
 [data-slot="aui_assistant-message-content"] {
-  max-width: 900px;
+  max-width: 75ch;
   line-height: var(--type-line-tutor);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 [data-slot="aui_assistant-message-content"] .aui-md-p { line-height: inherit; }
+[data-slot="aui_assistant-message-content"] :is(h1, h2, h3, h4, h5, h6) { text-wrap: balance; }
 .aui-assistant-footer { min-height: 30px; margin-top: 18px; }
 .aui-message-action {
   width: auto;
@@ -413,7 +420,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .whiteboard-ask-send:disabled { opacity: 0.45; }
 .whiteboard-ask-error { width: 100%; margin: 0; color: var(--destructive); font-size: 0.82rem; }
-.aui-thread-root { min-height: 0; }
 
 @media (orientation: portrait) {
   .workspace-split.has-whiteboard { flex-direction: column-reverse; }

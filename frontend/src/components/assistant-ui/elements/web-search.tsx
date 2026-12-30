@@ -3,7 +3,7 @@
 import type { ComponentProps } from "react";
 import { SearchIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { field, mono, ShimmerLabel } from "@/components/surfaces";
+import { field, metadata, ShimmerLabel } from "@/components/surfaces";
 
 export interface WebSearchResult {
   title: string;
@@ -69,7 +69,7 @@ export function WebSearch({
             <span className="text-foreground/90 min-w-0 flex-1 truncate text-[13.5px]">
               {result.title}
             </span>
-            <span className={cn(mono, "text-muted-foreground shrink-0")}>
+            <span className={cn(metadata, "text-muted-foreground shrink-0")}>
               {result.domain}
             </span>
           </a>

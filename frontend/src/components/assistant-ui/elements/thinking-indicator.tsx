@@ -2,7 +2,7 @@
 
 import type { ComponentProps, CSSProperties } from "react";
 import { cn } from "@/lib/utils";
-import { mono, ShimmerLabel } from "@/components/surfaces";
+import { metadata, ShimmerLabel } from "@/components/surfaces";
 
 export function ThinkingIndicator({
   label,
@@ -46,7 +46,7 @@ export function ThinkingIndicator({
       </ShimmerLabel>
       {elapsed !== undefined && (
         <span
-          className={cn(mono, "text-muted-foreground shrink-0 tabular-nums")}
+          className={cn(metadata, "text-muted-foreground shrink-0 tabular-nums")}
         >
           {elapsed}
         </span>
