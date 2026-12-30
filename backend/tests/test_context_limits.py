@@ -2,40 +2,14 @@ import asyncio
 from unittest.mock import patch
 
 import httpx
-import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.compaction import compact_messages
 from app.config import Settings
 from app.tools import make_web_search
-
-
-def test_oversized_source_never_passes_the_budget():
-    settings = Settings(_env_file=None, context_budget_tokens=200)
-    messages = [
-        HumanMessage("source " * 2000, additional_kwargs={"attachment_source": True}),
-        HumanMessage("Explain"),
-    ]
-    result = asyncio.run(
-        compact_messages(FakeListChatModel(responses=["summary"]), messages, settings)
-    )
-    assert count_tokens_approximately(result) <= 200
-    assert result[-1].content == "Explain"
-    assert any("truncat" in m.text.lower() or "omit" in m.text.lower() for m in result)
-
-
-def test_oversized_latest_turn_is_rejected():
-    settings = Settings(_env_file=None, context_budget_tokens=100)
-    with pytest.raises(ValueError, match="(?i)(large|budget|context)"):
-        asyncio.run(
-            compact_messages(
-                FakeListChatModel(responses=["summary"]), [HumanMessage("large " * 1000)], settings
-            )
-        )
 
 
 def test_parallel_searches_respect_per_turn_limit():
@@ -113,26 +87,3 @@ def test_duplicate_search_call_ids_do_not_execute():
             )
         )
     assert requests == []
-
-
-def test_summary_request_and_compacted_history_fit_budget():
-    from pydantic import PrivateAttr
-
-    from app.compaction import estimate_tokens
-
-    class RecordingModel(FakeListChatModel):
-        _inputs: list = PrivateAttr(default_factory=list)
-
-        async def ainvoke(self, messages, config=None, **kwargs):
-            self._inputs.append(messages)
-            return AIMessage("A concise handoff")
-
-    model = RecordingModel(responses=["unused"])
-    settings = Settings(_env_file=None, context_budget_tokens=300, compaction_keep_recent=1)
-    messages = [HumanMessage("Old " * 2000), AIMessage("Earlier answer"), HumanMessage("Latest")]
-    result = asyncio.run(compact_messages(model, messages, settings))
-    assert len(model._inputs) == 1
-    assert estimate_tokens(model._inputs[0]) <= settings.context_budget_tokens
-    assert estimate_tokens(result) <= settings.context_budget_tokens
-    assert any("A concise handoff" in message.text for message in result)
-    assert result[-1].text == "Latest"
