@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/sidebar";
 import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { backendToolToolkit } from "@/components/assistant-ui/study-element-tool";
+import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
 // tldraw is large, so it loads only when the learner opens the whiteboard.
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));

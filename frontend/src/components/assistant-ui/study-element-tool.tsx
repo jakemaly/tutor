@@ -1,7 +1,4 @@
-import {
-  defineToolkit,
-  type ToolCallMessagePartComponent,
-} from "@assistant-ui/react";
+import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { SafeContentFrame } from "safe-content-frame";
 import { useEffect, useId, useRef, useState, type FC } from "react";
 
@@ -235,7 +232,7 @@ const StudyItem: FC<{
   );
 };
 
-const StudyElementTool: ToolCallMessagePartComponent<
+export const StudyElementTool: ToolCallMessagePartComponent<
   StudyElement,
   PresentedResult
 > = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
@@ -257,7 +254,7 @@ const StudyElementTool: ToolCallMessagePartComponent<
   );
 };
 
-const StudySetTool: ToolCallMessagePartComponent<
+export const StudySetTool: ToolCallMessagePartComponent<
   StudySetArgs,
   PresentedResult
 > = ({ args, status, unstable_recordInteraction: recordInteraction }) => {
@@ -307,7 +304,7 @@ const StudySetTool: ToolCallMessagePartComponent<
   );
 };
 
-const HtmlPreviewTool: ToolCallMessagePartComponent<
+export const HtmlPreviewTool: ToolCallMessagePartComponent<
   HtmlPreviewArgs,
   PresentedResult
 > = ({ args, status }) => {
@@ -379,21 +376,3 @@ const HtmlPreviewTool: ToolCallMessagePartComponent<
     </section>
   );
 };
-
-export const backendToolToolkit = defineToolkit({
-  present_study_element: {
-    type: "backend",
-    display: "standalone",
-    render: StudyElementTool,
-  },
-  present_study_elements: {
-    type: "backend",
-    display: "standalone",
-    render: StudySetTool,
-  },
-  present_html_preview: {
-    type: "backend",
-    display: "standalone",
-    render: HtmlPreviewTool,
-  },
-});
