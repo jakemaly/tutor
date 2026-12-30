@@ -1252,7 +1252,7 @@ def test_sse_stall_times_out(after_delta):
         http_async_client=transport,
         max_retries=0,
     )
-    settings = configured_settings(chat_max_runtime_s=0.5, chat_idle_timeout_s=0.1)
+    settings = configured_settings(chat_max_runtime_s=10, chat_idle_timeout_s=0.1)
     response = guest_client(create_app(settings=settings, model=model)).post(
         "/api/chat", json={"messages": [user_message("Explain")]}
     )
@@ -1379,19 +1379,38 @@ def test_cold_start_can_exceed_idle_deadline(monkeypatch):
 def test_idle_deadline_begins_with_provider_event():
     from langchain_core.messages import AIMessageChunk
 
-    async def events():
-        yield "updates", {}
-        await asyncio.sleep(0.06)
-        yield "messages", (AIMessageChunk(content="first"), {})
-        await asyncio.Event().wait()
-
     async def consume():
+        release_provider = asyncio.Event()
         received = []
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.5):
-                async for event in _deadline_events(events(), 0.02):
-                    received.append(event)
-        assert len(received) == 2
+        update_received = asyncio.Event()
+
+        async def events():
+            yield "updates", {}
+            await release_provider.wait()
+            yield "messages", (AIMessageChunk(content="first"), {})
+            await asyncio.Event().wait()
+
+        async def collect():
+            async for event in _deadline_events(events(), 0.02):
+                received.append(event)
+                if event[0] == "updates":
+                    update_received.set()
+
+        task = asyncio.create_task(collect())
+        try:
+            await asyncio.wait_for(update_received.wait(), timeout=2)
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+            assert not done, "idle deadline started before the provider event"
+            release_provider.set()
+            done, _ = await asyncio.wait({task}, timeout=2)
+            assert done, "idle watchdog did not activate"
+            with pytest.raises(TimeoutError):
+                await task
+            assert [event[0] for event in received] == ["updates", "messages"]
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(consume())
 
