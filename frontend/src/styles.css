@@ -9,7 +9,9 @@
 
 @theme inline {
   --font-sans: var(--font-ui);
-  --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --text-base: var(--type-size-message);
+  --text-sm: var(--type-size-control);
+  --text-xs: var(--type-size-meta);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-popover: var(--popover);
@@ -125,7 +127,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   padding-inline: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-new-chat);
-  font-size: var(--type-size-control-secondary);
+  font-size: var(--type-size-control);
   font-weight: 500;
 }
 .new-chat-button:hover { background: var(--color-surface-hover); }
@@ -204,8 +206,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-prompt);
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: var(--type-size-prompt);
-  line-height: var(--type-line-prompt);
+  font-size: var(--type-size-control);
+  line-height: var(--type-line-control);
 }
 .aui-prompt-row button:hover,
 .aui-followup-suggestions button:hover {
@@ -235,8 +237,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   max-height: min(160px, 24dvh);
   resize: none;
   outline: none;
-  font-size: var(--type-size-composer);
-  line-height: var(--type-line-composer);
+  font-size: var(--type-size-message);
+  line-height: var(--type-line-student);
 }
 .aui-composer-input::placeholder { color: var(--muted-foreground); }
 .aui-composer-actions, .aui-composer-submit {
@@ -279,7 +281,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-composer);
   background: var(--color-surface-student);
   color: var(--muted-foreground);
-  font-size: 0.86rem;
+  font-size: var(--type-size-control);
   line-height: 1.4;
 }
 .aui-composer-notice-title { color: var(--foreground); font-weight: 500; }
@@ -313,9 +315,9 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   gap: 6px;
   padding-inline: 4px;
   color: inherit;
-  font-size: var(--type-size-action);
+  font-size: var(--type-size-control);
   font-weight: 400;
-  line-height: var(--type-line-action);
+  line-height: var(--type-line-control);
 }
 
 .aui-thread-viewport-footer { display: flex; flex-direction: column; align-items: center; }
@@ -330,8 +332,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-disclaimer {
   color: var(--muted-foreground);
-  font-size: var(--type-size-disclaimer);
-  line-height: var(--type-line-disclaimer);
+  font-size: var(--type-size-meta);
+  line-height: var(--type-line-meta);
   text-align: center;
 }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
@@ -548,7 +550,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-error);
   background: var(--color-feedback-error-surface);
   color: var(--color-feedback-error-text);
-  font-size: 0.86rem;
+  font-size: var(--type-size-control);
   overflow-wrap: anywhere;
 }
 .error-dismiss { flex-shrink: 0; padding: 0 3px; font-size: 1.2rem; }

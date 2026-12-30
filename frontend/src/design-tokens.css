@@ -51,24 +51,14 @@
   --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 
   --type-size-display: 2.75rem;
-  --type-line-display: 1.2;
   --type-size-message: 1rem;
+  --type-size-control: 0.875rem;
+  --type-size-meta: 0.75rem;
+  --type-line-display: 1.2;
   --type-line-tutor: 1.625;
   --type-line-student: 1.5;
-  --type-size-composer: 1rem;
-  --type-line-composer: 1.5;
-  --type-size-prompt: 14px;
-  --type-line-prompt: 1.4;
-  --type-size-model: 18px;
-  --type-line-model: 25px;
-  --type-size-model-detail: 16px;
-  --type-line-model-detail: 22px;
-  --type-size-control-secondary: 14px;
-  --type-line-control-secondary: 20px;
-  --type-size-action: 14px;
-  --type-line-action: 20px;
-  --type-size-disclaimer: 12px;
-  --type-line-disclaimer: 16px;
+  --type-line-control: 1.42857;
+  --type-line-meta: 1.33333;
 
   --space-1: 4px;
   --space-2: 8px;
