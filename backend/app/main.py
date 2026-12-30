@@ -64,7 +64,12 @@ from app.attachment_store import (
 from app.compaction import ContextTooLargeError
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
-from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
+from app.graph import (
+    IncompleteModelStream,
+    create_graph,
+    is_tool_call_rejection,
+    validate_initial_context,
+)
 from app.guest import GuestSessions, VerifiedOwner
 from app.learning import (
     MemoryLearning,
@@ -835,6 +840,7 @@ def create_app(
         if app_settings.database_url
         else MemoryTurns(threads, app_settings.chat_max_runtime_s + LEASE_GRACE_S)
     )
+    app.state.threads = threads
     app.state.turns = turns
     if attachment_store is not None:
         attachments = attachment_store
@@ -1136,6 +1142,25 @@ def create_app(
                     if source is not None:
                         sources[source_id] = source
                 input_messages = _messages_for_graph(request.messages, sources)
+                if input_messages:
+                    try:
+                        async with asyncio.timeout(0.3):
+                            context = await run_sync(
+                                chat_learning_context, learning, owner, abandon_on_cancel=True
+                            )
+                        if context:
+                            input_messages = [SystemMessage(content=context), *input_messages]
+                    except Exception:
+                        logger.warning("Learning context is unavailable")
+                    try:
+                        input_messages = await validate_initial_context(
+                            input_messages, app_settings, artifacts, request.web_search
+                        )
+                    except ContextTooLargeError:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="The context is too large. Send a shorter message or excerpt.",
+                        ) from None
         except TimeoutError:
             await release()
             if durable:
@@ -1159,6 +1184,24 @@ def create_app(
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
+
+        try:
+            decision = await run_in_threadpool(admissions.reserve, owner, request_id, attempt)
+        except AdmissionUnavailable:
+            await release()
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
+            raise HTTPException(status_code=503, detail=ADMISSION_UNAVAILABLE_MESSAGE) from None
+        except BaseException:
+            await release()
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+            raise
+        if not decision.admitted:
+            await run_in_threadpool(admissions.discard, owner, request_id, attempt)
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
+            return _limit_response(decision)
 
         if durable:
             try:
@@ -1194,21 +1237,11 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
-                        graph_messages = input_messages
-                        try:
-                            async with asyncio.timeout(0.3):
-                                context = await run_sync(
-                                    chat_learning_context, learning, owner, abandon_on_cancel=True
-                                )
-                            if context:
-                                graph_messages = [SystemMessage(content=context), *input_messages]
-                        except Exception:
-                            logger.warning("Learning context is unavailable")
                         owner_token = artifact_owner.set(owner)
                         try:
                             await _stream_graph(
                                 selected_graph,
-                                graph_messages,
+                                input_messages,
                                 controller,
                                 sources,
                                 allowed_source_ids,

@@ -211,3 +211,139 @@ def test_saved_chats_and_files_stay_open_during_either_limit() -> None:
     assert concurrent.status_code == 429 and concurrent.json()["reason"] == "concurrent_limit"
     assert busy_client.get(f"/api/threads/{busy_thread}/history").status_code == 200
     assert busy_client.get("/api/threads").status_code == 200
+
+
+def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim() -> None:
+    app = create_app(settings())
+    token = secrets.token_urlsafe(32)
+    owner = owner_of(token)
+    thread = save_thread(browser(app, app.state.guests.issue(token)), "saved")
+    eligible = {owner}
+
+    def claim(candidate):
+        if candidate not in eligible:
+            return False
+        eligible.remove(candidate)
+        return True
+
+    app.state.threads.claim_legacy = claim
+    forged = GuestSessions(b"other-secret-01234567890123456789", 60).issue(token)
+    attacker = browser(app, forged)
+    assert open_app(attacker).split(".")[1] != token
+    assert owner in eligible
+    legacy = browser(app, token)
+    assert open_app(legacy).split(".")[1] == token
+    assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
+    assert open_app(browser(app, token)).split(".")[1] != token
+
+
+def test_legacy_mint_limit_does_not_consume_eligibility() -> None:
+    admissions = MemoryAdmissions(250, 20, 60, session_daily_limit=1)
+    app = create_app(settings(), admissions=admissions)
+    token = secrets.token_urlsafe(32)
+    claims = []
+    app.state.threads.claim_legacy = lambda owner: claims.append(owner) or True
+    assert browser(app).get("/api/session").status_code == 204
+    assert browser(app, token).get("/api/session").status_code == 429
+    assert claims == []
+
+
+def test_legacy_claim_storage_failure_fails_closed() -> None:
+    import psycopg
+
+    app = create_app(settings())
+
+    def fail(owner):
+        raise psycopg.OperationalError("unavailable")
+
+    app.state.threads.claim_legacy = fail
+    response = browser(app, secrets.token_urlsafe(32)).get("/api/session")
+    assert response.status_code == 503
+    assert COOKIE not in response.cookies
+
+
+def test_postgres_legacy_claim_is_atomic():
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psycopg
+    import pytest
+
+    from app.threads import PostgresThreads
+
+    dsn = os.environ.get("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    owner = owner_of(secrets.token_urlsafe(32))
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        for migration in sorted(migrations.glob("*.sql")):
+            conn.execute(migration.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO legacy_guest_owners (owner) VALUES (%s)", (owner,))
+    stores = [PostgresThreads(dsn) for _ in range(12)]
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda store: store.claim_legacy(owner), stores))
+    assert all(results)
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
+            "WHERE owner = %s",
+            (owner,),
+        )
+    assert not stores[0].claim_legacy(owner)
+
+
+def test_postgres_snapshot_upgrades_existing_history():
+    import os
+
+    import psycopg
+    import pytest
+
+    from app.threads import PostgresThreads
+
+    dsn = os.environ.get("TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL is not set")
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    token = secrets.token_urlsafe(32)
+    owner = owner_of(token)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        for migration in sorted(migrations.glob("*.sql")):
+            conn.execute(migration.read_text(encoding="utf-8"))
+        assert not conn.execute(
+            "SELECT 1 FROM legacy_guest_owners WHERE owner = %s", (owner,)
+        ).fetchone()
+        assert not conn.execute(
+            "SELECT has_table_privilege('tutor_runtime', 'legacy_guest_owners', 'INSERT')"
+        ).fetchone()[0]
+    store = PostgresThreads(dsn)
+    thread = store.create(owner, "legacy")
+    try:
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                "INSERT INTO legacy_guest_owners (owner) "
+                "SELECT DISTINCT owner FROM tutor_threads WHERE owner = %s",
+                (owner,),
+            )
+        app = create_app(settings(database_url=dsn), admissions=MemoryAdmissions(250, 20, 60))
+        from concurrent.futures import ThreadPoolExecutor
+
+        clients = [browser(app, token) for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            credentials = list(pool.map(open_app, clients))
+        assert all(value.split(".")[1] == token for value in credentials)
+        for client in clients:
+            assert client.get(f"/api/threads/{thread}/history").status_code == 200
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
+                "WHERE owner = %s",
+                (owner,),
+            )
+        replay = browser(app, token)
+        assert open_app(replay).split(".")[1] != token
+        assert replay.get(f"/api/threads/{thread}/history").status_code == 404
+    finally:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("DELETE FROM legacy_guest_owners WHERE owner = %s", (owner,))
+            conn.execute("DELETE FROM tutor_threads WHERE owner = %s", (owner,))

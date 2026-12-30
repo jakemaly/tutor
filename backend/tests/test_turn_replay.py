@@ -83,7 +83,8 @@ def test_failed_turn_can_retry():
             yield
 
     model = FailingModel(responses=["unused"])
-    client = TestClient(create_app(Settings(_env_file=None), model=model))
+    app = create_app(Settings(_env_file=None), model=model)
+    client = TestClient(app)
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
         "thread_id": thread,
@@ -98,6 +99,7 @@ def test_failed_turn_can_retry():
     assert "interrupted" in saved["content"][0]["text"]
     assert client.post("/api/chat", json=payload).status_code == 200
     assert model._calls == 2
+    assert sum(app.state.admissions.spend.values()) == 2 * app.state.admissions.reservation_units
 
 
 def test_completed_turn_replays_across_postgres_app_instances():
@@ -311,3 +313,29 @@ def test_chunked_body_is_accepted_only_within_limit():
     assert client.post("/api/chat", content=iter(chunks), headers=headers).status_code == 200
     too_big = iter([b" " * 127, *chunks])
     assert client.post("/api/chat", content=too_big, headers=headers).status_code == 413
+
+
+def test_rejected_spend_does_not_append_an_interrupted_reply():
+    from app.admission import MemoryAdmissions
+
+    admissions = MemoryAdmissions(5, 1, 60, reservation_units=5_000_000)
+    assert admissions.admit("another", "paid").admitted
+    assert admissions.reserve("another", "paid").admitted
+    admissions.release("another", "paid")
+    client = TestClient(
+        create_app(
+            Settings(_env_file=None), model=RecordingModel(responses=["no"]), admissions=admissions
+        )
+    )
+    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
+    response = client.post(
+        "/api/chat",
+        json={
+            "thread_id": thread,
+            "unstable_assistantMessageId": "unpaid",
+            "messages": [{"id": "question", "role": "user", "content": "Hi"}],
+        },
+    )
+    assert response.status_code == 429
+    assert response.json()["reason"] == "spend_daily_limit"
+    assert client.get(f"/api/threads/{thread}/history").json()["messages"] == []

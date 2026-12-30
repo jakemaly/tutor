@@ -123,20 +123,12 @@ class MemoryAdmissions:
                 max_concurrent=self.max_concurrent,
             )
             if decision.admitted:
-                if sum(self.spend.values()) + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
-                    return Decision(admitted=False, reason="spend_total_limit")
-                if self.spend.get(now.date(), 0) + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
-                    return Decision(
-                        admitted=False,
-                        reason="spend_daily_limit",
-                        reset_at=next_utc_midnight(now.date()),
-                    )
-                self.spend[now.date()] = self.spend.get(now.date(), 0) + self.reservation_units
                 lease = now + timedelta(seconds=self.lease_s)
                 if existing is None:
                     self.rows[(owner, request_id)] = {
                         "owner": owner,
                         "attempt_id": attempt,
+                        "spend_reserved": False,
                         "day": now.date(),
                         "status": "active",
                         "attempts": 1,
@@ -146,10 +138,36 @@ class MemoryAdmissions:
                     existing.update(
                         status="active",
                         attempt_id=attempt,
+                        spend_reserved=False,
                         attempts=existing["attempts"] + 1,
                         lease_expires_at=lease,
                     )
             return decision
+
+    def reserve(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
+        with self.lock:
+            now = datetime.now(UTC)
+            row = self.rows.get((owner, request_id))
+            if (
+                row is None
+                or row["attempt_id"] != attempt
+                or row["status"] != "active"
+                or row["lease_expires_at"] < now
+            ):
+                return Decision(admitted=False, reason="concurrent_limit")
+            if row["spend_reserved"]:
+                return ADMITTED
+            if sum(self.spend.values()) + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
+                return Decision(admitted=False, reason="spend_total_limit")
+            if self.spend.get(now.date(), 0) + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
+                return Decision(
+                    admitted=False,
+                    reason="spend_daily_limit",
+                    reset_at=next_utc_midnight(now.date()),
+                )
+            self.spend[now.date()] = self.spend.get(now.date(), 0) + self.reservation_units
+            row["spend_reserved"] = True
+            return ADMITTED
 
     def mint_session(self) -> bool:
         with self.lock:
@@ -236,26 +254,6 @@ class PostgresAdmissions:
                     **counts,
                 )
                 if decision.admitted:
-                    spend = conn.execute(
-                        "SELECT COALESCE(sum(units), 0) AS total, "
-                        "COALESCE(sum(units) FILTER (WHERE day = %s), 0) AS today "
-                        "FROM chat_spend_days",
-                        (now.date(),),
-                    ).fetchone()
-                    if spend["total"] + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
-                        return Decision(admitted=False, reason="spend_total_limit")
-                    if spend["today"] + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
-                        return Decision(
-                            admitted=False,
-                            reason="spend_daily_limit",
-                            reset_at=next_utc_midnight(now.date()),
-                        )
-                    conn.execute(
-                        "INSERT INTO chat_spend_days (day, units) VALUES (%s, %s) "
-                        "ON CONFLICT (day) DO UPDATE SET "
-                        "units = chat_spend_days.units + EXCLUDED.units",
-                        (now.date(), self.reservation_units),
-                    )
                     conn.execute(
                         "INSERT INTO chat_admissions "
                         "(owner, request_id, day, status, attempts, lease_expires_at, attempt_id) "
@@ -263,10 +261,59 @@ class PostgresAdmissions:
                         "ON CONFLICT (owner, request_id) DO UPDATE SET status = 'active', "
                         "attempts = chat_admissions.attempts + 1, "
                         "lease_expires_at = EXCLUDED.lease_expires_at, "
-                        "attempt_id = EXCLUDED.attempt_id",
+                        "attempt_id = EXCLUDED.attempt_id, spend_reserved = false",
                         (owner, request_id, now.date(), self.lease_s, attempt),
                     )
                 return decision
+        except psycopg.Error as error:
+            raise AdmissionUnavailable from error
+
+    def reserve(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
+        try:
+            with self.connect() as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK_KEY,))
+                now = (
+                    conn.execute("SELECT clock_timestamp() AS now")
+                    .fetchone()["now"]
+                    .astimezone(UTC)
+                )
+                row = conn.execute(
+                    "SELECT spend_reserved FROM chat_admissions "
+                    "WHERE owner = %s AND request_id = %s AND status = 'active' "
+                    "AND attempt_id IS NOT DISTINCT FROM %s "
+                    "AND lease_expires_at >= %s FOR UPDATE",
+                    (owner, request_id, attempt, now),
+                ).fetchone()
+                if row is None:
+                    return Decision(admitted=False, reason="concurrent_limit")
+                if row["spend_reserved"]:
+                    return ADMITTED
+                spend = conn.execute(
+                    "SELECT COALESCE(sum(units), 0) AS total, "
+                    "COALESCE(sum(units) FILTER (WHERE day = %s), 0) AS today "
+                    "FROM chat_spend_days",
+                    (now.date(),),
+                ).fetchone()
+                if spend["total"] + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
+                    return Decision(admitted=False, reason="spend_total_limit")
+                if spend["today"] + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
+                    return Decision(
+                        admitted=False,
+                        reason="spend_daily_limit",
+                        reset_at=next_utc_midnight(now.date()),
+                    )
+                conn.execute(
+                    "INSERT INTO chat_spend_days (day, units) VALUES (%s, %s) "
+                    "ON CONFLICT (day) DO UPDATE SET "
+                    "units = chat_spend_days.units + EXCLUDED.units",
+                    (now.date(), self.reservation_units),
+                )
+                conn.execute(
+                    "UPDATE chat_admissions SET spend_reserved = true "
+                    "WHERE owner = %s AND request_id = %s",
+                    (owner, request_id),
+                )
+                return ADMITTED
         except psycopg.Error as error:
             raise AdmissionUnavailable from error
 
@@ -319,6 +366,9 @@ class UnavailableAdmissions:
     """Fail closed on multi-instance deployments that have no shared admission storage."""
 
     def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
+        raise AdmissionUnavailable
+
+    def reserve(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
         raise AdmissionUnavailable
 
     def mint_session(self) -> bool:

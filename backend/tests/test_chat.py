@@ -1274,7 +1274,8 @@ def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
     client = guest_client(app)
     response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
     assert "too long" in response.text
-    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 200
+    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 504
+    assert sum(app.state.admissions.spend.values()) == 0
 
 
 @pytest.mark.parametrize(

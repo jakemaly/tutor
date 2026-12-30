@@ -14,26 +14,32 @@ from app.guest import COOKIE, GuestSessions
 from app.main import create_app
 
 
-def test_spend_reserves_every_attempt_across_guests_and_discards():
+def test_spend_reserves_every_attempt_across_guests():
     store = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
     assert store.admit("a", "one").admitted
+    assert store.reserve("a", "one").admitted
     store.release("a", "one")
     assert store.admit("a", "one").admitted
-    store.discard("a", "one")
-    assert store.admit("b", "two").reason == "spend_daily_limit"
+    assert store.reserve("a", "one").admitted
+    store.release("a", "one")
+    assert store.admit("b", "two").admitted
+    assert store.reserve("b", "two").reason == "spend_daily_limit"
 
 
 def test_concurrent_reservations_cannot_exceed_daily_cap():
     store = MemoryAdmissions(250, 20, 60, reservation_units=2_500_000)
+    for n in range(10):
+        assert store.admit(str(n), str(n)).admitted
     with ThreadPoolExecutor(max_workers=10) as pool:
-        decisions = list(pool.map(lambda n: store.admit(str(n), str(n)), range(10)))
+        decisions = list(pool.map(lambda n: store.reserve(str(n), str(n)), range(10)))
     assert sum(decision.admitted for decision in decisions) == 2
 
 
 def test_lifetime_cap_does_not_reset_with_a_new_month():
     store = MemoryAdmissions(250, 20, 60, reservation_units=1)
     store.spend[date(2020, 1, 1)] = 150_000_000
-    assert store.admit("new-cookie", "new-request").reason == "spend_total_limit"
+    assert store.admit("new-cookie", "new-request").admitted
+    assert store.reserve("new-cookie", "new-request").reason == "spend_total_limit"
 
 
 def test_prior_dev_cookie_is_compatible_in_both_directions():
@@ -92,8 +98,10 @@ def test_postgres_workers_share_spend_and_mint_limits():
         PostgresAdmissions(dsn, 250, 20, 60, reservation_units=2_500_000, session_daily_limit=2)
         for _ in range(8)
     ]
+    for n in range(8):
+        assert stores[n].admit(str(n), str(n)).admitted
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda n: stores[n].admit(str(n), str(n)), range(8)))
+        results = list(pool.map(lambda n: stores[n].reserve(str(n), str(n)), range(8)))
     assert sum(result.admitted for result in results) == 2
     with ThreadPoolExecutor(max_workers=8) as pool:
         mints = list(pool.map(lambda store: store.mint_session(), stores))
@@ -113,7 +121,10 @@ def test_settings_control_local_spend_and_session_mint_limits():
     assert TestClient(app).get("/api/session").status_code == 429
     assert store.admit("a", "1").admitted
     assert store.admit("b", "2").admitted
-    assert store.admit("c", "3").reason == "spend_daily_limit"
+    assert store.reserve("a", "1").admitted
+    assert store.reserve("b", "2").admitted
+    assert store.admit("c", "3").admitted
+    assert store.reserve("c", "3").reason == "spend_daily_limit"
 
 
 def test_default_local_budget_allows_multiple_attempts():

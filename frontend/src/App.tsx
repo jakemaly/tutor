@@ -88,7 +88,7 @@ export default function App() {
           const user = messages[userIndex];
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            web_search: takeWebSearchConsent(consentThread),
+            web_search: takeWebSearchConsent(consentThread, user?.role === "user" ? user : undefined),
             history_user: user?.role !== "user" ? undefined : {
               parentId: user.parentId,
               message: {

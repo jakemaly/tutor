@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Annotated
 
+import psycopg
 from fastapi import Depends, HTTPException, Request, Response
 
 from app.admission import AdmissionUnavailable, UnavailableAdmissions
@@ -19,7 +20,7 @@ COOKIE = "tutor_guest"
 COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60
 VERSION = "v1"
 _TOKEN = r"[A-Za-z0-9_-]{43}"
-LEGACY_PATTERN = re.compile(_TOKEN)
+LEGACY_PATTERN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 SIGNED_PATTERN = re.compile(rf"{VERSION}\.({_TOKEN})\.(\d{{1,12}})\.([A-Za-z0-9_-]{{43}})")
 
 SESSION_REQUIRED_MESSAGE = (
@@ -112,6 +113,7 @@ def guest_owner(request: Request, response: Response) -> str:
     if not guests.available or isinstance(request.app.state.admissions, UnavailableAdmissions):
         raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE)
     credential = guests.read(request.cookies.get(COOKIE, ""))
+    legacy = credential if credential is not None and credential.expires_at is None else None
     if credential is None or not credential.signed:
         credential = Credential(token=secrets.token_urlsafe(32), expires_at=None, signed=False)
     if guests.needs_refresh(credential):
@@ -123,6 +125,12 @@ def guest_owner(request: Request, response: Response) -> str:
             raise HTTPException(
                 status_code=429, detail="Guest session limit reached. Try again later."
             )
+        if legacy is not None:
+            try:
+                if request.app.state.threads.claim_legacy(legacy.owner):
+                    credential = legacy
+            except psycopg.Error:
+                raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
         _set_cookie(request, response, guests.issue(credential.token))
     return credential.owner
 

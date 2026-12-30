@@ -66,11 +66,8 @@ class IncompleteModelStream(Exception):
     pass
 
 
-def create_graph(
-    model: BaseChatModel,
-    settings: Settings | None = None,
-    artifacts: ArtifactBackend | None = None,
-    web_search: bool = False,
+def graph_components(
+    settings: Settings | None, artifacts: ArtifactBackend | None, web_search: bool
 ):
     artifacts = artifacts if artifacts is not None else ArtifactStore()
     tools = [
@@ -91,6 +88,28 @@ def create_graph(
             ),
         )
         system_prompt += WEB_SEARCH_PROMPT
+
+    return tools, system_prompt
+
+
+async def validate_initial_context(messages, settings, artifacts, web_search):
+    tools, system_prompt = graph_components(settings, artifacts, web_search)
+    overhead = estimate_tokens([SystemMessage(content=system_prompt)], tools=tools)
+    return await compact_messages(
+        list(messages),
+        settings.model_copy(
+            update={"context_budget_tokens": settings.context_budget_tokens - overhead}
+        ),
+    )
+
+
+def create_graph(
+    model: BaseChatModel,
+    settings: Settings | None = None,
+    artifacts: ArtifactBackend | None = None,
+    web_search: bool = False,
+):
+    tools, system_prompt = graph_components(settings, artifacts, web_search)
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]

@@ -6,7 +6,7 @@ Every new generation in `POST /api/chat` is admitted through a shared Postgres (
 
 - `CHAT_DAILY_LIMIT` (default 250) admitted replies per guest per UTC day, including Regenerate.
 - One active generation per guest, and at most `CHAT_MAX_CONCURRENT` (default 20) across all instances.
-- Requests rejected before admission use no allowance. Input rejected after admission is discarded from the per-guest count but retains its spend reservation.
+- Requests rejected before admission use no allowance. Input rejected during preflight is discarded from the per-guest count and uses no spend reservation.
 - A completed turn replays without model calls or new reservations. Retrying an interrupted turn reserves spend again and reuses the guest admission for up to three attempts.
 - Stop, errors and the `CHAT_MAX_RUNTIME_S` timeout release the slot; text already streamed stays in the reply. A slot whose worker died is reclaimed when its lease (runtime + 30 s) expires.
 - Request size (`CHAT_MAX_REQUEST_BYTES`, `CHAT_MAX_MESSAGES`) and output length (`CHAT_MAX_OUTPUT_TOKENS`) are bounded.
@@ -16,7 +16,7 @@ Every new generation in `POST /api/chat` is admitted through a shared Postgres (
 
 Send the saved thread ID and assistant message ID for durable history. The server identifies exact retries by the request payload, including the assistant message ID. A client can supply an explicit `request_id` for one immutable payload. Requests without both thread and assistant IDs count separately and cannot be replayed.
 
-Apply migrations 004 through 006 before enabling this version. Drain earlier workers before routing retries to the new version. Older workers do not check the attempt identifier when releasing a slot. Deleting a thread also deletes its stored replies.
+Apply migrations 004 through 009 before enabling this version. Drain earlier workers before routing retries to the new version. Older workers do not check the attempt identifier when releasing a slot. Deleting a thread also deletes its stored replies.
 
 | Case | Status | Body | Headers |
 | --- | --- | --- | --- |
@@ -30,13 +30,13 @@ Apply migrations 004 through 006 before enabling this version. Drain earlier wor
 
 ## Spend reservations and guest sessions
 
-Each generation attempt reserves `CHAT_SPEND_RESERVATION_UNITS` micro Canadian dollars (1,000,000 units = C$1) before model execution. Local development defaults to 10,000 units (500 attempts per UTC day); this is not an estimate of model cost. On Vercel, explicitly set this value to a verified worst-case cost or session issuance and chat fail closed with 503. Leaving it unset is the safe way to disable admission until a bound is established. Shared Postgres counters deny admission above C$5 per UTC day or C$150 across the lifetime of the database. The total does not reset monthly. Retries, stopped generations, failed generations and discarded admissions keep their reservations. Local in-memory counters reset on process restart and are only suitable for local development. Apply migration 006 before deploying.
+Each generation attempt reserves `CHAT_SPEND_RESERVATION_UNITS` micro Canadian dollars (1,000,000 units = C$1) after input and initial context validation and before model execution. Admission and concurrency checks still run before attachments are read. Local development defaults to 10,000 units (500 attempts per UTC day); this is not an estimate of model cost. On Vercel, explicitly set this value to a verified worst-case cost or session issuance and chat fail closed with 503. Leaving it unset is the safe way to disable admission until a bound is established. Shared Postgres counters deny admission above C$5 per UTC day or C$150 across the lifetime of the database. The total does not reset monthly. Retries, stopped generations and failed model calls keep their reservations. Local in-memory counters reset on process restart and are only suitable for local development. Apply migration 009 before deploying and drain earlier workers before routing traffic to this version.
 
 This is an admission budget, not a provider billing meter. Before enabling a model, the operator must set the reservation to at least the worst-case cost of **all** model calls in one generation, including retries, tool loops, cold starts, billed idle time, input and output tokens, provider charges, and currency conversion. The request and model limits must actually bound those calls and costs. If no bound at or below C$5 can be established, do not enable generation. Monitor provider billing independently; other workloads, price changes and charges outside this app are not covered. Preserve and back up `chat_spend_days`; deleting or restoring old counters weakens the lifetime cap.
 
 `GUEST_SESSION_DAILY_MINT_LIMIT` bounds credential issuance and renewal globally per UTC day (default 1000). Existing current credentials remain usable without minting. A shared storage failure returns 503; exhausting the mint limit returns 429. This global bound can deny new sessions during abuse. Shared Postgres is required across workers.
 
-`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Unsigned, malformed, and incorrectly signed cookies receive a new owner and cannot access the old owner's history. Legacy unsigned sessions cannot be migrated securely. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
+`GET /api/session` issues the existing signed `v1.<token>.<expires>.<HMAC-SHA256>` format. A valid signature, including an expired signed credential, preserves the owner and can be renewed. Malformed, incorrectly signed, and ineligible unsigned cookies receive a new owner and cannot access the old owner's history. Eligible legacy unsigned credentials can be upgraded once as described below; the upgrade counts against the mint limit. Preserve `GUEST_SESSION_SECRET` across deploys and rollbacks; losing or changing it loses access to existing history. A missing secret on Vercel fails session and history access closed with 503. Set a shared secret of at least 32 random characters.
 
 ### Composer behaviour
 
@@ -58,6 +58,14 @@ GRANT tutor_runtime TO tutor_app;
 
 Use that user in the app's `DATABASE_URL`; keep the owner credentials for migrations only.
 
-## Tests
+## Legacy session rollout
 
-`backend/tests/test_admission.py` covers the rules in memory. The Postgres checks (two instances racing for the last slot, lease expiry, runtime role) run when `TEST_DATABASE_URL` points at a disposable database with superuser rights; CI provides one.
+For the production rollout from old main `2279bbb`, migration `008` creates an empty legacy eligibility table. To retain old saved chats, the database owner may explicitly take a one-time snapshot **before any signed-identity version has served this database**. Stop writes during the snapshot and cutover, apply migrations, then run this separate command once against the production database:
+
+```sql
+INSERT INTO legacy_guest_owners (owner) SELECT DISTINCT owner FROM tutor_threads;
+```
+
+Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. The runtime role can mark claims but cannot add eligible owners.
+
+Never repeat the snapshot or populate it from mixed or already-upgraded data. The old token alone would then grant access to signed accounts. A restored backup can also reopen claims. If provenance is uncertain, leave the eligibility table empty.

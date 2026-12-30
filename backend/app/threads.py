@@ -52,6 +52,9 @@ class MemoryThreads:
         self.lock = Lock()
         self.turns = None
 
+    def claim_legacy(self, owner):
+        return False
+
     def list(self, owner):
         with self.lock:
             return [deepcopy(row) for row in self.rows.values() if row["owner"] == owner]
@@ -106,6 +109,17 @@ class PostgresThreads:
 
     def connect(self):
         return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
+
+    def claim_legacy(self, owner):
+        with self.connect() as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
+                    "WHERE owner = %s AND (claimed_at IS NULL OR "
+                    "claimed_at > now() - interval '2 minutes') RETURNING owner",
+                    (owner,),
+                ).fetchone()
+            )
 
     def list(self, owner):
         with self.connect() as conn:
