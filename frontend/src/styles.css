@@ -267,6 +267,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   background: color-mix(in srgb, var(--color-action-accent) 95%, var(--foreground));
 }
 .aui-composer-send:disabled {
+  color: var(--muted-foreground);
   background: var(--color-action-neutral);
   opacity: 1;
 }
