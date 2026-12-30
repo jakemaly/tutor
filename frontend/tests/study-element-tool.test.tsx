@@ -1,7 +1,7 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { backendToolToolkit } from "../src/components/assistant-ui/study-element-tool";
+import { backendToolToolkit } from "../src/components/assistant-ui/backend-tool-toolkit";
 
 afterEach(cleanup);
 
