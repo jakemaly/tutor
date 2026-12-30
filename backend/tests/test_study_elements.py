@@ -1,13 +1,9 @@
-"""Validation tests for the allowlisted native study and preview tools."""
-
 import pytest
 from pydantic import ValidationError
 
 from app.study_elements import (
-    HtmlPreviewInput,
     StudyElementInput,
     StudySetInput,
-    make_present_html_preview,
     make_present_study_element,
     make_present_study_elements,
 )
@@ -104,12 +100,3 @@ def test_study_set_tool_validates_multiple_items_together() -> None:
     study_set = StudySetInput.model_validate({"title": "Cell biology", "elements": elements})
 
     assert make_present_study_elements().invoke(study_set.model_dump()) == {"presented": True}
-
-
-def test_html_preview_size_is_bounded_before_it_reaches_the_frame() -> None:
-    with pytest.raises(ValidationError):
-        HtmlPreviewInput.model_validate({"title": "Preview", "html": "x" * 28_001})
-
-    assert make_present_html_preview().invoke({"title": "Preview", "html": "<p>Example</p>"}) == {
-        "presented": True
-    }

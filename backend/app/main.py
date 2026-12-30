@@ -29,7 +29,6 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -71,13 +70,6 @@ from app.graph import (
     validate_initial_context,
 )
 from app.guest import GuestSessions, VerifiedOwner
-from app.learning import (
-    MemoryLearning,
-    PostgresLearning,
-    UnavailableLearning,
-    chat_learning_context,
-    learning_routes,
-)
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
@@ -895,14 +887,6 @@ def create_app(
         guest_secret = secrets.token_bytes(32)
     app.state.guests = GuestSessions(guest_secret, app_settings.guest_session_ttl_s)
     app.include_router(thread_routes(threads))
-    learning = (
-        PostgresLearning(app_settings.database_url.get_secret_value())
-        if app_settings.database_url
-        else UnavailableLearning()
-        if os.environ.get("VERCEL")
-        else MemoryLearning()
-    )
-    app.include_router(learning_routes(learning))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
     error_client = configure_errors(app_settings)
@@ -1143,15 +1127,6 @@ def create_app(
                         sources[source_id] = source
                 input_messages = _messages_for_graph(request.messages, sources)
                 if input_messages:
-                    try:
-                        async with asyncio.timeout(0.3):
-                            context = await run_sync(
-                                chat_learning_context, learning, owner, abandon_on_cancel=True
-                            )
-                        if context:
-                            input_messages = [SystemMessage(content=context), *input_messages]
-                    except Exception:
-                        logger.warning("Learning context is unavailable")
                     try:
                         input_messages = await validate_initial_context(
                             input_messages, app_settings, artifacts, request.web_search

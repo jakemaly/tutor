@@ -1,5 +1,3 @@
-"""Validated, bounded tools for presenting study UI and isolated HTML previews."""
-
 from typing import Literal
 
 from langchain_core.tools import tool
@@ -103,24 +101,6 @@ class StudySetInput(BaseModel):
         return value
 
 
-class HtmlPreviewInput(BaseModel):
-    """Bound model-authored HTML before forwarding it to the isolated frame."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    title: str = Field(min_length=1, max_length=120)
-    html: str = Field(min_length=1, max_length=28_000)
-
-    @field_validator("title", "html")
-    @classmethod
-    def values_must_not_be_blank(cls, value: str) -> str:
-        """Reject empty or whitespace-only preview content."""
-        value = value.strip()
-        if not value:
-            raise ValueError("Preview content must not be blank.")
-        return value
-
-
 def make_present_study_element():
     """Create the native study-element tool for this graph."""
 
@@ -147,14 +127,3 @@ def make_present_study_elements():
         return {"presented": True}
 
     return present_study_elements
-
-
-def make_present_html_preview():
-    """Create the bounded HTML preview tool; the frontend must sandbox its output."""
-
-    @tool(args_schema=HtmlPreviewInput)
-    def present_html_preview(title: str, html: str) -> dict[str, bool]:
-        """Show a visual HTML preview only when the learner explicitly requests one."""
-        return {"presented": True}
-
-    return present_html_preview
