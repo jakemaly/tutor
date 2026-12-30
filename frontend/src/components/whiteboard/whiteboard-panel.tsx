@@ -1,7 +1,7 @@
 import { ErrorState } from "@/components/error-state";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { SendIcon } from "lucide-react";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon } from "lucide-react";
 import {
   ArrowDownToolbarItem,
   ArrowLeftToolbarItem,
@@ -200,8 +200,16 @@ const COMPONENTS: TLComponents = {
 
 const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey, open = true }: { threadId: string; persistenceKey: string; open?: boolean }) {
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true, split = false, onSent }: { split?: boolean; onSent?: () => void; threadId: string; persistenceKey: string; open?: boolean }) {
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [asked, setAsked] = useState(false);
+  const wasSplit = useRef(split);
+  useLayoutEffect(() => {
+    if (open && editor && split !== wasSplit.current) {
+      editor.updateViewportScreenBounds(editor.getContainer(), true);
+    }
+    wasSplit.current = split;
+  }, [editor, open, split]);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
   const [legacyOpen, setLegacyOpen] = useState(false);
 
@@ -249,12 +257,26 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true 
           }}
         />
       </div>
-      {open && editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
+      {open && editor && !legacyOpen && (
+        <AskBar
+          split={split}
+          editor={editor}
+          threadId={threadId}
+          onShowChat={asked ? onSent : undefined}
+          onSent={() => { setAsked(true); onSent?.(); }}
+        />
+      )}
     </div>
   );
 }
 
-function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
+function AskBar({ editor, threadId, split, onSent, onShowChat }: {
+  editor: Editor;
+  threadId: string;
+  split: boolean;
+  onSent: () => void;
+  onShowChat?: () => void;
+}) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   // Asking about the board sends a message, so it follows the daily limit like Send.
@@ -267,11 +289,17 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const hasSelection = selectedIds.length > 0;
-  const disabled = !hasSelection || isRunning || sending || dailyLimited;
+  const disabled = (!hasSelection && !prompt.trim()) || isRunning || sending || dailyLimited;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    if (!hasSelection) {
+      aui.thread.append({ content: [{ type: "text", text: prompt.trim() }] });
+      setPrompt("");
+      onSent();
+      return;
+    }
     const abort = new AbortController();
     controller.current = abort;
     setSending(true);
@@ -289,7 +317,9 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
         content: [{ type: "text", text: buildWhiteboardPrompt(prompt, texts) }],
         attachments: [attachment],
       });
+      editor.selectNone();
       setPrompt("");
+      onSent();
     } catch (cause) {
       if (!abort.signal.aborted) setError(cause instanceof Error && cause.message === "The selection is too large to send. Select a smaller area."
         ? cause.message : "Check your connection and try again.");
@@ -299,27 +329,37 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
     }
   };
 
+  if (split && !hasSelection && !sending && !error) return null;
+
   return (
     <form className="whiteboard-ask" onSubmit={submit}>
-      <input
+      {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
+      <textarea
         className="whiteboard-ask-input"
+        rows={1}
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
-        placeholder={
-          hasSelection
-            ? "Ask the tutor about the selection…"
-            : "Select shapes first"
-        }
-        aria-label="Question about the selected whiteboard area"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }}
+        placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
+        aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
       />
+      {!split && onShowChat && (
+        <button type="button" aria-label="Show chat" className="board-chat-toggle" onClick={onShowChat}>
+          <MessageCircleIcon size={19} />
+        </button>
+      )}
       <button
         type="submit"
         className="whiteboard-ask-send"
         disabled={disabled}
-        aria-label="Send selection to tutor"
+        aria-label={hasSelection ? "Send selection to tutor" : "Send question"}
       >
-        <SendIcon className="size-4" aria-hidden="true" />
-        <span>{sending ? "Sending…" : "Ask tutor"}</span>
+        <ArrowUpIcon size={21} aria-hidden="true" />
       </button>
       {sending && <button type="button" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
       {error && (
