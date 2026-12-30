@@ -14,10 +14,6 @@ ADMISSION_LOCK_KEY = 84_000_001
 MAX_ATTEMPTS = 3
 # Extra lease time beyond the runtime bound before a dead worker's slot is reclaimed.
 LEASE_GRACE_S = 30
-DAILY_SPEND_LIMIT_UNITS = 5_000_000
-TOTAL_SPEND_LIMIT_UNITS = 150_000_000
-DEFAULT_RESERVATION_UNITS = 10_000
-DEFAULT_SESSION_DAILY_LIMIT = 1000
 
 
 class AdmissionUnavailable(Exception):
@@ -27,16 +23,7 @@ class AdmissionUnavailable(Exception):
 @dataclass(frozen=True)
 class Decision:
     admitted: bool
-    reason: (
-        Literal[
-            "daily_limit",
-            "concurrent_limit",
-            "duplicate_request",
-            "spend_daily_limit",
-            "spend_total_limit",
-        ]
-        | None
-    ) = None
+    reason: Literal["daily_limit", "concurrent_limit", "duplicate_request"] | None = None
     limit: int | None = None
     reset_at: datetime | None = None
 
@@ -80,21 +67,7 @@ def decide(
 class MemoryAdmissions:
     """Single-process admission store for local development and tests."""
 
-    def __init__(
-        self,
-        daily_limit: int,
-        max_concurrent: int,
-        lease_s: float,
-        *,
-        reservation_units: int = DEFAULT_RESERVATION_UNITS,
-        session_daily_limit: int = DEFAULT_SESSION_DAILY_LIMIT,
-    ):
-        if not 0 < reservation_units <= DAILY_SPEND_LIMIT_UNITS or session_daily_limit < 1:
-            raise ValueError("Invalid admission limits")
-        self.reservation_units = reservation_units
-        self.session_daily_limit = session_daily_limit
-        self.spend: dict[date, int] = {}
-        self.mints: dict[date, int] = {}
+    def __init__(self, daily_limit: int, max_concurrent: int, lease_s: float):
         self.daily_limit = daily_limit
         self.max_concurrent = max_concurrent
         self.lease_s = lease_s
@@ -123,15 +96,6 @@ class MemoryAdmissions:
                 max_concurrent=self.max_concurrent,
             )
             if decision.admitted:
-                if sum(self.spend.values()) + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
-                    return Decision(admitted=False, reason="spend_total_limit")
-                if self.spend.get(now.date(), 0) + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
-                    return Decision(
-                        admitted=False,
-                        reason="spend_daily_limit",
-                        reset_at=next_utc_midnight(now.date()),
-                    )
-                self.spend[now.date()] = self.spend.get(now.date(), 0) + self.reservation_units
                 lease = now + timedelta(seconds=self.lease_s)
                 if existing is None:
                     self.rows[(owner, request_id)] = {
@@ -150,15 +114,6 @@ class MemoryAdmissions:
                         lease_expires_at=lease,
                     )
             return decision
-
-    def mint_session(self) -> bool:
-        with self.lock:
-            day = datetime.now(UTC).date()
-            count = self.mints.get(day, 0)
-            if count >= self.session_daily_limit:
-                return False
-            self.mints[day] = count + 1
-            return True
 
     def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         with self.lock:
@@ -181,20 +136,7 @@ class MemoryAdmissions:
 class PostgresAdmissions:
     """Neon/Postgres admission store shared by every backend instance."""
 
-    def __init__(
-        self,
-        dsn: str,
-        daily_limit: int,
-        max_concurrent: int,
-        lease_s: float,
-        *,
-        reservation_units: int = DEFAULT_RESERVATION_UNITS,
-        session_daily_limit: int = DEFAULT_SESSION_DAILY_LIMIT,
-    ):
-        if not 0 < reservation_units <= DAILY_SPEND_LIMIT_UNITS or session_daily_limit < 1:
-            raise ValueError("Invalid admission limits")
-        self.reservation_units = reservation_units
-        self.session_daily_limit = session_daily_limit
+    def __init__(self, dsn: str, daily_limit: int, max_concurrent: int, lease_s: float):
         self.dsn = dsn
         self.daily_limit = daily_limit
         self.max_concurrent = max_concurrent
@@ -236,26 +178,6 @@ class PostgresAdmissions:
                     **counts,
                 )
                 if decision.admitted:
-                    spend = conn.execute(
-                        "SELECT COALESCE(sum(units), 0) AS total, "
-                        "COALESCE(sum(units) FILTER (WHERE day = %s), 0) AS today "
-                        "FROM chat_spend_days",
-                        (now.date(),),
-                    ).fetchone()
-                    if spend["total"] + self.reservation_units > TOTAL_SPEND_LIMIT_UNITS:
-                        return Decision(admitted=False, reason="spend_total_limit")
-                    if spend["today"] + self.reservation_units > DAILY_SPEND_LIMIT_UNITS:
-                        return Decision(
-                            admitted=False,
-                            reason="spend_daily_limit",
-                            reset_at=next_utc_midnight(now.date()),
-                        )
-                    conn.execute(
-                        "INSERT INTO chat_spend_days (day, units) VALUES (%s, %s) "
-                        "ON CONFLICT (day) DO UPDATE SET "
-                        "units = chat_spend_days.units + EXCLUDED.units",
-                        (now.date(), self.reservation_units),
-                    )
                     conn.execute(
                         "INSERT INTO chat_admissions "
                         "(owner, request_id, day, status, attempts, lease_expires_at, attempt_id) "
@@ -267,27 +189,6 @@ class PostgresAdmissions:
                         (owner, request_id, now.date(), self.lease_s, attempt),
                     )
                 return decision
-        except psycopg.Error as error:
-            raise AdmissionUnavailable from error
-
-    def mint_session(self) -> bool:
-        try:
-            with self.connect() as conn:
-                conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK_KEY,))
-                day = conn.execute("SELECT (now() AT TIME ZONE 'UTC')::date AS day").fetchone()[
-                    "day"
-                ]
-                row = conn.execute(
-                    "SELECT count FROM guest_session_mints WHERE day = %s", (day,)
-                ).fetchone()
-                if row and row["count"] >= self.session_daily_limit:
-                    return False
-                conn.execute(
-                    "INSERT INTO guest_session_mints (day, count) VALUES (%s, 1) "
-                    "ON CONFLICT (day) DO UPDATE SET count = guest_session_mints.count + 1",
-                    (day,),
-                )
-                return True
         except psycopg.Error as error:
             raise AdmissionUnavailable from error
 
@@ -319,9 +220,6 @@ class UnavailableAdmissions:
     """Fail closed on multi-instance deployments that have no shared admission storage."""
 
     def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
-        raise AdmissionUnavailable
-
-    def mint_session(self) -> bool:
         raise AdmissionUnavailable
 
     def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:

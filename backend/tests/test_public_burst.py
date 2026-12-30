@@ -38,17 +38,19 @@ class GatedModel(FakeListChatModel):
 def test_public_burst_across_instances():
     dsn = os.environ["TEST_DATABASE_URL"]
     with psycopg.connect(dsn, autocommit=True) as conn:
-        for migration in sorted((Path(__file__).resolve().parents[1] / "migrations").glob("*.sql")):
+        for migration in sorted(
+            (Path(__file__).resolve().parents[1] / "migrations").glob("00[1-5]_*.sql")
+        ):
             conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions, chat_spend_days, guest_session_mints")
+        conn.execute("TRUNCATE chat_admissions")
 
     async def run():
         model = GatedModel(responses=["unused"])
         settings = Settings(
             _env_file=None,
+            suggested_prompts_enabled=False,
             database_url=dsn,
             guest_session_secret="test-secret-with-at-least-32-characters",
-            chat_spend_reservation_units=1,
             langfuse_public_key=None,
             langfuse_secret_key=None,
             sentry_dsn=None,

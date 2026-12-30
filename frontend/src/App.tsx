@@ -30,7 +30,6 @@ import {
   SavedThreadListAdapter,
 } from "@/lib/saved-threads";
 import { recordChatResponse } from "@/lib/chat-limits";
-import { takeWebSearchConsent } from "@/lib/web-search-consent";
 import {
   SidebarInset,
   SidebarProvider,
@@ -78,7 +77,6 @@ export default function App() {
         protocol: "data-stream",
         sendExtraMessageFields: true,
         body: async () => {
-          const consentThread = aui.threadListItem.getState().id;
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
@@ -87,7 +85,6 @@ export default function App() {
           const user = messages[userIndex];
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            web_search: takeWebSearchConsent(consentThread),
             history_user: user?.role !== "user" ? undefined : {
               parentId: user.parentId,
               message: {

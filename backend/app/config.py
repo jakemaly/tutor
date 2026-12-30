@@ -35,10 +35,10 @@ class Settings(BaseSettings):
 
     # Older turns are summarized when the history exceeds this many (approximate) tokens.
     context_budget_tokens: int = 24000
+    compaction_keep_recent: int = 6
+    suggested_prompts_enabled: bool = True
 
     # Abuse limits. Admitted replies (including Regenerate) per guest per UTC day.
-    chat_spend_reservation_units: int | None = Field(default=None, ge=1, le=5_000_000)
-    guest_session_daily_mint_limit: int = Field(default=1000, ge=1)
     chat_daily_limit: int = Field(default=250, ge=1)
     # Generations running at once across every backend instance (each guest may run one).
     chat_max_concurrent: int = Field(default=20, ge=1)
@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     chat_max_stream_bytes: int = Field(default=1_000_000, ge=1)
     chat_max_messages: int = Field(default=200, ge=1)
 
+    # Signs guest credentials. Required on Vercel (shared by every instance); locally a random
+    # per-process secret is used and /api/session re-signs existing guests after a restart.
     guest_session_secret: SecretStr | None = None
     # A credential must be renewed through /api/session this often before it can start chat.
     guest_session_ttl_s: int = Field(default=30 * 24 * 60 * 60, ge=60)

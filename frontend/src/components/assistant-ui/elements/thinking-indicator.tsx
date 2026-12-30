@@ -7,11 +7,13 @@ import { mono, ShimmerLabel } from "@/components/surfaces";
 export function ThinkingIndicator({
   label,
   elapsed,
+  icon = "thinking",
   className,
   ...props
 }: Omit<ComponentProps<"div">, "children" | "label" | "elapsed"> & {
   label: string;
   elapsed?: string;
+  icon?: "thinking" | "modal";
 }) {
   return (
     <div
@@ -23,10 +25,14 @@ export function ThinkingIndicator({
 
       {...props}
     >
-      <span
-        aria-hidden
-        className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-brand-teal)] motion-reduce:animate-none"
-      />
+      {icon === "modal" ? (
+        <img src="https://modal-cdn.com/modal-logo-icon.png" alt="Modal" className="size-4 shrink-0 object-contain" />
+      ) : (
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-brand-teal)] motion-reduce:animate-none"
+        />
+      )}
       <ShimmerLabel
         key={label}
         style={{

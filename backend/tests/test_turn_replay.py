@@ -20,7 +20,9 @@ class RecordingModel(FakeListChatModel):
 
 def test_completed_turn_replays_without_calling_model_and_survives_missing_patch():
     model = RecordingModel(responses=["first", "second"])
-    client = TestClient(create_app(Settings(_env_file=None), model=model))
+    client = TestClient(
+        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
+    )
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
         "thread_id": thread,
@@ -59,7 +61,9 @@ def test_completed_turn_replays_without_calling_model_and_survives_missing_patch
 
 def test_duplicate_request_with_changed_payload_is_rejected():
     model = RecordingModel(responses=["first", "second"])
-    client = TestClient(create_app(Settings(_env_file=None), model=model))
+    client = TestClient(
+        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
+    )
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
         "thread_id": thread,
@@ -83,7 +87,9 @@ def test_failed_turn_can_retry():
             yield
 
     model = FailingModel(responses=["unused"])
-    client = TestClient(create_app(Settings(_env_file=None), model=model))
+    client = TestClient(
+        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
+    )
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
         "thread_id": thread,
@@ -112,11 +118,14 @@ def test_completed_turn_replays_across_postgres_app_instances():
     if not dsn:
         pytest.skip("TEST_DATABASE_URL is not set")
     with psycopg.connect(dsn) as conn:
-        for path in sorted((Path(__file__).resolve().parents[1] / "migrations").glob("*.sql")):
+        for path in sorted(
+            (Path(__file__).resolve().parents[1] / "migrations").glob("00[1-5]_*.sql")
+        ):
             conn.execute(path.read_text())
-        conn.execute("TRUNCATE chat_admissions, chat_spend_days, guest_session_mints")
+        conn.execute("TRUNCATE chat_admissions")
     settings = Settings(
         _env_file=None,
+        suggested_prompts_enabled=False,
         database_url=dsn,
         guest_session_secret="a" * 32,
     )
@@ -141,7 +150,9 @@ def test_completed_turn_replays_across_postgres_app_instances():
 
 def test_tool_round_trip_with_same_assistant_id_is_a_new_turn():
     model = RecordingModel(responses=["first", "second"])
-    client = TestClient(create_app(Settings(_env_file=None), model=model))
+    client = TestClient(
+        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
+    )
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
         "thread_id": thread,
@@ -174,7 +185,7 @@ def test_tool_round_trip_with_same_assistant_id_is_a_new_turn():
 
 
 def test_preflight_failure_is_retryable():
-    app = create_app(Settings(_env_file=None))
+    app = create_app(Settings(_env_file=None, suggested_prompts_enabled=False))
     client = TestClient(app)
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
@@ -185,7 +196,7 @@ def test_preflight_failure_is_retryable():
     }
     assert client.post("/api/chat", json=payload).status_code == 503
     app.state.graph = create_app(
-        Settings(_env_file=None),
+        Settings(_env_file=None, suggested_prompts_enabled=False),
         model=RecordingModel(responses=["recovered"]),
     ).state.graph
     response = client.post("/api/chat", json=payload)
@@ -196,7 +207,7 @@ def test_preflight_failure_is_retryable():
 def test_declared_short_body_cannot_bypass_limit():
     client = TestClient(
         create_app(
-            Settings(_env_file=None, chat_max_request_bytes=100),
+            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_request_bytes=100),
             model=RecordingModel(responses=["ok"]),
         )
     )
@@ -208,9 +219,9 @@ def test_declared_short_body_cannot_bypass_limit():
     assert response.status_code == 413
 
 
-def test_replay_does_not_reserve_spend_again():
+def test_replay_does_not_consume_another_admission():
     app = create_app(
-        Settings(_env_file=None),
+        Settings(_env_file=None, suggested_prompts_enabled=False),
         model=RecordingModel(responses=["ok"]),
     )
     client = TestClient(app)
@@ -222,9 +233,9 @@ def test_replay_does_not_reserve_spend_again():
         "messages": [{"id": "question", "role": "user", "content": "Hi"}],
     }
     assert client.post("/api/chat", json=payload).status_code == 200
-    spend = dict(app.state.admissions.spend)
+    admissions = {key: row.copy() for key, row in app.state.admissions.rows.items()}
     assert client.post("/api/chat", json=payload).status_code == 200
-    assert app.state.admissions.spend == spend
+    assert app.state.admissions.rows == admissions
 
 
 def test_terminal_marker_waits_for_successful_persistence(monkeypatch):
@@ -241,7 +252,10 @@ def test_terminal_marker_waits_for_successful_persistence(monkeypatch):
     monkeypatch.setattr(main, "_stream_graph", graph_with_terminal)
     monkeypatch.setattr(MemoryTurns, "finish", fail_finish)
     client = TestClient(
-        create_app(Settings(_env_file=None), model=RecordingModel(responses=["ok"]))
+        create_app(
+            Settings(_env_file=None, suggested_prompts_enabled=False),
+            model=RecordingModel(responses=["ok"]),
+        )
     )
     thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
     payload = {
@@ -259,7 +273,7 @@ def test_terminal_marker_waits_for_successful_persistence(monkeypatch):
 def test_oversized_stream_is_not_saved_as_completed():
     client = TestClient(
         create_app(
-            Settings(_env_file=None, chat_max_stream_bytes=20),
+            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_stream_bytes=20),
             model=RecordingModel(responses=["abcdefghijk"]),
         )
     )
@@ -279,7 +293,7 @@ def test_rejected_turns_leave_no_rows():
 
     admissions = MemoryAdmissions(1, 1, 60)
     app = create_app(
-        Settings(_env_file=None),
+        Settings(_env_file=None, suggested_prompts_enabled=False),
         model=RecordingModel(responses=["ok"]),
         admissions=admissions,
     )
@@ -301,7 +315,7 @@ def test_rejected_turns_leave_no_rows():
 def test_chunked_body_is_accepted_only_within_limit():
     client = TestClient(
         create_app(
-            Settings(_env_file=None, chat_max_request_bytes=128),
+            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_request_bytes=128),
             model=RecordingModel(responses=["ok"]),
         )
     )
