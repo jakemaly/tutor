@@ -35,6 +35,8 @@ class Settings(BaseSettings):
 
     # Older turns are summarized when the history exceeds this many (approximate) tokens.
     context_budget_tokens: int = 24000
+    compaction_keep_recent: int = 6
+    suggested_prompts_enabled: bool = True
 
     # Abuse limits. Admitted replies (including Regenerate) per guest per UTC day.
     chat_daily_limit: int = Field(default=250, ge=1)

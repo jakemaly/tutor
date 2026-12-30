@@ -62,6 +62,7 @@ from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
+from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,7 @@ BACKEND_TOOL_NAMES = {
 }
 CITATION_PREFIX = "[[cite:"
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
-UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, "suggest_next_prompts"}
+UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
 MARKER_PREFIXES = (CITATION_PREFIX, "[[web:")
 
@@ -652,6 +653,18 @@ async def _stream_graph(
     return "".join(reply_parts)
 
 
+async def _add_suggestions(
+    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+) -> None:
+    """Attach optional follow-up prompts as a UI-only tool call after the reply."""
+    prompts = await suggest_next_prompts(model, messages, reply)
+    if not prompts or controller.is_cancelled:
+        return
+    tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
+    tool.append_args_text(json.dumps({"prompts": prompts}))
+    tool.set_response({"shown": True})
+
+
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
@@ -983,7 +996,7 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
-                        await _stream_graph(
+                        reply = await _stream_graph(
                             selected_graph,
                             input_messages,
                             controller,
@@ -994,6 +1007,10 @@ def create_app(
                         )
                         if controller.is_cancelled:
                             outcome = "cancelled"
+                        elif app_settings.suggested_prompts_enabled:
+                            await _add_suggestions(
+                                app.state.model, input_messages, reply, controller
+                            )
                 except TimeoutError:
                     # Text already streamed stays in the reply; the guest sees why it stopped.
                     outcome = "timeout"
