@@ -48,7 +48,10 @@ def vllm_like_app() -> Starlette:
 
     paths = {path.split("?")[0].rstrip("/") or "/" for _, path in BLOCKED}
     routes = [Route("/v1/chat/completions", chat, methods=["POST"])]
-    routes += [Route("/v1/models", ok), Route("/health", ok)]
+    async def models(request):
+        return JSONResponse({"data": [{"id": "socratic-tutor-base"}, {"id": "socratic-tutor", "root": "/adapter"}]})
+
+    routes += [Route("/v1/models", models), Route("/health", ok)]
     routes += [Route(path, ok, methods=["GET", "POST"]) for path in sorted(paths)]
     routes.append(WebSocketRoute("/v1/realtime", socket))
     app = Starlette(routes=routes)
@@ -69,11 +72,11 @@ def test_public_routes_pass_through_and_stream_unchanged(client):
         ("GET", "/v1/models"),
         ("GET", "/health"),
     }
-    response = client.post("/v1/chat/completions", json={"messages": []})
+    response = client.post("/v1/chat/completions", json={"model": "socratic-tutor", "messages": []})
     assert response.status_code == 200
     assert response.text == "data: Hello\n\ndata:  there\n\n"
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert client.get("/v1/models").status_code == 200
+    assert client.get("/v1/models").json()["data"] == [{"id": "socratic-tutor", "root": "/adapter"}]
     assert client.get("/health").status_code == 200
 
 
@@ -118,6 +121,53 @@ def test_allowed_requests_keep_the_original_receive_and_send():
     async def send(message):
         pass
 
-    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "headers": []}
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "headers": [(INTERNAL_HEADER.lower().encode(), TOKEN.encode())]}
     asyncio.run(RouteGuard(inner, token=TOKEN)(scope, receive, send))
     assert seen == {"receive": receive, "send": send}
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"model": "socratic-tutor-base"},
+    {"model": "other"},
+    {"model": None},
+])
+def test_public_chat_rejects_missing_or_wrong_model(client, body):
+    assert client.post("/v1/chat/completions", json=body).status_code == 400
+
+
+def test_internal_comparisons_can_use_base(client):
+    assert client.post("/v1/chat/completions", json={"model": "socratic-tutor-base"}, headers={INTERNAL_HEADER: TOKEN}).status_code == 200
+    assert len(client.get("/v1/models", headers={INTERNAL_HEADER: TOKEN}).json()["data"]) == 2
+
+
+def test_duplicate_model_keys_are_rejected(client):
+    response = client.post("/v1/chat/completions", content=b'{"model":"socratic-tutor","model":"socratic-tutor-base"}', headers={"content-type": "application/json"})
+    assert response.status_code == 400
+
+
+def test_public_request_replays_body_and_forwards_disconnect():
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(await receive())
+        seen.append(await receive())
+
+    messages = iter([
+        {"type": "http.request", "body": b'{"model":', "more_body": True},
+        {"type": "http.request", "body": b'"socratic-tutor"}', "more_body": False},
+        {"type": "http.disconnect"},
+    ])
+
+    async def receive():
+        return next(messages)
+
+    async def send(message):
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "headers": []}
+    asyncio.run(RouteGuard(inner, token=TOKEN)(scope, receive, send))
+    assert seen == [
+        {"type": "http.request", "body": b'{"model":"socratic-tutor"}', "more_body": False},
+        {"type": "http.disconnect"},
+    ]

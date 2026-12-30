@@ -82,7 +82,7 @@ LLM_API_KEY=YOUR_PROXY_TOKEN_ID.YOUR_PROXY_TOKEN_SECRET
 
 
 
-Start Docker Desktop, then run `docker compose up -d --build`. Open http://localhost:5173 and send a question. After the GPU scales to zero, the first request usually answers in about 6–20 seconds on an L40S, or about 30 seconds on an L4. After a deploy that changes the code or configuration, the first few cold starts take about 3 minutes on an L40S, or up to about 6.5 minutes on an L4, while vLLM loads the model and Modal creates new snapshots. Any cold start can wait longer when Modal has no free GPU. Send a follow-up while the GPU is warm to check that the answer appears in chunks.
+Start Docker Desktop, then run `docker compose up -d --build`. Open http://localhost:5173 and send a question. Earlier base-model trials measured first answers around 6–20 seconds on an L40S and around 30 seconds on an L4 after scale-to-zero; the trained-adapter release has not been measured. After a deploy that changes the code or configuration, the first few cold starts take about 3 minutes on an L40S, or up to about 6.5 minutes on an L4, while vLLM loads the model and Modal creates new snapshots. Any cold start can wait longer when Modal has no free GPU. Send a follow-up while the GPU is warm to check that the answer appears in chunks.
 
 
 
@@ -231,8 +231,7 @@ Stop the app when done:
 
 ### Trained adapter on the snapshot server
 
-The snapshot server serves Jaylen's trained adapter as `socratic-tutor`, with the 4-bit base
-available as `socratic-tutor-base`. The adapter is loaded and warmed before the GPU snapshot;
+The snapshot server serves Jaylen's trained adapter as `socratic-tutor`. Public chat requests must name this alias; the base alias is restricted to the container. The adapter is loaded and warmed before the GPU snapshot;
 subsequent restores do not download or reapply it. Its private Hub revision is pinned in
 `deployment/modal_qwen.py`, and startup checks the converted files' hashes so it cannot
 silently serve an incomplete or different adapter.
@@ -251,3 +250,12 @@ The staging script downloads the pinned adapter, renames its text-model weights 
 multimodal vLLM model, verifies the expected hashes, and uploads it to the existing private
 model-cache volume. The token is used only for the download and is not included in the
 snapshot or volume. Changing the adapter requires updating its revision and expected hashes.
+
+
+### Release checks and capacity
+
+The production endpoint exposes only the trained alias. Startup verifies the staged adapter hashes and checks that vLLM registers the alias at the pinned path before warmup and snapshotting. The separate comparison deployment and molab evaluation remain available for authorized base-versus-trained comparisons. A model-list response reports the registered path, not a remote attestation of the adapter contents.
+
+The snapshot service allows at most four concurrent inputs and four vLLM sequences on one container, with no minimum containers and a 60-second idle scale-down window. These are configuration limits, not measured throughput or latency guarantees. Queueing, GPU availability, snapshot creation, memory use, long contexts, and cancellation behavior under load have not been measured for this trained release. Earlier cold-start results above were collected before this adapter and cannot establish its performance.
+
+To run an opt-in check against an already deployed endpoint, set `LLM_BASE_URL` and `LLM_API_KEY` in the environment and run `python deployment/release_verify.py --concurrency 4 --cancel`. This incurs GPU usage. It checks the public model ID and adapter path, records first visible text for the first request, a warm request, and concurrent requests, and closes one stream after first text. The first request is only a cold candidate: independently confirm scale-to-zero and snapshot status using Modal logs. Closing the client stream does not prove the server cancelled generation; confirm that separately in server metrics or logs. Do not record credentials with the results.
