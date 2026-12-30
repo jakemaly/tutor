@@ -4,7 +4,10 @@ on:
   push:
     branches: [dev, main]
   pull_request:
-    branches: [dev, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -12,6 +15,7 @@ permissions:
 jobs:
   application-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -45,16 +49,19 @@ jobs:
   release-ready:
     # Report failed prerequisite checks even when the production gate could not run.
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: application-checks
+    needs: [application-checks, compose-checks]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Require CI on the production commit
         env:
           APPLICATION_CHECKS: ${{ needs.application-checks.result }}
-        run: test "$APPLICATION_CHECKS" = success
+          COMPOSE_CHECKS: ${{ needs.compose-checks.result }}
+        run: test "$APPLICATION_CHECKS" = success && test "$COMPOSE_CHECKS" = success
 
   compose-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose configuration
