@@ -27,7 +27,8 @@ createServer(async (request, response) => {
   }
 
   const lastMessage = Array.isArray(completion.messages) ? completion.messages.at(-1) : undefined;
-  if (lastMessage?.role !== "user" || lastMessage.content !== "How can I visualize one half?") {
+  const suggesting = completion.messages?.[0]?.content?.startsWith("You suggest what a learner");
+  if (lastMessage?.role !== "user" || (!suggesting && lastMessage.content !== "How can I visualize one half?")) {
     response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
       error: { message: "Tutor did not forward the expected smoke-test question." },
     }));
@@ -35,8 +36,9 @@ createServer(async (request, response) => {
   }
 
   response.writeHead(200, { "Content-Type": "text/event-stream" });
+  const content = suggesting ? JSON.stringify(["Can I try another fraction?"]) : "Try drawing a fraction bar.";
   const chunks = [
-    { delta: { role: "assistant", content: "Try drawing a fraction bar." }, finish_reason: null },
+    { delta: { role: "assistant", content }, finish_reason: null },
     { delta: {}, finish_reason: "stop" },
   ];
   for (const chunk of chunks) {
