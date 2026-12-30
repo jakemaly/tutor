@@ -50,6 +50,7 @@ class MemoryThreads:
     def __init__(self):
         self.rows = {}
         self.lock = Lock()
+        self.turns = None
 
     def list(self, owner):
         with self.lock:
@@ -81,9 +82,16 @@ class MemoryThreads:
             self._require(owner, thread).update(edit(deepcopy(self.rows[thread])))
 
     def delete(self, owner, thread):
-        with self.lock:
+        if self.turns is None:
+            with self.lock:
+                self._require(owner, thread)
+                del self.rows[thread]
+            return
+        with self.turns.lock, self.lock:
             self._require(owner, thread)
             del self.rows[thread]
+            for key in [key for key, turn in self.turns.rows.items() if turn["thread"] == thread]:
+                del self.turns.rows[key]
 
     def _require(self, owner, thread):
         row = self.rows.get(thread)
@@ -227,15 +235,37 @@ def history_edit(change: HistoryChange) -> Callable:
                 history["headId"] = None
             return {"history": history}
         item = change.item.model_dump()
+        existing = False
         for index, previous in enumerate(messages):
             if previous["message"]["id"] == message_id:
+                existing = True
+                previous_message = previous["message"]
+                metadata = previous_message.get("metadata") or {}
+                custom = metadata.get("custom") if isinstance(metadata, dict) else None
+                if isinstance(custom, dict) and custom.get("durableTurn"):
+                    incoming = item["message"]
+                    status = incoming.get("status")
+                    if not isinstance(status, dict) or status.get("type") != "complete":
+                        return {}
+                    incoming_metadata = incoming.get("metadata")
+                    if not isinstance(incoming_metadata, dict):
+                        incoming_metadata = incoming["metadata"] = {}
+                    incoming_custom = incoming_metadata.get("custom")
+                    if not isinstance(incoming_custom, dict):
+                        incoming_custom = incoming_metadata["custom"] = {}
+                    incoming_custom["durableTurn"] = True
                 messages[index] = item
                 break
         else:
             messages.append(item)
         # A late parent write must not replace the child that already became the head.
         has_child = any(saved["parentId"] == message_id for saved in messages)
-        if (change.operation == "append" and not has_child) or history.get("headId") is None:
+        head = history.get("headId")
+        if (
+            change.operation == "append"
+            and not has_child
+            and (not existing or head in (message_id, item["parentId"]))
+        ) or head is None:
             history["headId"] = message_id
         return {"history": history, "last_message_at": datetime.now(UTC)}
 

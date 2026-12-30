@@ -11,6 +11,7 @@ import re
 import secrets
 from contextlib import aclosing
 from datetime import UTC, datetime
+from hashlib import sha256
 from time import perf_counter
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
@@ -69,6 +70,7 @@ from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
+from app.turns import MemoryTurns, PostgresTurns
 
 logger = logging.getLogger(__name__)
 BACKEND_TOOL_NAMES = {
@@ -113,6 +115,100 @@ class ChatRequest(BaseModel):
     unstable_assistantMessageId: str | None = None
     # Client-generated per Send/Regenerate and reused on retry so a retry is admitted only once.
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    parentId: str | None = None
+    history_user: dict[str, Any] | None = None
+
+
+def _turn_items(request: ChatRequest, stream: bytes) -> list[dict[str, Any]]:
+    now = datetime.now(UTC).isoformat()
+    previous_assistant = next(
+        (
+            message
+            for message in reversed(request.messages)
+            if message.get("role") == "assistant"
+            and (message.get("unstable_id") or message.get("id"))
+            == request.unstable_assistantMessageId
+            and isinstance(message.get("content"), list)
+        ),
+        None,
+    )
+    parts: list[dict[str, Any]] = list(previous_assistant["content"]) if previous_assistant else []
+    calls: dict[str, dict[str, Any]] = {}
+    for line in stream.decode().splitlines():
+        if len(line) < 3 or line[1] != ":":
+            continue
+        kind, value = line[0], json.loads(line[2:])
+        if kind == "0" and value:
+            if parts and parts[-1]["type"] == "text":
+                parts[-1]["text"] += value
+            else:
+                parts.append({"type": "text", "text": value})
+        elif kind == "b":
+            part = {
+                "type": "tool-call",
+                "toolCallId": value["toolCallId"],
+                "toolName": value["toolName"],
+                "argsText": "",
+                "args": {},
+            }
+            calls[value["toolCallId"]] = part
+            parts.append(part)
+        elif kind == "c" and value["toolCallId"] in calls:
+            calls[value["toolCallId"]]["argsText"] += value["argsTextDelta"]
+        elif kind == "a" and value["toolCallId"] in calls:
+            calls[value["toolCallId"]]["result"] = value.get("result")
+            calls[value["toolCallId"]]["isError"] = value.get("isError", False)
+    for part in calls.values():
+        part["args"] = json.loads(part["argsText"] or "{}")
+    user_index = next(
+        (
+            i
+            for i in range(len(request.messages) - 1, -1, -1)
+            if request.messages[i].get("role") == "user"
+        ),
+        None,
+    )
+    user = request.messages[user_index] if user_index is not None else None
+    parent = request.parentId
+    items = []
+    if user:
+        user_id = user.get("unstable_id") or user.get("id")
+        if isinstance(user_id, str) and user_id:
+            message = {**user, "id": user_id, "createdAt": now}
+            prior = request.messages[:user_index]
+            previous = next(
+                (
+                    m.get("unstable_id") or m.get("id")
+                    for m in reversed(prior)
+                    if m.get("unstable_id") or m.get("id")
+                ),
+                None,
+            )
+            saved = request.history_user
+            if (
+                saved
+                and isinstance(saved.get("message"), dict)
+                and saved["message"].get("id") == user_id
+                and saved["message"].get("role") == "user"
+            ):
+                items.append(saved)
+            else:
+                items.append({"parentId": previous, "message": message})
+            parent = user_id
+    items.append(
+        {
+            "parentId": parent,
+            "message": {
+                "id": request.unstable_assistantMessageId,
+                "role": "assistant",
+                "content": parts,
+                "createdAt": now,
+                "status": {"type": "complete", "reason": "stop"},
+                "metadata": {"custom": {"durableTurn": True}},
+            },
+        }
+    )
+    return items
 
 
 def _limit_response(decision: Decision) -> JSONResponse:
@@ -723,6 +819,15 @@ def create_app(
         if app_settings.database_url
         else MemoryThreads()
     )
+    turns = (
+        PostgresTurns(
+            app_settings.database_url.get_secret_value(),
+            app_settings.chat_max_runtime_s + LEASE_GRACE_S,
+        )
+        if app_settings.database_url
+        else MemoryTurns(threads, app_settings.chat_max_runtime_s + LEASE_GRACE_S)
+    )
+    app.state.turns = turns
     if attachment_store is not None:
         attachments = attachment_store
     elif (
@@ -795,10 +900,20 @@ def create_app(
         """Reject oversized chat bodies before they are read or parsed."""
         if request.url.path == "/api/chat" and request.method == "POST":
             length = request.headers.get("content-length")
-            if length is None or not length.isdigit():
-                return JSONResponse({"detail": "Content-Length is required."}, status_code=411)
-            if int(length) > app_settings.chat_max_request_bytes:
+            if length is not None and (not length.isdecimal() or len(length) > 20):
+                return JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
+            if length and int(length) > app_settings.chat_max_request_bytes:
                 return JSONResponse({"detail": "This chat request is too large."}, status_code=413)
+            body = bytearray()
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > app_settings.chat_max_request_bytes:
+                    return JSONResponse(
+                        {"detail": "This chat request is too large."}, status_code=413
+                    )
+                body.extend(chunk)
+            request._body = bytes(body)
         return await call_next(request)
 
     @app.get("/api/capabilities")
@@ -924,44 +1039,67 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Web search is unavailable. Turn it off and try again."
             )
+        durable = request.thread_id is not None and request.unstable_assistantMessageId is not None
+        fingerprint = sha256(request.model_dump_json(exclude={"request_id"}).encode()).hexdigest()
+        request_id = (request.request_id or fingerprint) if durable else uuid4().hex
+        attempt = uuid4().hex
+        if durable:
+            replay = await run_in_threadpool(
+                turns.begin, owner, request_id, request.thread_id, fingerprint, attempt
+            )
+            if replay is not None:
+                return Response(
+                    replay, media_type="text/plain", headers={"x-vercel-ai-data-stream": "v1"}
+                )
         selected_graph = app.state.graph
         if selected_graph is None:
-            if not app_settings.model_configured:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
-                )
-            # Build lazily so health/UI still work without credentials, then reuse the graph.
             try:
+                if not app_settings.model_configured:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            "Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app."
+                        ),
+                    )
                 chat_model = create_chat_model(app_settings)
+                selected_graph = create_graph(chat_model, app_settings, artifacts)
+                app.state.graph = selected_graph
+                app.state.model = chat_model
             except ValueError:
+                if durable:
+                    await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
                 raise HTTPException(
                     status_code=503, detail="The model is not configured."
                 ) from None
-            selected_graph = create_graph(chat_model, app_settings, artifacts)
-            app.state.graph = selected_graph
-            app.state.model = chat_model
-
-        if request.web_search:
-            if app.state.web_graph is None:
-                app.state.web_graph = create_graph(
-                    app.state.model, app_settings, artifacts, web_search=True
-                )
-            selected_graph = app.state.web_graph
-
-        # Admit through the shared store before reading attachments or calling the model.
-        request_id = request.request_id or request.unstable_assistantMessageId or uuid4().hex
+            except BaseException:
+                if durable:
+                    await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
+                raise
         try:
-            decision = await run_in_threadpool(admissions.admit, owner, request_id)
+            if request.web_search:
+                if app.state.web_graph is None:
+                    app.state.web_graph = create_graph(
+                        app.state.model, app_settings, artifacts, web_search=True
+                    )
+                selected_graph = app.state.web_graph
+            decision = await run_in_threadpool(admissions.admit, owner, request_id, attempt)
         except AdmissionUnavailable:
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
             logger.error("Chat admission storage is unavailable")
             raise HTTPException(status_code=503, detail=ADMISSION_UNAVAILABLE_MESSAGE) from None
+        except BaseException:
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
+            raise
         if not decision.admitted:
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
             return _limit_response(decision)
 
         async def release() -> None:
             try:
-                await run_in_threadpool(admissions.release, owner, request_id)
+                await run_in_threadpool(admissions.release, owner, request_id, attempt)
             except Exception as error:
                 # The lease expires on its own, so a failed release only delays the slot.
                 logger.error("Could not release chat admission (%s)", type(error).__name__)
@@ -984,22 +1122,49 @@ def create_app(
                 input_messages = _messages_for_graph(request.messages, sources)
         except TimeoutError:
             await release()
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
             raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
         except HTTPException:
             # Invalid input is rejected without using the guest's allowance.
-            await run_in_threadpool(admissions.discard, owner, request_id)
+            await run_in_threadpool(admissions.discard, owner, request_id, attempt)
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
             raise
         except BaseException:
             await release()
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
             raise
         if not input_messages:
-            await run_in_threadpool(admissions.discard, owner, request_id)
+            await run_in_threadpool(admissions.discard, owner, request_id, attempt)
+            if durable:
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt, True)
             raise HTTPException(
                 status_code=422, detail="Send a non-empty text message or attachment to start."
             )
 
+        if durable:
+            try:
+                pending_items = _turn_items(request, b"")
+                pending_items[-1]["message"]["status"] = {"type": "incomplete", "reason": "error"}
+                pending_items[-1]["message"]["content"] = [
+                    {
+                        "type": "text",
+                        "text": "This reply was interrupted. Try again.",
+                    }
+                ]
+                await run_in_threadpool(turns.prepare, owner, request_id, pending_items, attempt)
+            except BaseException:
+                await release()
+                await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+                raise
+
+        outcome = "interrupted"
+
         async def run(controller: RunController) -> None:
             """Forward graph text to the stream and translate failures into safe UI errors."""
+            nonlocal outcome
             first_text_ms = None
             outcome = "completed"
 
@@ -1078,9 +1243,52 @@ def create_app(
 
         async def body():
             # The encoder doesn't close the upstream run when the browser stops reading.
-            async with aclosing(run_stream), aclosing(encoded_stream):
-                async for chunk in encoded_stream:
+            chunks = []
+            pending = []
+            size = 0
+            holding = False
+            try:
+                async with aclosing(run_stream), aclosing(encoded_stream):
+                    async for chunk in encoded_stream:
+                        if not durable:
+                            yield chunk
+                            continue
+                        encoded = chunk if isinstance(chunk, bytes) else chunk.encode()
+                        size += len(encoded)
+                        if size > app_settings.chat_max_stream_bytes:
+                            await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+                            yield '3:"This reply is too large to save. Please try again."\n'
+                            return
+                        chunks.append(encoded)
+                        if encoded.startswith(b"e:"):
+                            holding = True
+                        if holding:
+                            pending.append(chunk)
+                        else:
+                            yield chunk
+                if durable and outcome == "completed":
+                    stream = b"".join(chunks)
+                    try:
+                        await run_in_threadpool(
+                            turns.finish,
+                            owner,
+                            request_id,
+                            stream,
+                            _turn_items(request, stream),
+                            attempt,
+                        )
+                    except Exception:
+                        await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+                        yield '3:"Could not save this reply. Please try again."\n'
+                        return
+                elif durable:
+                    await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+                for chunk in pending:
                     yield chunk
+            except BaseException:
+                if durable:
+                    await run_in_threadpool(turns.interrupt, owner, request_id, attempt)
+                raise
 
         response.body_iterator = body()
         if tracer or error_client:

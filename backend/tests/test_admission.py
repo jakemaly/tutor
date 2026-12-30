@@ -155,19 +155,6 @@ def test_app_wide_concurrency_is_configurable() -> None:
     assert model._calls == 0
 
 
-def test_repeated_request_id_consumes_one_admission() -> None:
-    admissions = store()
-    model = RecordingModel(responses=["ok"])
-    client, owner = guest_client(create_app(settings(), model=model, admissions=admissions))
-
-    statuses = [
-        client.post("/api/chat", json=chat_body(request_id="same")).status_code for _ in range(4)
-    ]
-
-    assert statuses == [200, 200, 200, 409]
-    assert used(admissions, owner) == 1
-
-
 def test_request_rejected_after_admission_uses_no_allowance() -> None:
     admissions = store()
     client, owner = guest_client(
@@ -327,7 +314,6 @@ def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     assert admissions.admit("guest", "same").reason == "concurrent_limit"
     admissions.release("guest", "same")
     assert admissions.admit("guest", "same").admitted
-    admissions.release("guest", "same")
     admissions.discard("guest", "same")
     assert admissions.admit("guest", "other").admitted
     admissions.discard("guest", "other")
@@ -376,3 +362,36 @@ def test_spend_limits_are_reported_before_model_execution() -> None:
     assert total.status_code == 503
     assert total.json()["reason"] == "spend_total_limit"
     assert model._calls == 0
+
+
+@pytest.mark.parametrize("kind", ["memory", "postgres"])
+def test_expired_admission_cannot_release_or_discard_replacement(kind, request):
+    if kind == "postgres":
+        if not TEST_DSN:
+            pytest.skip("TEST_DATABASE_URL is not set")
+        dsn = request.getfixturevalue("database")
+        expired = PostgresAdmissions(dsn, 10, 1, -1)
+        current = PostgresAdmissions(dsn, 10, 1, 60)
+    else:
+        current = MemoryAdmissions(10, 1, -1)
+        expired = current
+    assert expired.admit("guest", "same", "old").admitted
+    current.lease_s = 60
+    assert current.admit("guest", "same", "new").admitted
+    expired.release("guest", "same", "old")
+    expired.discard("guest", "same", "old")
+    assert current.admit("guest", "other", "other").reason == "concurrent_limit"
+    current.release("guest", "same", "new")
+    assert current.admit("guest", "other", "other").admitted
+
+
+def test_legacy_reused_request_id_consumes_daily_limit():
+    admissions = store(daily_limit=2)
+    client, _ = guest_client(
+        create_app(settings(), model=RecordingModel(responses=["ok"]), admissions=admissions)
+    )
+    assert client.post("/api/chat", json=chat_body(request_id="same")).status_code == 200
+    assert client.post("/api/chat", json=chat_body(request_id="same")).status_code == 200
+    response = client.post("/api/chat", json=chat_body(request_id="same"))
+    assert response.status_code == 429
+    assert response.json()["reason"] == "daily_limit"

@@ -101,7 +101,7 @@ class MemoryAdmissions:
         self.rows: dict[tuple[str, str], dict] = {}
         self.lock = Lock()
 
-    def admit(self, owner: str, request_id: str) -> Decision:
+    def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
         with self.lock:
             now = datetime.now(UTC)
             for row in self.rows.values():
@@ -136,6 +136,7 @@ class MemoryAdmissions:
                 if existing is None:
                     self.rows[(owner, request_id)] = {
                         "owner": owner,
+                        "attempt_id": attempt,
                         "day": now.date(),
                         "status": "active",
                         "attempts": 1,
@@ -144,6 +145,7 @@ class MemoryAdmissions:
                 else:
                     existing.update(
                         status="active",
+                        attempt_id=attempt,
                         attempts=existing["attempts"] + 1,
                         lease_expires_at=lease,
                     )
@@ -158,16 +160,16 @@ class MemoryAdmissions:
             self.mints[day] = count + 1
             return True
 
-    def release(self, owner: str, request_id: str) -> None:
+    def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         with self.lock:
             row = self.rows.get((owner, request_id))
-            if row is not None:
+            if row is not None and row["attempt_id"] == attempt and row["status"] == "active":
                 row["status"] = "finished"
 
-    def discard(self, owner: str, request_id: str) -> None:
+    def discard(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         with self.lock:
             row = self.rows.get((owner, request_id))
-            if row is None:
+            if row is None or row["attempt_id"] != attempt or row["status"] != "active":
                 return
             if row["attempts"] > 1:
                 # A retry of a counted request keeps the original admission.
@@ -201,7 +203,7 @@ class PostgresAdmissions:
     def connect(self):
         return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
 
-    def admit(self, owner: str, request_id: str) -> Decision:
+    def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
         try:
             with self.connect() as conn:
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK_KEY,))
@@ -256,12 +258,13 @@ class PostgresAdmissions:
                     )
                     conn.execute(
                         "INSERT INTO chat_admissions "
-                        "(owner, request_id, day, status, attempts, lease_expires_at) "
-                        "VALUES (%s, %s, %s, 'active', 1, now() + make_interval(secs => %s)) "
+                        "(owner, request_id, day, status, attempts, lease_expires_at, attempt_id) "
+                        "VALUES (%s, %s, %s, 'active', 1, now() + make_interval(secs => %s), %s) "
                         "ON CONFLICT (owner, request_id) DO UPDATE SET status = 'active', "
                         "attempts = chat_admissions.attempts + 1, "
-                        "lease_expires_at = EXCLUDED.lease_expires_at",
-                        (owner, request_id, now.date(), self.lease_s),
+                        "lease_expires_at = EXCLUDED.lease_expires_at, "
+                        "attempt_id = EXCLUDED.attempt_id",
+                        (owner, request_id, now.date(), self.lease_s, attempt),
                     )
                 return decision
         except psycopg.Error as error:
@@ -288,40 +291,43 @@ class PostgresAdmissions:
         except psycopg.Error as error:
             raise AdmissionUnavailable from error
 
-    def release(self, owner: str, request_id: str) -> None:
+    def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         with self.connect() as conn:
             conn.execute(
                 "UPDATE chat_admissions SET status = 'finished' "
-                "WHERE owner = %s AND request_id = %s",
-                (owner, request_id),
+                "WHERE owner = %s AND request_id = %s AND status = 'active' "
+                "AND attempt_id IS NOT DISTINCT FROM %s",
+                (owner, request_id, attempt),
             )
 
-    def discard(self, owner: str, request_id: str) -> None:
+    def discard(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         with self.connect() as conn:
             conn.execute(
-                "DELETE FROM chat_admissions WHERE owner = %s AND request_id = %s AND attempts = 1",
-                (owner, request_id),
+                "DELETE FROM chat_admissions WHERE owner = %s AND request_id = %s AND attempts = 1 "
+                "AND status = 'active' AND attempt_id IS NOT DISTINCT FROM %s",
+                (owner, request_id, attempt),
             )
             conn.execute(
                 "UPDATE chat_admissions SET status = 'finished', attempts = attempts - 1 "
-                "WHERE owner = %s AND request_id = %s",
-                (owner, request_id),
+                "WHERE owner = %s AND request_id = %s AND status = 'active' "
+                "AND attempt_id IS NOT DISTINCT FROM %s",
+                (owner, request_id, attempt),
             )
 
 
 class UnavailableAdmissions:
     """Fail closed on multi-instance deployments that have no shared admission storage."""
 
-    def admit(self, owner: str, request_id: str) -> Decision:
+    def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
         raise AdmissionUnavailable
 
     def mint_session(self) -> bool:
         raise AdmissionUnavailable
 
-    def release(self, owner: str, request_id: str) -> None:
+    def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         pass
 
-    def discard(self, owner: str, request_id: str) -> None:
+    def discard(self, owner: str, request_id: str, attempt: str | None = None) -> None:
         pass
 
 

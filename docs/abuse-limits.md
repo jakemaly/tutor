@@ -1,20 +1,22 @@
 # Chat abuse limits
 
-Every `POST /api/chat` is admitted through a shared Postgres (Neon) check **before** attachments are read or the model is called (`backend/app/admission.py`).
+Every new generation in `POST /api/chat` is admitted through a shared Postgres (Neon) check **before** attachments are read or the model is called (`backend/app/admission.py`).
 
 ## Rules
 
 - `CHAT_DAILY_LIMIT` (default 250) admitted replies per guest per UTC day, including Regenerate.
 - One active generation per guest, and at most `CHAT_MAX_CONCURRENT` (default 20) across all instances.
 - Requests rejected before admission use no allowance. Input rejected after admission is discarded from the per-guest count but retains its spend reservation.
-- A retry with the same `request_id` reuses the per-guest admission (up to 3 attempts) but reserves spend again.
+- A completed turn replays without model calls or new reservations. Retrying an interrupted turn reserves spend again and reuses the guest admission for up to three attempts.
 - Stop, errors and the `CHAT_MAX_RUNTIME_S` timeout release the slot; text already streamed stays in the reply. A slot whose worker died is reclaimed when its lease (runtime + 30 s) expires.
 - Request size (`CHAT_MAX_REQUEST_BYTES`, `CHAT_MAX_MESSAGES`) and output length (`CHAT_MAX_OUTPUT_TOKENS`) are bounded.
 - If admission storage is unreachable, new generations get `503`. On Vercel without `DATABASE_URL`, chat fails closed; locally an in-memory store is used.
 
 ## Client contract (#78)
 
-Send a fresh `request_id` (`[A-Za-z0-9_-]{1,128}`, e.g. a UUID) with each Send/Regenerate and reuse it only when retrying that same request.
+Send the saved thread ID and assistant message ID for durable history. The server identifies exact retries by the request payload, including the assistant message ID. A client can supply an explicit `request_id` for one immutable payload. Requests without both thread and assistant IDs count separately and cannot be replayed.
+
+Apply migrations 004 through 006 before enabling this version. Drain earlier workers before routing retries to the new version. Older workers do not check the attempt identifier when releasing a slot. Deleting a thread also deletes its stored replies.
 
 | Case | Status | Body | Headers |
 | --- | --- | --- | --- |
@@ -38,7 +40,7 @@ This is an admission budget, not a provider billing meter. Before enabling a mod
 
 ### Composer behaviour
 
-The frontend calls `/api/session` before chat, sends a fresh `request_id` with each Send/Regenerate, and reads every `/api/chat` response:
+The frontend calls `/api/session` before chat, supplies the assistant message ID with each Send/Regenerate, and reads every `/api/chat` response:
 
 - `daily_limit`: the composer shows the configured `limit` and local reset time, and Send, Regenerate, Retry, edits, follow-up prompts and whiteboard questions stay disabled until `reset_at` (remembered across reloads and tabs in this browser).
 - `concurrent_limit`: a separate notice says a reply is already running; Send stays available so the guest can retry once it ends.
