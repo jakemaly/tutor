@@ -26,14 +26,15 @@ export function ImagePreview({ src, file, name, compact = false }: { src?: strin
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("keydown", onKey); button?.focus(); };
   }, [open]);
+  if (file && !localUrl) return null;
   if (!source || failed) return <span className="image-preview-unavailable">Image unavailable: {name}</span>;
   return <>
     <button ref={trigger} type="button" className={`image-preview${compact ? " image-preview-compact" : ""}`} aria-label={`Enlarge ${name}`} onClick={() => setOpen(true)}>
-      <img src={source} alt={name} onError={() => setFailed(true)} />
+      <img referrerPolicy="no-referrer" src={source} alt={name} onError={() => setFailed(true)} />
     </button>
     {open && <dialog ref={dialog} className="image-preview-dialog" aria-label={name} onCancel={(event) => { event.preventDefault(); setOpen(false); }} onClick={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
       <button type="button" className="image-preview-close" aria-label="Close image" onClick={() => setOpen(false)}><XIcon aria-hidden="true" /></button>
-      <img src={source} alt={name} onError={() => { setOpen(false); setFailed(true); }} />
+      <img referrerPolicy="no-referrer" src={source} alt={name} onError={() => { setOpen(false); setFailed(true); }} />
     </dialog>}
   </>;
 }

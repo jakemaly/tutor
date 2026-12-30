@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 import { useEffect, useState, type FC } from "react";
 import type { DocumentResult } from "../generated-output";
 import { DownloadIcon, EyeIcon, EyeOffIcon, FileTextIcon } from "lucide-react";
@@ -125,9 +126,10 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
         )}
       </div>
       {(problem || expired) && (
-        <p role="alert" className="study-tool-error">
-          {expired ? EXPIRED_MESSAGE : problem}
-        </p>
+        <ErrorState
+          title={expired ? "This file has expired." : "Could not load the file."}
+          detail={expired ? "Ask the tutor to recreate it." : "Check your connection and try again."}
+        />
       )}
       {showPreview && (
         <iframe

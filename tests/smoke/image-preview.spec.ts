@@ -19,6 +19,7 @@ test("image upload remains visible after sending and restoring a thread", async 
   await page.getByRole("textbox", { name: "Message Tutor" }).fill("Explain this diagram");
   await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
   await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await expect.poll(async () => {
     const list = await (await page.request.get("/api/threads")).json();
     const id = list.threads[0]?.remoteId;

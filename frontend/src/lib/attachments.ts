@@ -191,5 +191,9 @@ export function safeImageSource(src: string | undefined): string | undefined {
   if (/^\/api\/attachments\/[a-zA-Z0-9-]+$/.test(src)) return src;
   if (/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(src)) return src;
   if (/^blob:/.test(src)) return src;
+  if (/^https:\/\//i.test(src) && URL.canParse(src)) {
+    const url = new URL(src);
+    if (!url.username && !url.password) return url.href;
+  }
   return undefined;
 }

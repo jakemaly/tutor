@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { SafeContentFrame } from "safe-content-frame";
 import { useEffect, useId, useRef, useState, type FC } from "react";
@@ -48,7 +49,7 @@ const StudyItem: FC<{
         },
       });
     } catch {
-      setSubmissionError("Your answer could not be saved. Please try again.");
+      setSubmissionError("Check your connection and try again.");
       return;
     } finally {
       setSavingAnswer(false);
@@ -138,7 +139,7 @@ const StudyItem: FC<{
           {element.explanation && <p>{element.explanation}</p>}
         </div>
       )}
-      {submissionError && <p className="study-tool-error" role="alert">{submissionError}</p>}
+      {submissionError && <ErrorState title="Could not save your answer." detail={submissionError} />}
     </div>
   );
 };
@@ -178,7 +179,7 @@ const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
   return <>
     <header className="generated-output-header"><h3>{title}</h3></header>
     <div ref={containerRef} className="html-preview-frame" aria-label={`${title} isolated HTML preview`} />
-    {error && <p className="study-tool-error" role="alert">The preview could not load. Please try again.</p>}
+    {error && <ErrorState title="Could not load the preview." detail="Try again." />}
   </>;
 };
 
@@ -195,7 +196,7 @@ export const GeneratedToolView: FC<{ tool: GeneratedTool; args: unknown; result:
   const normalized = normalizeGeneratedOutput(tool, args, result, status);
   return <section className="generated-output">
     {normalized.state === "loading" ? <p className="study-tool-status" role="status">Preparing…</p> :
-      normalized.state === "error" ? <p className="study-tool-error" role="alert">This content could not be prepared. Please ask again.</p> :
+      normalized.state === "error" ? <ErrorState title="Could not display this content." detail="Ask the tutor to recreate it." /> :
       <OutputContent output={normalized.output} recordInteraction={recordInteraction} />}
   </section>;
 };

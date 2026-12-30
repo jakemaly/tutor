@@ -492,7 +492,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   color: var(--muted-foreground);
   font-size: var(--type-size-control);
 }
-.study-tool-error { color: var(--destructive); font-size: var(--type-size-control); }
 .study-feedback { color: var(--foreground); font-size: var(--type-size-control); }
 .study-feedback p { margin: 8px 0 0; }
 .study-feedback.is-correct strong { color: var(--primary); }
