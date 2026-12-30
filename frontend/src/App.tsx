@@ -30,7 +30,6 @@ import {
   SavedThreadListAdapter,
 } from "@/lib/saved-threads";
 import { recordChatResponse } from "@/lib/chat-limits";
-import { takeWebSearchConsent } from "@/lib/web-search-consent";
 import {
   SidebarInset,
   SidebarProvider,
@@ -38,7 +37,7 @@ import {
 } from "@/components/ui/sidebar";
 import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
+import { backendToolToolkit } from "@/components/assistant-ui/study-element-tool";
 
 // tldraw is large, so it loads only when the learner opens the whiteboard.
 const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
@@ -77,12 +76,10 @@ export default function App() {
         api: "/api/chat",
         protocol: "data-stream",
         body: async () => {
-          const consentThread = aui.threadListItem.getState().id;
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            web_search: takeWebSearchConsent(consentThread),
             // Fresh per Send/Regenerate so the server admits each attempt once (#84).
             request_id: newRequestId(),
           };

@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Annotated
 
+import psycopg
 from fastapi import Depends, HTTPException, Request, Response
 
-from app.admission import AdmissionUnavailable, UnavailableAdmissions
+from app.admission import AdmissionUnavailable
 
 COOKIE = "tutor_guest"
 # The browser keeps the cookie longer than the credential is valid, so /api/session can renew an
@@ -19,11 +20,14 @@ COOKIE = "tutor_guest"
 COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60
 VERSION = "v1"
 _TOKEN = r"[A-Za-z0-9_-]{43}"
-LEGACY_PATTERN = re.compile(_TOKEN)
+LEGACY_PATTERN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 SIGNED_PATTERN = re.compile(rf"{VERSION}\.({_TOKEN})\.(\d{{1,12}})\.([A-Za-z0-9_-]{{43}})")
 
 SESSION_REQUIRED_MESSAGE = (
     "Your guest session is missing or has expired. Reload the page or press Retry."
+)
+LEGACY_EXPIRED_MESSAGE = (
+    "This legacy guest session can no longer be recovered. Reload to use a recovered session."
 )
 SESSION_UNAVAILABLE_MESSAGE = "Chat is temporarily unavailable. Try again shortly."
 
@@ -109,20 +113,22 @@ def _set_cookie(request: Request, response: Response, value: str) -> None:
 
 def guest_owner(request: Request, response: Response) -> str:
     guests = _sessions(request)
-    if not guests.available or isinstance(request.app.state.admissions, UnavailableAdmissions):
+    if not guests.available:
         raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE)
     credential = guests.read(request.cookies.get(COOKIE, ""))
+    legacy = credential if credential is not None and credential.expires_at is None else None
     if credential is None or not credential.signed:
         credential = Credential(token=secrets.token_urlsafe(32), expires_at=None, signed=False)
     if guests.needs_refresh(credential):
-        try:
-            allowed = request.app.state.admissions.mint_session()
-        except AdmissionUnavailable:
-            raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
-        if not allowed:
-            raise HTTPException(
-                status_code=429, detail="Guest session limit reached. Try again later."
-            )
+        if legacy is not None:
+            try:
+                claim = request.app.state.threads.claim_legacy(legacy.owner)
+                if claim == "expired":
+                    raise HTTPException(status_code=401, detail=LEGACY_EXPIRED_MESSAGE)
+                if claim == "claimed":
+                    credential = legacy
+            except psycopg.Error:
+                raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
         _set_cookie(request, response, guests.issue(credential.token))
     return credential.owner
 
