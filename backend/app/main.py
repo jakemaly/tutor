@@ -29,7 +29,6 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -66,13 +65,6 @@ from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
 from app.guest import GuestSessions, VerifiedOwner
-from app.learning import (
-    MemoryLearning,
-    PostgresLearning,
-    UnavailableLearning,
-    chat_learning_context,
-    learning_routes,
-)
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
@@ -889,14 +881,6 @@ def create_app(
         guest_secret = secrets.token_bytes(32)
     app.state.guests = GuestSessions(guest_secret, app_settings.guest_session_ttl_s)
     app.include_router(thread_routes(threads))
-    learning = (
-        PostgresLearning(app_settings.database_url.get_secret_value())
-        if app_settings.database_url
-        else UnavailableLearning()
-        if os.environ.get("VERCEL")
-        else MemoryLearning()
-    )
-    app.include_router(learning_routes(learning))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
     error_client = configure_errors(app_settings)
@@ -1194,21 +1178,11 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
-                        graph_messages = input_messages
-                        try:
-                            async with asyncio.timeout(0.3):
-                                context = await run_sync(
-                                    chat_learning_context, learning, owner, abandon_on_cancel=True
-                                )
-                            if context:
-                                graph_messages = [SystemMessage(content=context), *input_messages]
-                        except Exception:
-                            logger.warning("Learning context is unavailable")
                         owner_token = artifact_owner.set(owner)
                         try:
                             await _stream_graph(
                                 selected_graph,
-                                graph_messages,
+                                input_messages,
                                 controller,
                                 sources,
                                 allowed_source_ids,
