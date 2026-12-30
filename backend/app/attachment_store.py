@@ -1,4 +1,6 @@
 import time
+from collections import OrderedDict
+from hashlib import sha256
 from threading import Lock
 from typing import Protocol
 from urllib.parse import quote, unquote
@@ -9,9 +11,14 @@ from azure.storage.blob import ContainerClient, ContentSettings
 from fastapi import HTTPException
 
 from app.config import Settings
-from app.documents import UploadedSource, create_source
+from app.documents import (
+    MAX_ATTACHMENT_BYTES,
+    UploadedSource,
+    create_source,
+)
 
 MAX_ATTACHMENT_STORAGE_BYTES = 100 * 1024 * 1024
+MAX_CACHED_PDFS = 16
 
 
 class AttachmentStore(Protocol):
@@ -92,30 +99,56 @@ class BlobAttachments:
             connection_timeout=5,
             read_timeout=15,
         )
+        self.lock = Lock()
+        self.cache: OrderedDict[
+            tuple[str, str], tuple[tuple[bytes, str, str], str, str, tuple[str, ...]]
+        ] = OrderedDict()
 
     def put(self, owner: str, source: UploadedSource) -> None:
-        self.container.upload_blob(
-            f"{owner}/{source.id}",
-            source.data,
-            overwrite=True,
-            metadata={"filename": quote(source.filename, safe="")},
-            content_settings=ContentSettings(content_type=source.media_type),
-        )
+        with self.lock:
+            self.cache.pop((owner, source.id), None)
+            self.container.upload_blob(
+                f"{owner}/{source.id}",
+                source.data,
+                overwrite=True,
+                metadata={"filename": quote(source.filename, safe="")},
+                content_settings=ContentSettings(content_type=source.media_type),
+            )
 
     def get(self, owner: str, source_id: str) -> UploadedSource | None:
-        try:
-            download = self.container.download_blob(f"{owner}/{source_id}")
-        except ResourceNotFoundError:
-            return None
-        return create_source(
-            source_id,
-            unquote(download.properties.metadata["filename"]),
-            download.properties.content_settings.content_type,
-            download.readall(),
-        )
+        key = owner, source_id
+        with self.lock:
+            try:
+                download = self.container.download_blob(f"{owner}/{source_id}")
+            except ResourceNotFoundError:
+                self.cache.pop(key, None)
+                return None
+            filename = unquote(download.properties.metadata["filename"])
+            media_type = download.properties.content_settings.content_type
+            if getattr(download.properties, "size", 0) > MAX_ATTACHMENT_BYTES:
+                raise ValueError("Stored attachment is too large.")
+            data = download.readall()
+            if len(data) > MAX_ATTACHMENT_BYTES:
+                raise ValueError("Stored attachment is too large.")
+            if media_type != "application/pdf":
+                self.cache.pop(key, None)
+                return create_source(source_id, filename, media_type, data)
+            identity = (sha256(data).digest(), filename, media_type)
+            cached = self.cache.get(key)
+            if cached is not None and cached[0] == identity:
+                self.cache.move_to_end(key)
+                return UploadedSource(cached[1], cached[2], media_type, data, cached[3])
+            self.cache.pop(key, None)
+            source = create_source(source_id, filename, media_type, data)
+            self.cache[key] = (identity, source.id, source.filename, source.pages)
+            if len(self.cache) > MAX_CACHED_PDFS:
+                self.cache.popitem(last=False)
+            return source
 
     def delete(self, owner: str, source_id: str) -> None:
-        try:
-            self.container.delete_blob(f"{owner}/{source_id}")
-        except ResourceNotFoundError:
-            pass
+        with self.lock:
+            self.cache.pop((owner, source_id), None)
+            try:
+                self.container.delete_blob(f"{owner}/{source_id}")
+            except ResourceNotFoundError:
+                pass

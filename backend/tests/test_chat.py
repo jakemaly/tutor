@@ -1372,3 +1372,25 @@ def test_idle_deadline_begins_with_provider_event():
         assert len(received) == 2
 
     asyncio.run(consume())
+
+
+def test_expired_historical_attachment_does_not_block_new_text():
+    model = RecordingFakeChatModel(responses=["ok"])
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "old"},
+                        {"type": "file", "data": str(uuid4())},
+                    ],
+                },
+                {"role": "assistant", "content": "old answer"},
+                {"role": "user", "content": "new question"},
+            ]
+        },
+    )
+    assert response.status_code == 200

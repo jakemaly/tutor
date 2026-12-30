@@ -1,0 +1,21 @@
+import io
+from uuid import uuid4
+
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, NameObject
+
+from app.documents import create_source
+
+
+def test_pdf_rejects_large_decompressed_content():
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+    stream = DecodedStreamObject()
+    stream.set_data(b" " * (9 * 1024 * 1024))
+    stream = stream.flate_encode()
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    output = io.BytesIO()
+    writer.write(output)
+    with pytest.raises(ValueError):
+        create_source(str(uuid4()), "large.pdf", "application/pdf", output.getvalue())

@@ -46,7 +46,14 @@ from app.admission import (
     PostgresAdmissions,
     UnavailableAdmissions,
 )
-from app.artifacts import ArtifactBackend, ArtifactStore
+from app.artifacts import (
+    ArtifactBackend,
+    ArtifactStore,
+    BlobArtifacts,
+    OwnedArtifacts,
+    UnavailableArtifacts,
+    artifact_owner,
+)
 from app.attachment_store import (
     AttachmentStore,
     BlobAttachments,
@@ -212,6 +219,19 @@ def _messages_for_graph(
         ):
             continue
         if role == "user":
+            if message is not relevant[-1] and isinstance(content, list):
+                content = [
+                    part
+                    for part in content
+                    if not (
+                        isinstance(part, dict)
+                        and part.get("type") == "file"
+                        and part.get("data") not in sources
+                    )
+                ]
+                if not content:
+                    continue
+                message = {**message, "content": content}
             result.extend(_user_message_for_graph(message, sources, citation_labels))
         elif role == "assistant":
             text = _message_text(message)
@@ -679,13 +699,17 @@ def create_app(
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
     if artifacts is None:
-        artifacts = ArtifactStore()
-        if os.environ.get("VERCEL"):
-            logger.warning(
-                "Generated documents are kept in this instance's memory, but this deployment "
-                "may run several instances, so downloads can 404. Pass a shared store to "
-                "create_app(artifacts=...); see docs/study-documents.md."
-            )
+        if (
+            app_settings.azure_storage_account_url
+            and app_settings.azure_storage_container
+            and app_settings.azure_storage_sas
+        ):
+            artifacts = BlobArtifacts(app_settings)
+        else:
+            artifacts = UnavailableArtifacts() if os.environ.get("VERCEL") else ArtifactStore()
+    elif os.environ.get("VERCEL") and isinstance(artifacts, ArtifactStore):
+        artifacts = UnavailableArtifacts()
+    artifacts = OwnedArtifacts(artifacts)
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
     graph = create_graph(model, app_settings, artifacts) if model is not None else None
 
@@ -835,9 +859,9 @@ def create_app(
         )
 
     @app.get("/api/artifacts/{artifact_id}")
-    async def artifact(artifact_id: str, inline: bool = False) -> Response:
+    async def artifact(artifact_id: str, owner: Owner, inline: bool = False) -> Response:
         """Serve a generated file by its unguessable id until it expires."""
-        found = artifacts.get(artifact_id)
+        found = await run_in_threadpool(artifacts.get_for_owner, owner, artifact_id)
         if found is None:
             raise HTTPException(status_code=404, detail="This file has expired. Ask for it again.")
         # Only PDFs are safe to display in the page; Word files always download.
@@ -1011,15 +1035,19 @@ def create_app(
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
                     ):
-                        await _stream_graph(
-                            selected_graph,
-                            input_messages,
-                            controller,
-                            sources,
-                            allowed_source_ids,
-                            saw_text,
-                            app_settings.chat_idle_timeout_s,
-                        )
+                        owner_token = artifact_owner.set(owner)
+                        try:
+                            await _stream_graph(
+                                selected_graph,
+                                input_messages,
+                                controller,
+                                sources,
+                                allowed_source_ids,
+                                saw_text,
+                                app_settings.chat_idle_timeout_s,
+                            )
+                        finally:
+                            artifact_owner.reset(owner_token)
                         if controller.is_cancelled:
                             outcome = "cancelled"
                 except TimeoutError:

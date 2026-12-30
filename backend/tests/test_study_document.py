@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 
 import httpx
 import pytest
@@ -10,7 +9,7 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 from test_chat import StaticEventStream, configured_settings, guest_client, user_message
 
-from app.artifacts import ArtifactStore
+from app.artifacts import ArtifactStore, artifact_owner
 from app.graph import MAX_TOOL_CALL_RETRIES
 from app.main import _messages_for_graph, _stream_graph, create_app
 
@@ -337,22 +336,29 @@ def test_downloads_are_never_cached_or_sniffed() -> None:
 def test_an_injected_store_serves_downloads() -> None:
     store = ArtifactStore()
     client = guest_client(create_app(settings=configured_settings(), artifacts=store))
-    artifact = store.put("note.pdf", "application/pdf", b"%PDF-test")
+    from app.guest import COOKIE
+
+    credential = client.app.state.guests.read(client.cookies[COOKIE])
+    token = artifact_owner.set(credential.owner)
+    try:
+        artifact = client.app.state.artifacts.put("note.pdf", "application/pdf", b"%PDF-test")
+    finally:
+        artifact_owner.reset(token)
 
     served = client.get(f"/api/artifacts/{artifact.id}")
     assert served.status_code == 200 and served.content == b"%PDF-test"
 
 
-def test_default_in_memory_store_warns_on_vercel_only(monkeypatch, caplog) -> None:
+def test_vercel_disables_process_local_exports(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    with caplog.at_level(logging.WARNING, logger="app.main"):
-        create_app(settings=configured_settings())
-    assert "kept in this instance's memory" in caplog.text
-
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="app.main"):
-        create_app(settings=configured_settings(), artifacts=ArtifactStore())
-    assert "memory" not in caplog.text
+    for store in (None, ArtifactStore()):
+        app = create_app(settings=configured_settings(), artifacts=store)
+        token = artifact_owner.set("owner")
+        try:
+            with pytest.raises(ValueError, match="unavailable"):
+                app.state.artifacts.put("note.pdf", "application/pdf", b"file")
+        finally:
+            artifact_owner.reset(token)
 
 
 def test_the_model_is_shown_a_flat_block_schema_without_unions() -> None:
@@ -404,3 +410,13 @@ def test_object_items_sent_by_the_model_become_plain_bullets() -> None:
     result = tool_events(response.text)[2][1]["result"]
     assert result["outline"] == [{"heading": "H", "blocks": 1}]
     assert client.get(result["url"]).status_code == 200
+
+
+def test_generated_document_is_private_to_its_owner():
+    client, _ = make_client({"format": "pdf", "guide": GUIDE})
+    response = client.post("/api/chat", json={"messages": [user_message("Make this a PDF")]})
+    url = tool_events(response.text)[2][1]["result"]["url"]
+    from fastapi.testclient import TestClient
+
+    assert client.get(url).status_code == 200
+    assert TestClient(client.app).get(url).status_code == 404
