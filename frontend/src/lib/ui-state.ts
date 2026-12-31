@@ -28,38 +28,26 @@ export function useWhiteboardOpen() {
   );
 }
 
-const incognitoIds = new Set<string>();
+let incognito = false;
 const incognitoListeners = new Set<() => void>();
-let incognitoVersion = 0;
 
-export function markIncognito(id: string) {
-  if (incognitoIds.has(id)) return;
-  incognitoIds.add(id);
-  incognitoVersion++;
+export function getIncognito() {
+  return incognito;
+}
+
+export function setIncognito(value: boolean) {
+  if (incognito === value) return;
+  incognito = value;
   incognitoListeners.forEach((listener) => listener());
 }
 
-export function isIncognitoId(id: string | undefined) {
-  return !!id && incognitoIds.has(id);
-}
-
-export function unmarkIncognito(id: string) {
-  if (!incognitoIds.delete(id)) return;
-  incognitoVersion++;
-  incognitoListeners.forEach((listener) => listener());
-}
-
-export function subscribeIncognitoIds(listener: () => void) {
+export function subscribeIncognito(listener: () => void) {
   incognitoListeners.add(listener);
   return () => {
     incognitoListeners.delete(listener);
   };
 }
 
-export function useIncognitoVersion() {
-  return useSyncExternalStore(
-    subscribeIncognitoIds,
-    () => incognitoVersion,
-    () => 0,
-  );
+export function useIncognito() {
+  return useSyncExternalStore(subscribeIncognito, getIncognito, () => false);
 }

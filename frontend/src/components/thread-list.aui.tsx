@@ -22,7 +22,7 @@ import {
   TrashIcon,
 } from "lucide-react";
 import { threadDateGroupLabel } from "./thread-date";
-import { isIncognitoId } from "@/lib/ui-state";
+import { setIncognito } from "@/lib/ui-state";
 import {
   forwardRef,
   Fragment,
@@ -38,10 +38,12 @@ import {
 export const ThreadList: FC = () => {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const aui = useAui();
   const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
 
   return (
+    <div onClickCapture={() => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } }}>
     <ThreadListRoot>
       <ThreadListNew />
       {hasThreads && (
@@ -68,6 +70,7 @@ export const ThreadList: FC = () => {
         </div>
       )}
     </ThreadListRoot>
+    </div>
   );
 };
 
@@ -267,12 +270,11 @@ export const ThreadListNew = forwardRef<
   ComponentPropsWithoutRef<typeof Button> & { labelClassName?: string }
 >(({ className, labelClassName, children, onClick, ...props }, ref) => {
   const aui = useAui();
-  const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
   return (
     <ThreadListPrimitive.New render={<Button ref={ref} variant="ghost" data-slot="aui_thread-list-new" className={cn(
                 "hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal",
                 className,
-              )} onClick={(event) => { if (isIncognitoId(mainThreadId)) { try { aui.thread.cancelRun(); } catch { /* no active run */ } } onClick?.(event); }} {...props} />}>{children ?? (
+              )} onClick={(event) => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } onClick?.(event); }} {...props} />}>{children ?? (
                 <>
                   <PlusIcon
                     data-slot="aui_thread-list-new-icon"
@@ -317,7 +319,6 @@ const ThreadListSkeleton: FC = () => {
 
 export const ThreadListItem: FC = () => {
   const aui = useAui();
-  const mainThreadId = useAuiState((s) => s.threads.mainThreadId);
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const [isRenaming, setIsRenaming] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -344,7 +345,7 @@ export const ThreadListItem: FC = () => {
       ) : (
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
-          onClick={() => { if (isIncognitoId(mainThreadId)) { try { aui.thread.cancelRun(); } catch { /* no active run */ } } }}
+          onClick={() => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } }}
           data-slot="aui_thread-list-item-trigger"
           className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none group-hover:pe-9 group-has-focus-visible:pe-9 group-has-data-[state=open]:pe-9 group-data-active:pe-9 focus-visible:ring-1"
         >

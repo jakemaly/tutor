@@ -120,6 +120,20 @@ it("shows an upload failure and allows retrying the selection", async () => {
 });
 
 
+it("whiteboard dictation preserves text typed while listening", async () => {
+  MockRecognition.instances = [];
+  MockRecognition.stopCount = 0;
+  vi.stubGlobal("SpeechRecognition", MockRecognition);
+  render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+  const input = document.querySelector(".whiteboard-ask-input") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "typed while listening" } });
+  const instance = MockRecognition.instances[MockRecognition.instances.length - 1];
+  await act(async () => { instance.fireResult({ results: [{ isFinal: false, 0: { transcript: "spoken" } }], resultIndex: 0 }); });
+  expect(input.value).toContain("typed while listening");
+  expect(input.value).toContain("spoken");
+});
+
 it("opens an existing legacy board only on request and keeps it out of chat", async () => {
   vi.stubGlobal("indexedDB", { databases: vi.fn().mockResolvedValue([{ name: "TLDRAW_DOCUMENT_v2tutor-whiteboard" }]) });
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);

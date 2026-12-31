@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { SavedThreadHistoryAdapter, SavedThreadListAdapter, resetGuest } from "../src/lib/saved-threads";
-import { markIncognito } from "../src/lib/ui-state";
+import { SavedThreadHistoryAdapter } from "../src/lib/saved-threads";
+
 
 describe("saved thread history", () => {
   it("persists recorded tool interactions as message updates", async () => {
@@ -41,25 +41,6 @@ describe("saved thread history", () => {
       parentId: null,
     });
   });
-});
-
-it("adapter operations for incognito ids make no thread requests", async () => {
-  resetGuest();
-  markIncognito("incognito-adapter-id");
-  const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
-  vi.stubGlobal("fetch", fetchMock);
-  try {
-    const adapter = new SavedThreadListAdapter();
-    await adapter.fetch("incognito-adapter-id");
-    await adapter.rename("incognito-adapter-id", "Title");
-    await adapter.archive("incognito-adapter-id");
-    await adapter.unarchive("incognito-adapter-id");
-    await adapter.delete("incognito-adapter-id");
-    expect(fetchMock.mock.calls).toEqual([]);
-  } finally {
-    vi.unstubAllGlobals();
-    resetGuest();
-  }
 });
 
 it("reports malformed saved thread data without exposing its contents", async () => {

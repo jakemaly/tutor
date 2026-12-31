@@ -702,12 +702,10 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 
 @media (max-width: 700px) {
-  .aui-composer-stack { flex-direction: column; align-items: stretch; }
-  .aui-composer-input-row { flex: none; width: 100%; }
-  .aui-composer-controls { flex-wrap: wrap; }
-  .whiteboard-ask-row { flex-direction: column; align-items: stretch; }
-  .whiteboard-ask-input-row { flex: none; width: 100%; }
-  .whiteboard-ask-controls { flex-wrap: wrap; }
+  .aui-composer-stack { flex-wrap: wrap; }
+  .aui-composer-input-row { flex: 1 1 160px; min-width: 160px; }
+  .whiteboard-ask-row { flex-wrap: wrap; }
+  .whiteboard-ask-input-row { flex: 1 1 160px; min-width: 160px; }
   .aui-composer-whiteboard { padding-inline: 6px; }
   .chat-controls { padding-inline: 16px; }
   .aui-thread-content { width: calc(100% - 32px); padding-top: 36px; }

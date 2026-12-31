@@ -309,17 +309,7 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
         <div className="aui-composer-stack">
-          <div className="aui-composer-input-row">
-            <ComposerPrimitive.Input
-              ref={inputRef}
-              placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
-              className="aui-composer-input"
-              rows={1}
-              aria-label="Message Tutor"
-              onKeyDown={onInputKeyDown}
-            />
-          </div>
-          <div className="aui-composer-controls">
+          <div className="aui-composer-controls aui-composer-controls-left">
             <ComposerPrimitive.AddAttachment asChild>
               <TooltipIconButton
                 tooltip="Attach a PDF or image"
@@ -341,6 +331,18 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
               <PencilIcon aria-hidden="true" className="size-4" />
               <span className="aui-composer-whiteboard-label">Whiteboard mode</span>
             </button>
+          </div>
+          <div className="aui-composer-input-row">
+            <ComposerPrimitive.Input
+              ref={inputRef}
+              placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
+              className="aui-composer-input"
+              rows={1}
+              aria-label="Message Tutor"
+              onKeyDown={onInputKeyDown}
+            />
+          </div>
+          <div className="aui-composer-controls">
             <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} dictationSupported={dictationSupported} />
           </div>
         </div>

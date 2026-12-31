@@ -1,17 +1,14 @@
 import { GhostIcon, PlusIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
-  isIncognitoId,
-  markIncognito,
-  unmarkIncognito,
-  useIncognitoVersion,
+  setIncognito,
+  useIncognito,
   useWhiteboardOpen,
 } from "@/lib/ui-state";
 import {
   Component,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -47,13 +44,14 @@ import { useSidebar } from "@/components/ui/sidebar-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
-// tldraw is large, so it loads only when the learner opens the whiteboard.
 const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
 type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
 export default function App() {
   const error = useSyncExternalStore(subscribeAppError, getAppError);
   const [retrying, setRetrying] = useState(false);
+  const incognito = useIncognito();
+  const [incognitoNonce, setIncognitoNonce] = useState(0);
   const whiteboardOpen = useWhiteboardOpen();
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
@@ -77,7 +75,6 @@ export default function App() {
         body: async () => {
           const messages = aui.thread().getState().messages;
           const initializePromise = aui.threadListItem.initialize();
-          // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const { remoteId } = await initializePromise;
           const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
@@ -97,7 +94,6 @@ export default function App() {
                     metadata: user.metadata,
                   },
                 };
-          if (isIncognitoId(remoteId)) return { incognito: true, history_user: historyUser };
           return { thread_id: remoteId, history_user: historyUser };
         },
         adapters: {
@@ -105,69 +101,41 @@ export default function App() {
           dictation: new WebSpeechDictationAdapter(),
         },
         onResponse: async (response) => {
-          // A missing or expired credential: renew it before the guest presses Retry.
           if (response.status === 401) resetGuest();
           await recordChatResponse(response);
         },
-        // Chat failures (including 429 limits) are shown in the message's error popup, not here.
       });
     },
   });
 
   const startNewChat = () => {
+    if (incognito) {
+      setIncognito(false);
+      return;
+    }
     clearAppError("new-chat");
     try { runtime.thread.composer.stopDictation(); } catch { /* no active dictation */ }
-    const previousId = runtime.threads.getState().mainThreadId;
-    const wasIncognito = !!previousId && isIncognitoId(previousId);
-    if (wasIncognito) {
-      try { runtime.thread.cancelRun(); } catch { /* no active run */ }
-    }
     void (async () => {
       try {
         await runtime.threads.switchToNewThread();
-        if (wasIncognito && previousId) {
-          const currentId = runtime.threads.getState().mainThreadId;
-          if (currentId !== previousId) {
-            await runtime.threads.getItemById(previousId).delete().catch(() => {});
-          } else {
-            unmarkIncognito(previousId);
-          }
-        }
       } catch {
         reportAppError("new-chat");
       }
     })();
   };
 
-  const startIncognitoChat = () => {
-    clearAppError("new-chat");
-    try { runtime.thread.composer.stopDictation(); } catch { /* no active dictation */ }
-    const previousId = runtime.threads.getState().mainThreadId;
-    if (previousId && isIncognitoId(previousId)) {
-      try { runtime.thread.cancelRun(); } catch { /* no active run */ }
-    }
-    void (async () => {
-      try {
-        await runtime.threads.switchToNewThread();
-        const id = runtime.threads.getState().mainThreadId;
-        if (id) markIncognito(id);
-        if (previousId && previousId !== id) {
-          await runtime.threads.getItemById(previousId).delete().catch(() => {});
-        }
-      } catch {
-        reportAppError("new-chat");
-      }
-    })();
+  const enterIncognito = () => {
+    setIncognito(true);
+    setIncognitoNonce((n) => n + 1);
   };
 
   return (
     <AssistantRuntimeProvider runtime={runtime} config={config}>
-      <IncognitoDiscardTracker />
       <TooltipProvider>
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} onIncognito={startIncognitoChat} />
+            <ChatControls onNewChat={startNewChat} onIncognito={enterIncognito} />
             {error && (
               <ErrorState
                 className="app-error"
@@ -185,10 +153,15 @@ export default function App() {
                 }}
               />
             )}
-            <IncognitoBanner onExit={startNewChat} />
             <div className="workspace">
-              <WhiteboardHost open={whiteboardOpen} />
-              {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
+              {incognito ? (
+                <IncognitoView key={incognitoNonce} />
+              ) : (
+                <>
+                  <WhiteboardHost open={whiteboardOpen} />
+                  {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
+                </>
+              )}
             </div>
           </SidebarInset>
         </SidebarProvider>
@@ -197,41 +170,65 @@ export default function App() {
   );
 }
 
-function IncognitoDiscardTracker() {
-  const mainThreadId = useAuiState((state) => state.threads.mainThreadId);
-  const aui = useAui();
-  const previous = useRef<string | undefined>(undefined);
-  const initialized = useRef(false);
-  useEffect(() => {
-    if (!initialized.current) {
-      initialized.current = true;
-      previous.current = mainThreadId;
-      return;
-    }
-    const previousId = previous.current;
-    previous.current = mainThreadId;
-    if (previousId && previousId !== mainThreadId && isIncognitoId(previousId)) {
-      try { void aui.threads.item({ id: previousId }).delete(); } catch { /* thread already removed */ }
-    }
-  }, [mainThreadId, aui]);
-  return null;
+function IncognitoView() {
+  const whiteboardOpen = useWhiteboardOpen();
+  const runtime = useDataStreamRuntime({
+    api: "/api/chat",
+    protocol: "data-stream",
+    sendExtraMessageFields: true,
+    body: async () => {
+      await ensureGuest();
+      return { incognito: true };
+    },
+    adapters: {
+      attachments: attachmentAdapter,
+      dictation: new WebSpeechDictationAdapter(),
+    },
+    onResponse: async (response) => {
+      if (response.status === 401) resetGuest();
+      await recordChatResponse(response);
+    },
+  });
+  return (
+    <AssistantRuntimeProvider runtime={runtime} config={useMemo(() => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }), [])}>
+      <div className="incognito-banner" role="status">
+        <p>Incognito: not saved to your chat history.</p>
+        <button type="button" onClick={() => setIncognito(false)}>Exit incognito</button>
+      </div>
+      {whiteboardOpen ? (
+        <IncognitoWhiteboard />
+      ) : (
+        <section className="chat-panel" aria-label="Chat"><Thread /></section>
+      )}
+    </AssistantRuntimeProvider>
+  );
 }
 
-function IncognitoBanner({ onExit }: { onExit: () => void }) {
-  useIncognitoVersion();
-  const mainThreadId = useAuiState((state) => state.threads.mainThreadId);
-  if (!isIncognitoId(mainThreadId)) return null;
+function IncognitoWhiteboard() {
+  const [board, setBoard] = useState<{ Panel: BoardPanel } | "error" | undefined>(undefined);
+  useEffect(() => {
+    let active = true;
+    void loadWhiteboard().then(
+      (module) => { if (active) setBoard({ Panel: module.default }); },
+      () => { if (active) setBoard("error"); },
+    );
+    return () => { active = false; };
+  }, []);
+  if (!board) return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
+  if (board === "error") return <div className="whiteboard-panel whiteboard-loading" role="status"><ErrorState title="Could not open the whiteboard." detail="Try opening it again." onRetry={() => setBoard(undefined)} /></div>;
   return (
-    <div className="incognito-banner" role="status">
-      <p>Incognito: not saved to your chat history.</p>
-      <button type="button" onClick={onExit}>Exit incognito</button>
+    <div className="board-slot">
+      <WhiteboardErrorBoundary>
+        <board.Panel open threadId="incognito" persistenceKey={undefined}>
+          <Thread board />
+        </board.Panel>
+      </WhiteboardErrorBoundary>
     </div>
   );
 }
 
 function ChatControls({ onNewChat, onIncognito }: { onNewChat: () => void; onIncognito: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
-
   return (
     <header className="chat-controls">
       <SidebarTrigger
@@ -262,7 +259,6 @@ function useSavedRuntimeAdapters() {
     ),
     [aui],
   );
-
   return { history };
 }
 
@@ -271,20 +267,16 @@ function WhiteboardHost({ open }: { open: boolean }) {
   const [recent, setRecent] = useState<string[]>([]);
   const previous = recent.find((id) => id !== threadId);
   const keepPrevious = useAuiState((state) => open && !!previous && state.threads.threadIds.includes(previous));
-
   useEffect(() => {
     setRecent(keepPrevious && previous ? [threadId, previous] : [threadId]);
   }, [threadId, keepPrevious, previous]);
-
   const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
   return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
 }
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
-  useIncognitoVersion();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
-
   useEffect(() => {
     if (!open || board) return;
     let active = true;
@@ -294,7 +286,6 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
     );
     return () => { active = false; };
   }, [aui, threadId, open, board]);
-
   if (!board || board === "error") {
     if (!open) return null;
     return <div className="whiteboard-panel whiteboard-loading" role="status">
@@ -305,7 +296,7 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
     <WhiteboardErrorBoundary>
-      <board.Panel open={open} threadId={threadId} persistenceKey={isIncognitoId(threadId) || isIncognitoId(board.remoteId) ? undefined : `tutor-whiteboard-${board.remoteId}`}>
+      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`}>
         <Thread board />
       </board.Panel>
     </WhiteboardErrorBoundary>

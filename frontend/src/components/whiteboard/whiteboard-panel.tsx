@@ -302,6 +302,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const [dictationSupported, setDictationSupported] = useState(false);
   const sessionRef = useRef<DictationAdapter.Session | null>(null);
   const dictationBaseRef = useRef("");
+  const programmaticRef = useRef(false);
   const endCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
     setDictationSupported(WebSpeechDictationAdapter.isSupported());
@@ -389,6 +390,15 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           event.target.value = "";
         }} />
         <div className="whiteboard-ask-row">
+        <div className="whiteboard-ask-controls whiteboard-ask-controls-left">
+          <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
+            <img src={attachmentIcon} alt="" width={24} height={24} />
+          </button>
+          <button type="button" className="board-whiteboard-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
+            <PencilIcon size={20} aria-hidden="true" />
+            <span>Whiteboard mode</span>
+          </button>
+        </div>
         <div className="whiteboard-ask-input-row">
           {hasSelection && <ScanIcon size={20} aria-hidden="true" className="shrink-0" />}
           <textarea
@@ -401,7 +411,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
               addFiles(Array.from(event.clipboardData.files));
             }}
             value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
+            onChange={(event) => { if (programmaticRef.current) { programmaticRef.current = false; return; } if (listening) dictationBaseRef.current = event.target.value; setPrompt(event.target.value); }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -413,13 +423,6 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           />
         </div>
         <div className="whiteboard-ask-controls">
-          <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
-            <img src={attachmentIcon} alt="" width={24} height={24} />
-          </button>
-          <button type="button" className="board-whiteboard-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
-            <PencilIcon size={20} aria-hidden="true" />
-            <span>Whiteboard mode</span>
-          </button>
         {dictationSupported && !isRunning && !sending && (
           <button type="button" className="board-chat-toggle" aria-label={listening ? "Stop listening" : "Dictate"} aria-pressed={listening} onClick={() => {
             if (listening) {
@@ -439,10 +442,12 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
               session.onSpeech((result) => {
                 if (result.isFinal === false) {
                   const base = dictationBaseRef.current;
+                  programmaticRef.current = true;
                   setPrompt(base ? `${base} ${result.transcript}` : result.transcript);
                 } else {
                   const base = dictationBaseRef.current;
                   dictationBaseRef.current = base ? `${base} ${result.transcript}` : result.transcript;
+                  programmaticRef.current = true;
                   setPrompt(dictationBaseRef.current);
                 }
               });

@@ -1,6 +1,5 @@
 import { createAssistantStream } from "assistant-stream";
 import { clearAppError, reportAppError } from "./app-error";
-import { isIncognitoId } from "./ui-state";
 import {
   createSimpleTitleAdapter,
   type RemoteThreadListAdapter,
@@ -80,37 +79,30 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   }
 
   async initialize(id: string) {
-    if (isIncognitoId(id)) return { remoteId: id };
     return readStoredJson<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>(await request("", "POST", { id }));
   }
 
   async fetch(id: string): Promise<ThreadMetadata> {
-    if (isIncognitoId(id)) return { remoteId: id, title: "New Chat", status: "regular" as const };
     return hydrateThread(await readStoredJson<ThreadMetadata>(await request(`/${id}`)));
   }
 
   async rename(id: string, title: string) {
-    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { title });
   }
 
   async archive(id: string) {
-    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { status: "archived" });
   }
 
   async unarchive(id: string) {
-    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { status: "regular" });
   }
 
   async delete(id: string) {
-    if (isIncognitoId(id)) return;
     await request(`/${id}`, "DELETE");
   }
 
   async generateTitle(id: string, messages: TitleMessages) {
-    if (isIncognitoId(id)) return createAssistantStream((controller) => controller.appendText("")); 
     const title = (await titleGenerator.generateTitle(messages)).slice(0, 300);
     await request(`/${id}`, "PATCH", { title, title_if_empty: true });
     return createAssistantStream((controller) => controller.appendText(title));
@@ -125,7 +117,7 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
 
   async load(): Promise<History> {
     const id = this.getThreadId();
-    if (!id || isIncognitoId(id)) return { messages: [] };
+    if (!id) return { messages: [] };
     const history = await readStoredJson<History>(await request(`/${id}/history`));
     return {
       ...history,
@@ -167,7 +159,6 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
   private async change(body: object) {
     // The first append can run before the remote ID has propagated to the view.
     const id = this.getThreadId() ?? await this.initialize();
-    if (isIncognitoId(id)) return;
     await request(`/${id}/history`, "PATCH", body);
   }
 }

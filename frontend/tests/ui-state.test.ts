@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getWhiteboardOpen, isIncognitoId, markIncognito, setWhiteboardOpen } from "../src/lib/ui-state";
+import { getWhiteboardOpen, setWhiteboardOpen, getIncognito, setIncognito } from "../src/lib/ui-state";
 
 describe("ui-state", () => {
   it("toggles whiteboard flag", () => {
@@ -9,10 +9,12 @@ describe("ui-state", () => {
     expect(getWhiteboardOpen()).toBe(false);
   });
 
-  it("marks incognito ids individually", () => {
-    markIncognito("thread-incognito");
-    expect(isIncognitoId("thread-incognito")).toBe(true);
-    expect(isIncognitoId("thread-regular")).toBe(false);
-    expect(isIncognitoId(undefined)).toBe(false);
+  it("toggles incognito flag", () => {
+    setIncognito(false);
+    expect(getIncognito()).toBe(false);
+    setIncognito(true);
+    expect(getIncognito()).toBe(true);
+    setIncognito(false);
+    expect(getIncognito()).toBe(false);
   });
 });

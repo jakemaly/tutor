@@ -25,7 +25,7 @@ function installFetch() {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === "/api/session") return new Response(null, { status: 204 });
-    if (url === "/api/threads") return Response.json({ threads: [] });
+    if (url === "/api/threads") return Response.json({ threads: [{ remoteId: "11111111-1111-4111-8111-111111111111", title: "Saved chat", status: "regular", lastMessageAt: "2026-12-31T00:00:00Z" }] });
     return new Response("{}", { status: 200 });
   }));
 }
@@ -64,6 +64,26 @@ describe("mic", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
     expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
     expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0);
+  });
+
+  it("sidebar New chat stops dictation", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
+  });
+
+  it("selecting a saved chat stops dictation", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Saved chat" }));
+    await waitFor(() => expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
   });
 
   it("Whiteboard toggle stops dictation", async () => {
