@@ -172,6 +172,7 @@ export default function App() {
 }
 
 function IncognitoView() {
+  const [draftKey] = useState(() => `incognito-${crypto.randomUUID()}`);
   const whiteboardOpen = useWhiteboardOpen();
   const runtime = useDataStreamRuntime({
     api: "/api/chat",
@@ -193,7 +194,7 @@ function IncognitoView() {
   return (
     <AssistantRuntimeProvider runtime={runtime} config={useMemo(() => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }), [])}>
       {whiteboardOpen ? (
-        <IncognitoWhiteboard />
+        <IncognitoWhiteboard draftKey={draftKey} />
       ) : (
         <section className="chat-panel" aria-label="Chat"><Thread /></section>
       )}
@@ -201,7 +202,7 @@ function IncognitoView() {
   );
 }
 
-function IncognitoWhiteboard() {
+function IncognitoWhiteboard({ draftKey }: { draftKey: string }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const [board, setBoard] = useState<{ Panel: BoardPanel } | "error" | undefined>(undefined);
   useEffect(() => {
@@ -217,7 +218,7 @@ function IncognitoWhiteboard() {
   return (
     <div className="board-slot">
       <WhiteboardErrorBoundary>
-        <board.Panel open threadId={threadId} persistenceKey={undefined}>
+        <board.Panel open threadId={threadId} persistenceKey={undefined} draftKey={draftKey}>
           <Thread board />
         </board.Panel>
       </WhiteboardErrorBoundary>

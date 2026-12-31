@@ -49,6 +49,7 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
+import { draftStore } from "@/lib/whiteboard-draft";
 import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
 import { attachmentAdapter, MAX_FILE_SIZE, uploadAttachment } from "@/lib/attachments";
 import { useDailyLimitReached } from "@/lib/chat-limits";
@@ -203,7 +204,7 @@ const COMPONENTS: TLComponents = {
 
 const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey, open = true, children }: { children?: ReactNode; threadId: string; persistenceKey: string | undefined; open?: boolean }) {
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true, draftKey, children }: { children?: ReactNode; threadId: string; persistenceKey: string | undefined; open?: boolean; draftKey?: string }) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [asked, setAsked] = useState(false);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
@@ -255,7 +256,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
         />
       </div>
       {open && editor && !legacyOpen && (
-        <AskBar editor={editor} threadId={threadId} asked={asked} onSent={() => setAsked(true)}>
+        <AskBar editor={editor} threadId={threadId} draftKey={draftKey ?? threadId} asked={asked} onSent={() => setAsked(true)}>
           {children}
         </AskBar>
       )}
@@ -277,17 +278,16 @@ function DraftFile({ file }: { file: File }) {
   </a>;
 }
 
-const draftStore = new Map<string, { prompt: string; files: File[] }>();
-
-function AskBar({ editor, threadId, asked, onSent, children }: {
+function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   editor: Editor;
   threadId: string;
+  draftKey: string;
   asked: boolean;
   onSent: () => void;
   children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [files, setFiles] = useState<File[]>(() => draftStore.get(threadId)?.files ?? []);
+  const [files, setFiles] = useState<File[]>(() => draftStore.get(draftKey)?.files ?? []);
   const picker = useRef<HTMLInputElement>(null);
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -296,8 +296,8 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
-  const [prompt, setPrompt] = useState(() => draftStore.get(threadId)?.prompt ?? "");
-  useEffect(() => { draftStore.set(threadId, { prompt, files }); }, [threadId, prompt, files]);
+  const [prompt, setPrompt] = useState(() => draftStore.get(draftKey)?.prompt ?? "");
+  useEffect(() => { draftStore.set(draftKey, { prompt, files }); }, [draftKey, prompt, files]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const whiteboardOpen = useWhiteboardOpen();

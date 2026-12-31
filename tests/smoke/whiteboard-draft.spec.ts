@@ -28,5 +28,5 @@ test("unsent whiteboard question and attachment survive hiding the board", async
   await expect(page.getByRole("textbox", { name: "Ask about the whiteboard" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Ask about the whiteboard" })).toHaveValue("unsent whiteboard question");
   await page.getByRole("button", { name: "Incognito" }).click();
-  await expect(page.getByRole("textbox", { name: "Ask about the whiteboard" })).toHaveValue("incognito draft");
+  await expect(page.getByRole("textbox", { name: "Ask about the whiteboard" })).toHaveValue("");
 });
