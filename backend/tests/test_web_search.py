@@ -15,6 +15,7 @@ from app.tools import make_web_search
 def invoke(limits, respond=None, max_calls=1, max_results=5, api_key="test-key"):
     calls = []
     if respond is None:
+
         def respond(request):
             calls.append(request)
             return httpx.Response(
@@ -108,9 +109,11 @@ def test_per_answer_cap_one():
     graph.add_edge(START, "tools")
     graph.add_edge("tools", END)
     seen = []
+
     def counting(request):
         seen.append(request)
         return httpx.Response(200, json={"results": []})
+
     token = search_owner.set("guest-1")
     try:
         with patch(
