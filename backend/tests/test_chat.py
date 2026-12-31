@@ -639,6 +639,46 @@ def test_vercel_rejects_invalid_model_configuration(monkeypatch, model_name, key
         create_chat_model(configured_settings(llm_model=model_name, llm_api_key=key))
 
 
+@pytest.mark.parametrize(
+    "llm_base_url",
+    ["https://openrouter.ai/api/v1", "https://openrouter.ai"],
+)
+def test_vercel_accepts_openrouter_model(monkeypatch, llm_base_url):
+    monkeypatch.setenv("VERCEL", "1")
+    create_chat_model(
+        configured_settings(llm_base_url=llm_base_url, llm_model="some-model", llm_api_key="key")
+    )
+
+
+@pytest.mark.parametrize(
+    "llm_base_url",
+    [
+        "https://openrouter.ai.example.com/v1",
+        "https://example.com/openrouter.ai",
+        "http://openrouter.ai/api/v1",
+        "https://www.openrouter.ai/api/v1",
+    ],
+)
+def test_vercel_rejects_lookalike_openrouter_url(monkeypatch, llm_base_url):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValueError):
+        create_chat_model(
+            configured_settings(
+                llm_base_url=llm_base_url, llm_model="some-model", llm_api_key="key"
+            )
+        )
+
+
+def test_vercel_rejects_openrouter_without_key(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValueError):
+        create_chat_model(
+            configured_settings(
+                llm_base_url="https://openrouter.ai/api/v1", llm_model="some-model", llm_api_key=" "
+            )
+        )
+
+
 def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
     """The first configured chat builds the graph; later requests reuse it."""
     model = FakeListChatModel(responses=["First answer", "Second answer"])
