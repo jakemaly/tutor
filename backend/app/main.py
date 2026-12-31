@@ -69,7 +69,7 @@ from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
-from app.search_limits import make_search_limits, search_owner
+from app.search_limits import search_owner
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
 from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
@@ -804,11 +804,7 @@ def create_app(
         artifacts = UnavailableArtifacts()
     artifacts = OwnedArtifacts(artifacts)
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
-    graph = (
-        create_graph(model, app_settings, artifacts, make_search_limits(app_settings))
-        if model is not None
-        else None
-    )
+    graph = create_graph(model, app_settings, artifacts) if model is not None else None
 
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
@@ -1078,9 +1074,7 @@ def create_app(
                         ),
                     )
                 chat_model = create_chat_model(app_settings)
-                selected_graph = create_graph(
-                    chat_model, app_settings, artifacts, make_search_limits(app_settings)
-                )
+                selected_graph = create_graph(chat_model, app_settings, artifacts)
                 app.state.graph = selected_graph
                 app.state.model = chat_model
             except ValueError:

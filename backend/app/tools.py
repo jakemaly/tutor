@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 from typing import Annotated
 from urllib.parse import urlparse
 
@@ -9,6 +10,8 @@ from langchain_core.tools import InjectedToolCallId, ToolException, tool
 from langgraph.prebuilt import InjectedState
 
 from app.search_limits import SearchLimits, SearchUnavailable, search_owner
+
+logger = logging.getLogger(__name__)
 
 MAX_SNIPPET_CHARS = 1000
 SEARCH_URL = "https://api.parallel.ai/v1/search"
@@ -52,7 +55,8 @@ def make_web_search(
             raise ToolException("Provide a non-empty search query.")
         try:
             allowed = await asyncio.to_thread(limits.count, search_owner.get())
-        except (SearchUnavailable, Exception):
+        except SearchUnavailable as error:
+            logger.warning("Web search unavailable (%s)", type(error).__name__)
             return (
                 "Web search is unavailable. Answer without searching.",
                 None,
