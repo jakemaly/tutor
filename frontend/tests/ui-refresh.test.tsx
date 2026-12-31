@@ -24,7 +24,7 @@ describe("thread date groups", () => {
     expect(threadDateGroupLabel(new Date(2026, 11, 24, 9), now)).toBe("Previous 7 days");
     expect(threadDateGroupLabel(new Date(2026, 11, 23, 9), now)).toBe("Older");
     expect(threadDateGroupLabel(new Date(2026, 0, 1, 9), now)).toBe("Older");
-    expect(threadDateGroupLabel(undefined, now)).toBe("Older");
+    expect(threadDateGroupLabel(undefined, now)).toBe("Today");
   });
 });
 

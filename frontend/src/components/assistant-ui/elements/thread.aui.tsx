@@ -279,6 +279,16 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
         <div className="aui-composer-row">
+          <ComposerPrimitive.AddAttachment asChild>
+            <TooltipIconButton
+              tooltip="Attach a PDF or image"
+              aria-label="Attach a PDF or image"
+              className="aui-composer-attachment"
+              side="top"
+            >
+              <img src={attachmentIcon} alt="" width={24} height={24} />
+            </TooltipIconButton>
+          </ComposerPrimitive.AddAttachment>
           <ComposerPrimitive.Input
             ref={inputRef}
             placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
@@ -355,16 +365,6 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
 
   return (
     <div className="aui-composer-actions">
-      <ComposerPrimitive.AddAttachment asChild>
-        <TooltipIconButton
-          tooltip="Attach a PDF or image"
-          aria-label="Attach a PDF or image"
-          className="aui-composer-attachment"
-          side="top"
-        >
-          <img src={attachmentIcon} alt="" width={24} height={24} />
-        </TooltipIconButton>
-      </ComposerPrimitive.AddAttachment>
       <div className="aui-composer-submit">
         <AuiIf
           condition={(s) =>

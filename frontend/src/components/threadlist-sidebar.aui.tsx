@@ -21,6 +21,7 @@ export function ThreadListSidebar({
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton
+                className="bg-transparent"
                 render={<a href="/" aria-label="Tutor home" />}
               >
                 <img

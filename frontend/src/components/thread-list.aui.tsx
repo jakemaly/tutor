@@ -90,7 +90,7 @@ export const ThreadListSearch = forwardRef<
         onChange={(event) => onValueChange(event.target.value)}
         aria-label="Search chats"
         placeholder="Search chats"
-        className={cn("h-8 ps-8 text-sm", className)}
+        className={cn("h-8 border-0 bg-muted/50 ps-8 text-sm shadow-none focus-visible:ring-0 hover:bg-muted", className)}
         {...props}
       />
     </div>
@@ -168,9 +168,9 @@ export type ThreadListGroup = { label: string; indices: number[] };
 
 /**
  * Filters the thread list by title and buckets the matches by last activity
- * (Today, Yesterday, Previous 7 days, Older). `groups` is null when no thread carries a date
- * or while the local day start is unknown during server render and hydration,
- * in which case `filteredIndices` keeps the runtime order.
+ * (Today, Yesterday, Previous 7 days, Older). `groups` is null while the local day start
+ * is unknown during server render and hydration, in which case `filteredIndices`
+ * keeps the runtime order.
  */
 const useThreadListGroups = (searchQuery = "") => {
   const threadIds = useAuiState((s) => s.threads.threadIds);
@@ -192,10 +192,7 @@ const useThreadListGroups = (searchQuery = "") => {
             .includes(query),
       )
       .map(({ index }) => index);
-    if (
-      startOfToday === undefined ||
-      !filteredIndices.some((index) => dates[index])
-    ) {
+    if (startOfToday === undefined) {
       return { threadIds, filteredIndices, groups: null };
     }
 

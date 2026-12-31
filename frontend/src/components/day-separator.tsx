@@ -21,11 +21,17 @@ export function MessageDaySeparator() {
     let separators = daySeparators.get(messages);
     if (!separators) {
       separators = new Set<string>();
+      const now = new Date();
       let previousDay: string | undefined;
       for (const message of messages) {
         if (message.role === "system") continue;
         const day = dayFormat.format(message.createdAt);
-        if (day !== previousDay) separators.add(message.id);
+        const isToday =
+          message.createdAt.getFullYear() === now.getFullYear() &&
+          message.createdAt.getMonth() === now.getMonth() &&
+          message.createdAt.getDate() === now.getDate();
+        if (previousDay !== undefined && day !== previousDay) separators.add(message.id);
+        else if (previousDay === undefined && !isToday) separators.add(message.id);
         previousDay = day;
       }
       daySeparators.set(messages, separators);

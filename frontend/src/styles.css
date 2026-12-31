@@ -244,6 +244,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .aui-composer-input {
   width: 100%;
   max-height: min(160px, 24dvh);
+  padding-block: 9px;
   resize: none;
   outline: none;
   field-sizing: content;
@@ -259,9 +260,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .aui-composer-actions { gap: 4px; }
 .aui-composer-submit { gap: 8px; }
 .aui-composer-attachment {
-  width: 36px;
-  height: 36px;
-  margin-inline-start: -6px;
+  width: 40px;
+  height: 40px;
 }
 
 .aui-composer-send,

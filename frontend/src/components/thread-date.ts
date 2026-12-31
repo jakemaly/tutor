@@ -1,5 +1,5 @@
 export const threadDateGroupLabel = (date: Date | undefined, now: Date): string => {
-  if (!date) return "Older";
+  if (!date) return "Today";
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   if (date.getTime() >= startOfToday) return "Today";
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
