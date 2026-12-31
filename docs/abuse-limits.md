@@ -5,6 +5,7 @@ Each new generation in `POST /api/chat` is admitted through a shared Postgres (N
 ## Rules
 
 - `CHAT_DAILY_LIMIT` (default 250) admitted replies per guest per UTC day, including Regenerate.
+- Web search uses the Parallel Search API (`mode: fast`, `PARALLEL_API_KEY` unset disables it). At most one search per answer. Searches are counted before the request, so failed requests count. Per guest: `WEB_PER_GUEST_DAILY_LIMIT` (default 20) per UTC day; app-wide: `WEB_GLOBAL_DAILY_LIMIT` (default 150) per UTC day. If the counter store is unavailable, or on Vercel without `DATABASE_URL`, the tutor answers without searching.
 - One active generation per guest, and at most `CHAT_MAX_CONCURRENT` (default 20) across all instances.
 - Requests rejected before admission (oversized, invalid, unconfigured model) use no allowance; input rejected right after admission is discarded and does not count either.
 - A completed turn replays without another model call. An interrupted turn can reuse its admission for up to three attempts.
@@ -45,7 +46,7 @@ The frontend calls `/api/session` before chat, supplies the assistant message ID
 
 ## Database roles
 
-Apply `backend/migrations/*.sql` in order as the database owner. Migration `002` creates the `tutor_runtime` group role, which can read and write `tutor_threads` and `chat_admissions` but cannot create or alter schema objects. Create a login user for the app in Neon and grant it the role:
+Apply `backend/migrations/*.sql` in order as the database owner. Migration `002` creates the `tutor_runtime` group role, which can read and write `tutor_threads`, `chat_admissions` and `web_search_counts` but cannot create or alter schema objects. Create a login user for the app in Neon and grant it the role:
 
 ```sql
 CREATE ROLE tutor_app LOGIN PASSWORD '…';

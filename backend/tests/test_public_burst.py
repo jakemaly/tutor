@@ -57,7 +57,7 @@ def test_public_burst_across_instances():
             azure_storage_account_url=None,
             azure_storage_container=None,
             azure_storage_sas=None,
-            searxng_url="",
+            parallel_api_key=None,
         )
         apps = [create_app(settings, model=model) for _ in range(2)]
         clients = [

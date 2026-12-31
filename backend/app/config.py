@@ -19,10 +19,12 @@ class Settings(BaseSettings):
     llm_model: str | None = None  # Provider's model or deployment name.
     llm_api_key: SecretStr | None = None  # Optional when the endpoint needs no auth.
 
-    searxng_url: str = ""  #
-    web_search_max_results: int = 5  #
+    parallel_api_key: SecretStr | None = None
+    web_search_max_results: int = 5
     web_tool_timeout_s: float = 10.0
-    web_max_calls_per_answer: int = 3
+    web_max_calls_per_answer: int = 1
+    web_per_guest_daily_limit: int = Field(default=20, ge=1)
+    web_global_daily_limit: int = Field(default=150, ge=1)
 
     database_url: SecretStr | None = None
     azure_storage_account_url: str | None = None

@@ -875,7 +875,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
         http_async_client=http_client,
     )
     client = guest_client(
-        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
+        create_app(settings=configured_settings(parallel_api_key="test-key"), model=model)
     )
     response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
@@ -1400,7 +1400,8 @@ def test_search_prompt_and_skill_allow_automatic_search() -> None:
 
     assert "web-search" in SKILLS
     assert "call web_search before answering" in WEB_SEARCH_PROMPT
-    assert "up to three searches" in WEB_SEARCH_PROMPT
+    assert "Search only once" in WEB_SEARCH_PROMPT
+    assert "second or third" in WEB_SEARCH_PROMPT
 
 
 def test_expired_historical_attachment_does_not_block_new_text():

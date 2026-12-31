@@ -1,0 +1,153 @@
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import httpx
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
+
+from app.search_limits import MemorySearchLimits, UnavailableSearchLimits, search_owner
+from app.tools import make_web_search
+
+
+def invoke(limits, respond=None, max_calls=1, max_results=5, api_key="test-key"):
+    calls = []
+    if respond is None:
+        def respond(request):
+            calls.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "search_id": "s1",
+                    "results": [
+                        {
+                            "url": "https://example.com/page",
+                            "title": "Example",
+                            "publish_date": "2026-01-02",
+                            "excerpts": ["hello", "world"],
+                        }
+                    ],
+                    "session_id": "sess",
+                    "warnings": None,
+                },
+            )
+    else:
+        def counting(request):
+            calls.append(request)
+            return respond(request)
+        respond = counting
+    client = httpx.AsyncClient
+    graph = StateGraph(MessagesState)
+    graph.add_node(
+        "tools",
+        ToolNode(
+            [make_web_search(api_key, limits, max_calls=max_calls, max_results=max_results)]
+        ),
+    )
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    token = search_owner.set("guest-1")
+    try:
+        with patch(
+            "app.tools.httpx.AsyncClient",
+            side_effect=lambda **kw: client(transport=httpx.MockTransport(respond)),
+        ):
+            asyncio.run(
+                graph.compile().ainvoke(
+                    {
+                        "messages": [
+                            HumanMessage("hi"),
+                            AIMessage(
+                                "",
+                                tool_calls=[
+                                    {
+                                        "name": "web_search",
+                                        "args": {"query": "test"},
+                                        "id": "1",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            ),
+                        ]
+                    }
+                )
+            )
+    finally:
+        search_owner.reset(token)
+    return calls
+
+
+def test_request_body_and_header():
+    calls = invoke(MemorySearchLimits())
+    assert len(calls) == 1
+    assert calls[0].headers["x-api-key"] == "test-key"
+    assert json.loads(calls[0].content) == {
+        "objective": "test",
+        "search_queries": ["test"],
+        "mode": "fast",
+        "max_chars_total": 5000,
+        "advanced_settings": {"max_results": 5},
+    }
+
+
+def test_per_answer_cap_one():
+    client = httpx.AsyncClient
+    graph = StateGraph(MessagesState)
+    graph.add_node("tools", ToolNode([make_web_search("k", MemorySearchLimits(), max_calls=1)]))
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    seen = []
+    def counting(request):
+        seen.append(request)
+        return httpx.Response(200, json={"results": []})
+    token = search_owner.set("guest-1")
+    try:
+        with patch(
+            "app.tools.httpx.AsyncClient",
+            side_effect=lambda **kw: client(transport=httpx.MockTransport(counting)),
+        ):
+            asyncio.run(
+                graph.compile().ainvoke(
+                    {
+                        "messages": [
+                            HumanMessage("hi"),
+                            AIMessage(
+                                "",
+                                tool_calls=[
+                                    {
+                                        "name": "web_search",
+                                        "args": {"query": str(i)},
+                                        "id": str(i),
+                                        "type": "tool_call",
+                                    }
+                                    for i in range(3)
+                                ],
+                            ),
+                        ]
+                    }
+                )
+            )
+    finally:
+        search_owner.reset(token)
+    assert len(seen) == 1
+
+
+def test_failed_request_counts_and_limits():
+    limits = MemorySearchLimits(per_guest=1, global_limit=1)
+    assert limits.count("g") is True
+    assert limits.count("g") is False
+    assert limits.count("other") is False
+
+
+def test_unavailable_store_no_request():
+    assert invoke(UnavailableSearchLimits()) == []
+
+
+def test_day_rollover():
+    limits = MemorySearchLimits(per_guest=1, global_limit=10)
+    assert limits.count("g") is True
+    assert limits.count("g") is False
+    limits._day = datetime.now(UTC).date() - timedelta(days=1)
+    assert limits.count("g") is True

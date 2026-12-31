@@ -12,6 +12,7 @@ from openai import APIError
 from app.artifacts import ArtifactBackend, ArtifactStore
 from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
+from app.search_limits import SearchLimits, make_search_limits
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
 from app.study_elements import (
@@ -64,9 +65,7 @@ WEB_SEARCH_PROMPT = """
 You have a web_search tool. When the student's math question depends on recent or current
 information, call web_search before answering. Do not add years to your queries, because your
 memory of the current date may be out of date; use the dates in the results instead.
-Search once. If the results look old, lack dates, or do not clearly answer the
-question, search again with a different query (for example add "site:" with the
-official website), up to three searches in total, then write your answer. When
+Search only once. Do not search a second or third time. When
 sources disagree, prefer the newest dated official source. Cite each web-derived
 sentence with the exact marker [[web:ID]] at the end of the sentence, using only ids
 returned by the tool. Never invent ids or URLs. Do not write a "Sources" section or
@@ -82,6 +81,7 @@ def create_graph(
     model: BaseChatModel,
     settings: Settings | None = None,
     artifacts: ArtifactBackend | None = None,
+    web_limits: SearchLimits | None = None,
 ):
     artifacts = artifacts if artifacts is not None else ArtifactStore()
     tools = [
@@ -92,11 +92,13 @@ def create_graph(
         make_present_html_preview(),
     ]
     system_prompt = BASE_SYSTEM_PROMPT
-    if settings is not None and settings.searxng_url:
+    if settings is not None and settings.parallel_api_key:
+        limits = web_limits if web_limits is not None else make_search_limits(settings)
         tools.insert(
             0,
             make_web_search(
-                settings.searxng_url,
+                settings.parallel_api_key.get_secret_value(),
+                limits,
                 timeout=settings.web_tool_timeout_s,
                 max_results=settings.web_search_max_results,
                 max_calls=settings.web_max_calls_per_answer,
