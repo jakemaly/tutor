@@ -1,6 +1,8 @@
 """Small, provider-independent LangGraph chat graph."""
 
 # LangChain supplies the provider-neutral model and messages; LangGraph defines the workflow.
+import logging
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
@@ -23,6 +25,8 @@ from app.study_elements import (
 from app.tools import make_web_search
 from app.tutor_prompt import END_TOKEN
 from app.tutor_prompt import SYSTEM_PROMPT as TUTOR_SYSTEM_PROMPT
+
+logger = logging.getLogger(__name__)
 
 SKILLS = discover_skills()
 SYSTEM_PROMPT = (
@@ -142,6 +146,11 @@ def create_graph(
                             response.response_metadata.get("finish_reason") if response else None
                         )
                         if reason not in {"stop", "tool_calls", "function_call"}:
+                            logger.warning(
+                                "Unexpected finish_reason %s for model %s",
+                                reason,
+                                model.model_name,
+                            )
                             raise IncompleteModelStream(reason)
                     if response is not None:
                         generation_usage(observation, response.usage_metadata)

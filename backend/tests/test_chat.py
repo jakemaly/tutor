@@ -4,6 +4,7 @@
 import asyncio
 import io
 import json
+import logging
 import runpy
 from hashlib import sha256
 from pathlib import Path
@@ -1250,6 +1251,57 @@ def test_stream_terminal_state(finish, has_error):
     assert "Partial answer." in response.text
     assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
     assert len(requests) == 1
+
+
+def test_rejected_finish_reason_is_logged(caplog):
+    def event(delta, reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    events = [
+        event({"role": "assistant"}),
+        event({"content": "Partial answer."}),
+        event({}, "length"),
+        "data: [DONE]\n\n",
+    ]
+
+    def respond(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
+        )
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="fixture",
+        streaming=True,
+        http_async_client=transport,
+        max_retries=0,
+    )
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    with caplog.at_level(logging.WARNING, logger="app.graph"):
+        response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
+    asyncio.run(transport.aclose())
+    assert any(line.startswith("3:") for line in response.text.splitlines())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.graph" and record.levelno >= logging.WARNING
+    ]
+    assert any("length" in message and "test-model" in message for message in warnings)
+    assert all("Partial answer." not in message for message in warnings)
 
 
 @pytest.mark.parametrize("after_delta", [False, True])
