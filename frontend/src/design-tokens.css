@@ -1,57 +1,25 @@
-@font-face {
-  font-family: "Alike";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/Alike-Regular.ttf") format("truetype");
-}
-
-@font-face {
-  font-family: "Inter";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("/fonts/InterVariable.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Inter";
-  font-style: italic;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
-}
-
 :root {
   color-scheme: light;
 
-  --color-surface-base: #ffffff;
-  --color-surface-student: #f2f5f4;
-  --color-surface-code: #f5f7f6;
-  --color-surface-hover: #f5f8f7;
-  --color-surface-accent-hover: #f2f7f6;
-  --color-text-primary: #182b29;
-  --color-text-secondary: #526663;
-  --color-text-accent-hover: #174c47;
-  --color-border-default: #cbd8d5;
-  --color-border-subtle: #dce5e3;
-  --color-border-accent-hover: #aecbc5;
-  --color-action-accent: #1c5b54;
-  --color-action-neutral: #d4dfdc;
-  --color-action-neutral-hover: #c3d2ce;
-  --color-focus: #1c5b54;
-  --color-brand-teal: #1c5b54;
-  --color-brand-coral: #ff5a3c;
+  --color-surface-base: #f6f6f4;
+  --color-surface-student: #eaeae6;
+  --color-surface-hover: #e8e8e5;
+  --color-text-primary: #1a1a1a;
+  --color-text-secondary: #565656;
+  --color-border-default: #d4d4d0;
+  --color-border-subtle: #deded9;
+  --color-action-accent: #1a1a1a;
+  --color-action-neutral: #d9d9d5;
+  --color-focus: #1a1a1a;
   --color-feedback-error-surface: #fff7f4;
   --color-feedback-error-border: #ead2cc;
   --color-feedback-error-text: #783d31;
 
-  --font-display: "Alike", Georgia, "Times New Roman", serif;
-  --font-ui: "Inter", system-ui, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --font-ui: "Geist Variable", system-ui, sans-serif;
+  --font-mono-stack: "Geist Mono Variable", ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 
-  --type-size-display: 2.75rem;
-  --type-size-message: 1rem;
+  --type-size-display: 1.75rem;
+  --type-size-message: 0.9375rem;
   --type-size-control: 0.875rem;
   --type-size-meta: 0.75rem;
   --type-line-display: 1.2;
@@ -60,26 +28,34 @@
   --type-line-control: 1.42857;
   --type-line-meta: 1.33333;
 
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-12: 48px;
-
-  --radius-prompt: 12px;
-  --radius-control: 12px;
-  --radius-new-chat: 12px;
-  --radius-student: 16px;
-  --radius-composer: 16px;
+  --radius-control: 8px;
+  --radius-new-chat: 8px;
+  --radius-student: 12px;
+  --radius-composer: 12px;
   --radius-full: 999px;
   --radius-code: 10px;
-  --radius-error: 12px;
+  --radius-error: 8px;
 
-  --layout-content-width: 760px;
-  --layout-composer-height: 96px;
+  --layout-content-width: 700px;
   --layout-student-message-max: 410px;
+}
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --color-surface-base: #171717;
+    --color-surface-student: #242424;
+    --color-surface-hover: #262626;
+    --color-text-primary: #f5f5f4;
+    --color-text-secondary: #a8a8a3;
+    --color-border-default: #3a3a38;
+    --color-border-subtle: #333331;
+    --color-action-accent: #f5f5f4;
+    --color-action-neutral: #2e2e2c;
+    --color-focus: #f5f5f4;
+    --color-feedback-error-surface: #2b1a16;
+    --color-feedback-error-border: #6b3a30;
+    --color-feedback-error-text: #ffb4a2;
+  }
 }

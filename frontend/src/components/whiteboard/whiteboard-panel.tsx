@@ -236,6 +236,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
       <div className="whiteboard-canvas">
         <Tldraw
           key={legacyOpen ? "legacy" : persistenceKey}
+          colorScheme="system"
           persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
           licenseKey={LICENSE_KEY}
           components={COMPONENTS}

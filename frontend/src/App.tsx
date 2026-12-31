@@ -150,9 +150,11 @@ function ChatControls({ onNewChat, whiteboardOpen, onSelectWorkspace }: { onNewC
         <button type="button" aria-pressed={!whiteboardOpen} onClick={() => onSelectWorkspace(false)}>Chat</button>
         <button type="button" aria-pressed={whiteboardOpen} onClick={() => onSelectWorkspace(true)}>Whiteboard</button>
       </div>
-      <button className="new-chat-button" type="button" onClick={onNewChat}>
-        <PlusIcon aria-hidden="true" className="size-4" /> New chat
-      </button>
+      {!open && (
+        <button className="new-chat-button" type="button" onClick={onNewChat}>
+          <PlusIcon aria-hidden="true" className="size-4" /> New chat
+        </button>
+      )}
     </header>
   );
 }

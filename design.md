@@ -23,11 +23,11 @@ Use plain, respectful language and adult visual tone. Make keyboard use, visible
 
 Credibility comes from transparent tutoring behavior and calibrated claims, not a lab coat, avatar, authority badge, or polished gradients. A compact “How I tutor” explanation can set expectations: the tutor will look at the student’s reasoning and begin with a small hint. Show course sources when the tutor uses them, state uncertainty where it matters, and make it easy to ask for a check or a more direct explanation.
 
-Keep the basic chatbot hierarchy because students already know how to read it: student contribution on the right, tutor response on the left, composer at the bottom. Differentiate through the tutor’s response structure and visual language. Alike is reserved for the welcoming home heading. Controls and conversation text use the bundled Inter family across platforms. The distinction adds warmth without making technical explanations harder to scan.
+Keep the basic chatbot hierarchy because students already know how to read it: student contribution on the right, tutor response on the left, composer at the bottom. Differentiate through the tutor’s response structure and visual language. Controls, conversation text and the home heading use the self-hosted Geist family.
 
 ### 3. Value beyond a general chatbot
 
-The home screen offers four ways to begin. Students can check their reasoning, make a study plan, explore a concept step by step, or ask for a quiz. Each suggestion fills the composer so the student can add a topic or context before sending it.
+The home screen shows only the heading and composer; follow-up suggestions appear under tutor replies.
 
 Useful product-specific controls to explore:
 
@@ -54,121 +54,22 @@ These are design hypotheses, not claims that a palette or font improves learning
 
 [Design tokens](frontend/src/design-tokens.css) define the shared typography, colors, spacing, radii and layout. Keep values there so chat, tools and generated content use the same scale.
 
-Use Alike for the welcome heading, Inter for controls and conversation text, and monospace for code. Preserve the fonts needed to typeset math and draw on the canvas. The app self-hosts Alike and [Inter](https://github.com/rsms/inter/releases/tag/v4.1) in accordance with the licenses [below](#third-party-font-license) and [in the font directory](frontend/public/fonts/Inter-OFL.txt).
+Use Geist for text and Geist Mono for code. Preserve the fonts needed to typeset math and draw on the canvas. The app self-hosts both via the `@fontsource-variable` packages.
 
-Use neutral surfaces and reserve accent color for actions, focus and selection. Pair feedback colors with text or symbols. Keep the message column comfortable to read and the composer anchored below the active thread.
+Use neutral grayscale surfaces for chrome in both light and dark mode, following the system `prefers-color-scheme` with no manual toggle. Reserve colour for errors, user content, code highlighting and the logo. Pair feedback colours with text or symbols. Keep the message column comfortable to read and the composer anchored below the active thread.
 
 ## Distinctive visual constants
 
-1. **Editorial welcome, familiar conversation.** A single Alike heading gives the entry point its own voice; the chat remains a recognizable assistant-ui conversation.
-2. **TMI color used as punctuation.** The teal/coral mark may appear as a small brand signifier or focus accent. Most of the interface stays neutral so the student’s work and the tutor’s reasoning remain the visual focus.
+1. **Familiar conversation.** The chat remains a recognizable assistant-ui conversation.
+2. **Neutral chrome.** Most of the interface stays grayscale so the student’s work and the tutor’s reasoning remain the visual focus.
 3. **Visible learning handoff.** Small labels such as `Hint 1` and `Your turn` can make the tutor’s move legible without turning the thread into a game or progress dashboard.
 4. **Work-linked generative UI.** A graph or annotation belongs beside the exact reasoning step it explains, with a text equivalent and a way to collapse it.
 
-Only the first two are visual styling decisions in the current baseline. The handoff and generated work artifacts are interaction patterns to prototype next; the current app does not yet implement them.
+The handoff and generated work artifacts are interaction patterns to prototype next; the current app does not yet implement them.
 
 ## Screen behavior
 
-The home screen centers the heading, composer, and suggestions within the available space. The desktop sidebar opens by default, with the TMI logo as part of its home link at the top left. The conversation list toggle sits at the top left of the chat area, and New chat sits at the top right. On phones, the toggle opens the conversation list in a drawer. Once a student sends a message, the composer moves to the bottom of the conversation.
+The home screen centers the heading and composer within the available space. The sidebar starts closed and opens from the toggle at the top left of the chat area; the header shows a New chat button only while the sidebar is closed. On phones, the toggle opens the conversation list in a drawer. Once a student sends a message, the composer moves to the bottom of the conversation.
 
 Whiteboard opens across the workspace with a floating question field. Replies expand above the bottom composer. Attachments have their own preview row, and the canvas stays full width. The browser stores drawings by conversation. The composer’s plus button accepts a PDF or image. Image thumbnails open a larger preview. The send button gives way to a stop button while the tutor is replying.
 
-## Third-party font license
-
-The Alike font is copyright 2009 The Alike Project Authors (https://github.com/cyrealtype/Alike), with Reserved Font Names “Alike” and “Alike Angular.” The following is the full license text distributed with the font.
-
-```text
-Copyright 2009 The Alike Project Authors (https://github.com/cyrealtype/Alike) with Reserved Font Name "Alike" and "Alike Angular".
-
-This Font Software is licensed under the SIL Open Font License, Version 1.1.
-This license is copied below, and is also available with a FAQ at:
-https://scripts.sil.org/OFL
-
-
------------------------------------------------------------
-SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
------------------------------------------------------------
-
-PREAMBLE
-The goals of the Open Font License (OFL) are to stimulate worldwide
-development of collaborative font projects, to support the font creation
-efforts of academic and linguistic communities, and to provide a free and
-open framework in which fonts may be shared and improved in partnership
-with others.
-
-The OFL allows the licensed fonts to be used, studied, modified and
-redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded,
-redistributed and/or sold with any software provided that any reserved
-names are not used by derivative works. The fonts and derivatives,
-however, cannot be released under any other type of license. The
-requirement for fonts to remain under this license does not apply
-to any document created using the fonts or their derivatives.
-
-DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this license and clearly marked as such. This may
-include source files, build scripts and documentation.
-
-"Reserved Font Name" refers to any names specified as such after the
-copyright statement(s).
-
-"Original Version" refers to the collection of Font Software components as
-distributed by the Copyright Holder(s).
-
-"Modified Version" refers to any derivative made by adding to, deleting,
-or substituting -- in part or in whole -- any of the components of the
-Original Version, by changing formats or by porting the Font Software to a
-new environment.
-
-"Author" refers to any designer, engineer, programmer, technical
-writer or other person who contributed to the Font Software.
-
-PERMISSION & CONDITIONS
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Font Software, to use, study, copy, merge, embed, modify,
-redistribute, and sell modified and unmodified copies of the Font
-Software, subject to the following conditions:
-
-1) Neither the Font Software nor any of its individual components,
-in Original or Modified Versions, may be sold by itself.
-
-2) Original or Modified Versions of the Font Software may be bundled,
-redistributed and/or sold with any software, provided that each copy
-contains the above copyright notice and this license. These can be
-included either as stand-alone text files, human-readable headers or
-in the appropriate machine-readable metadata fields within text or
-binary files as long as those fields can be easily viewed by the user.
-
-3) No Modified Version of the Font Software may use the Reserved Font
-Name(s) unless explicit written permission is granted by the corresponding
-Copyright Holder. This restriction only applies to the primary font name as
-presented to the users.
-
-4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
-Software shall not be used to promote, endorse or advertise any
-Modified Version, except to acknowledge the contribution(s) of the
-Copyright Holder(s) and the Author(s) or with their explicit written
-permission.
-
-5) The Font Software, modified or unmodified, in part or in whole,
-must be distributed entirely under this license, and must not be
-distributed under any other license. The requirement for fonts to
-remain under this license does not apply to any document created
-using the Font Software.
-
-TERMINATION
-This license becomes null and void if any of the above conditions are
-not met.
-
-DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-OTHER DEALINGS IN THE FONT SOFTWARE.
-```

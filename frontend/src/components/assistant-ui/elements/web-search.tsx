@@ -61,7 +61,7 @@ export function WebSearch({
             target="_blank"
             rel="noopener noreferrer"
             key={result.url}
-            className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both hover:bg-foreground/[0.03] flex min-w-0 items-start gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="fade-in animate-in fill-mode-both hover:bg-foreground/[0.03] flex min-w-0 items-start gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <span aria-hidden="true" className="bg-foreground/[0.06] text-muted-foreground mt-0.5 flex size-4 shrink-0 items-center justify-center rounded text-xs font-medium">
               {result.domain.charAt(0).toUpperCase()}
