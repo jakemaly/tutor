@@ -119,6 +119,7 @@ class ChatRequest(BaseModel):
     request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
     parentId: str | None = None
     history_user: dict[str, Any] | None = None
+    incognito: bool = False
 
 
 def _turn_items(request: ChatRequest, stream: bytes) -> list[dict[str, Any]]:
@@ -1047,6 +1048,8 @@ def create_app(
         started = perf_counter()
         if len(request.messages) > app_settings.chat_max_messages:
             raise HTTPException(status_code=413, detail="This chat has too many messages.")
+        if request.incognito and request.thread_id is not None:
+            raise HTTPException(status_code=422, detail="Incognito chats do not use a thread ID.")
         if request.thread_id is not None:
             await run_in_threadpool(threads.get, owner, request.thread_id)
         durable = request.thread_id is not None and request.unstable_assistantMessageId is not None

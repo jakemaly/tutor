@@ -43,6 +43,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  MicIcon,
   MoreHorizontalIcon,
   PencilIcon,
   FileTextIcon,
@@ -50,6 +51,7 @@ import {
   SquareIcon,
   XIcon,
 } from "lucide-react";
+import { useWhiteboardOpen, setWhiteboardOpen } from "@/lib/ui-state";
 import {
   useCallback,
   useEffect,
@@ -188,6 +190,7 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
+            {isEmpty && <PromptSuggestions onSelect={() => composerInput.current?.focus()} />}
             <Composer isEmpty={isEmpty} inputRef={composerInput} />
             {!isEmpty && (
               <p className="aui-disclaimer">
@@ -224,6 +227,23 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
+const promptSuggestions = [
+  "Check my reasoning on a problem",
+  "Help me make a study plan",
+  "Explain a concept step by step",
+  "Quiz me on a topic",
+];
+
+const PromptSuggestions: FC<{ onSelect: () => void }> = ({ onSelect }) => (
+  <div className="aui-prompt-suggestions" role="group" aria-label="Suggested starting points">
+    {promptSuggestions.map((prompt) => (
+      <ThreadPrimitive.Suggestion key={prompt} prompt={prompt} send={false} onClick={onSelect}>
+        {prompt}
+      </ThreadPrimitive.Suggestion>
+    ))}
+  </div>
+);
+
 const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
   isEmpty,
   inputRef,
@@ -231,6 +251,12 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
+  const whiteboardOpen = useWhiteboardOpen();
+  const [dictationSupported, setDictationSupported] = useState(false);
+  useEffect(() => {
+    const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+    setDictationSupported(Boolean(win.SpeechRecognition ?? win.webkitSpeechRecognition));
+  }, []);
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -289,6 +315,17 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
               <img src={attachmentIcon} alt="" width={24} height={24} />
             </TooltipIconButton>
           </ComposerPrimitive.AddAttachment>
+          <button
+            type="button"
+            aria-pressed={whiteboardOpen}
+            aria-label="Whiteboard mode"
+            title="Whiteboard mode"
+            className="aui-composer-whiteboard"
+            onClick={() => setWhiteboardOpen(true)}
+          >
+            <PencilIcon aria-hidden="true" className="size-4" />
+            <span className="aui-composer-whiteboard-label">Whiteboard mode</span>
+          </button>
           <ComposerPrimitive.Input
             ref={inputRef}
             placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
@@ -297,7 +334,7 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
             aria-label="Message Tutor"
             onKeyDown={onInputKeyDown}
           />
-          <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
+          <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} dictationSupported={dictationSupported} />
         </div>
       </div>
     </ComposerPrimitive.Root>
@@ -352,9 +389,10 @@ const ComposerLimitNotice: FC = () => {
   );
 };
 
-const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
+const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard; dictationSupported: boolean }> = ({
   dailyLimited,
   sendGuard,
+  dictationSupported,
 }) => {
   // Submission may be pending before the model run starts.
   const isSending = useAuiState(
@@ -365,6 +403,20 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
 
   return (
     <div className="aui-composer-actions">
+      {dictationSupported && (
+        <>
+          <ComposerPrimitive.StopDictation asChild>
+            <TooltipIconButton tooltip="Stop listening" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Stop listening">
+              <SquareIcon aria-hidden="true" className="size-4" />
+            </TooltipIconButton>
+          </ComposerPrimitive.StopDictation>
+          <ComposerPrimitive.Dictate asChild>
+            <TooltipIconButton tooltip="Dictate" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Dictate">
+              <MicIcon aria-hidden="true" className="size-4" />
+            </TooltipIconButton>
+          </ComposerPrimitive.Dictate>
+        </>
+      )}
       <div className="aui-composer-submit">
         <AuiIf
           condition={(s) =>

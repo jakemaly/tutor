@@ -42,6 +42,7 @@ The frontend calls `/api/session` before chat, supplies the assistant message ID
 - `daily_limit`: the composer shows the configured `limit` and local reset time, and Send, Regenerate, Retry, edits, follow-up prompts and whiteboard questions stay disabled until `reset_at` (remembered across reloads and tabs in this browser).
 - `concurrent_limit`: a separate notice says a reply is already running; Send stays available so the guest can retry once it ends.
 - `401`: the cached session is dropped so Retry renews the credential first.
+- Incognito chats count toward the daily and concurrent limits like other chats, but their message content is not stored in thread history.
 - Repeated clicks or Enter presses while a send is pending are ignored; Stop cancels the request and the composer is usable again.
 
 ## Database roles

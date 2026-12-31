@@ -1,7 +1,8 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, PencilIcon, MicIcon } from "lucide-react";
+import { useWhiteboardOpen, setWhiteboardOpen } from "@/lib/ui-state";
 import attachmentIcon from "@/assets/attachment.svg";
 import {
   ArrowDownToolbarItem,
@@ -202,7 +203,7 @@ const COMPONENTS: TLComponents = {
 
 const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey, open = true, children }: { children?: ReactNode; threadId: string; persistenceKey: string; open?: boolean }) {
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true, children }: { children?: ReactNode; threadId: string; persistenceKey: string | undefined; open?: boolean }) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [asked, setAsked] = useState(false);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
@@ -296,6 +297,15 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const whiteboardOpen = useWhiteboardOpen();
+  const [listening, setListening] = useState(false);
+  const [dictationSupported, setDictationSupported] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  useEffect(() => {
+    const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+    setDictationSupported(Boolean(win.SpeechRecognition ?? win.webkitSpeechRecognition));
+    return () => { recognitionRef.current?.stop(); };
+  }, []);
 
   const hasSelection = selectedIds.length > 0;
   const addFiles = (incoming: File[]) => {
@@ -371,6 +381,33 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
         <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
           <img src={attachmentIcon} alt="" width={24} height={24} />
         </button>
+        <button type="button" className="board-chat-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
+          <PencilIcon size={20} aria-hidden="true" />
+        </button>
+        {dictationSupported && !isRunning && !sending && (
+          <button type="button" className="board-chat-toggle" aria-label={listening ? "Stop listening" : "Dictate"} aria-pressed={listening} onClick={() => {
+            if (listening) { recognitionRef.current?.stop(); setListening(false); return; }
+            const win = window as unknown as { SpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: { results: { isFinal: boolean; 0: { transcript: string } }[]; resultIndex: number }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void }; webkitSpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: { results: { isFinal: boolean; 0: { transcript: string } }[]; resultIndex: number }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void } };
+            const Ctor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+            if (!Ctor) return;
+            const recognition = new Ctor();
+            recognition.lang = navigator.language || "en-US";
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.onresult = (event) => {
+              let text = "";
+              for (let i = event.resultIndex; i < event.results.length; i++) text += event.results[i][0].transcript;
+              if (text) setPrompt((current) => (current ? current + " " : "") + text);
+            };
+            recognition.onerror = () => setListening(false);
+            recognition.onend = () => setListening(false);
+            recognitionRef.current = recognition;
+            setListening(true);
+            try { recognition.start(); } catch { setListening(false); }
+          }}>
+            {listening ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
+          </button>
+        )}
         {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
         <textarea
           className="whiteboard-ask-input"

@@ -1,4 +1,11 @@
-import { PlusIcon } from "lucide-react";
+import { GhostIcon, PlusIcon } from "lucide-react";
+import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import {
+  getIncognito,
+  setIncognito,
+  useIncognito,
+  useWhiteboardOpen,
+} from "@/lib/ui-state";
 import {
   Component,
   useEffect,
@@ -16,6 +23,7 @@ import {
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
+import { WebSpeechDictationAdapter } from "@assistant-ui/react";
 import { attachmentAdapter } from "@/lib/attachments";
 import { ErrorState } from "@/components/error-state";
 import { clearAppError, getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
@@ -44,7 +52,8 @@ type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 export default function App() {
   const error = useSyncExternalStore(subscribeAppError, getAppError);
   const [retrying, setRetrying] = useState(false);
-  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const whiteboardOpen = useWhiteboardOpen();
+  const incognito = useIncognito();
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -71,22 +80,30 @@ export default function App() {
           const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
           const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
           const user = messages[userIndex];
+          const historyUser =
+            user?.role !== "user"
+              ? undefined
+              : {
+                  parentId: user.parentId,
+                  message: {
+                    id: user.id,
+                    role: user.role,
+                    content: user.content,
+                    createdAt: user.createdAt,
+                    attachments: user.attachments,
+                    metadata: user.metadata,
+                  },
+                };
+          if (getIncognito()) return { incognito: true, history_user: historyUser };
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: user?.role !== "user" ? undefined : {
-              parentId: user.parentId,
-              message: {
-                id: user.id,
-                role: user.role,
-                content: user.content,
-                createdAt: user.createdAt,
-                attachments: user.attachments,
-                metadata: user.metadata,
-              },
-            },
+            history_user: historyUser,
           };
         },
-        adapters: { attachments: attachmentAdapter },
+        adapters: {
+          attachments: attachmentAdapter,
+          dictation: new WebSpeechDictationAdapter(),
+        },
         onResponse: async (response) => {
           // A missing or expired credential: renew it before the guest presses Retry.
           if (response.status === 401) resetGuest();
@@ -98,7 +115,14 @@ export default function App() {
   });
 
   const startNewChat = () => {
+    setIncognito(false);
     clearAppError("new-chat");
+    void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
+  };
+
+  const startIncognitoChat = () => {
+    clearAppError("new-chat");
+    setIncognito(true);
     void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
   };
 
@@ -108,7 +132,7 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={setWhiteboardOpen} />
+            <ChatControls onNewChat={startNewChat} onIncognito={startIncognitoChat} />
             {error && (
               <ErrorState
                 className="app-error"
@@ -126,6 +150,12 @@ export default function App() {
                 }}
               />
             )}
+            {incognito && (
+              <div className="incognito-banner" role="status">
+                <p>Incognito: not saved to your chat history.</p>
+                <button type="button" onClick={startNewChat}>Exit incognito</button>
+              </div>
+            )}
             <div className="workspace">
               <WhiteboardHost open={whiteboardOpen} />
               {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
@@ -137,7 +167,7 @@ export default function App() {
   );
 }
 
-function ChatControls({ onNewChat, whiteboardOpen, onSelectWorkspace }: { onNewChat: () => void; whiteboardOpen: boolean; onSelectWorkspace: (open: boolean) => void }) {
+function ChatControls({ onNewChat, onIncognito }: { onNewChat: () => void; onIncognito: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
 
   return (
@@ -146,15 +176,17 @@ function ChatControls({ onNewChat, whiteboardOpen, onSelectWorkspace }: { onNewC
         aria-label="Toggle conversation list"
         aria-expanded={isMobile ? openMobile : open}
       />
-      <div className="workspace-control" role="group" aria-label="Workspace">
-        <button type="button" aria-pressed={!whiteboardOpen} onClick={() => onSelectWorkspace(false)}>Chat</button>
-        <button type="button" aria-pressed={whiteboardOpen} onClick={() => onSelectWorkspace(true)}>Whiteboard</button>
+      <span className="chat-controls-spacer" />
+      <div className="chat-controls-actions">
+        <TooltipIconButton tooltip="Incognito" aria-label="Incognito" onClick={onIncognito}>
+          <GhostIcon aria-hidden="true" className="size-4" />
+        </TooltipIconButton>
+        {!open && (
+          <button className="new-chat-button" type="button" onClick={onNewChat}>
+            <PlusIcon aria-hidden="true" className="size-4" /> New chat
+          </button>
+        )}
       </div>
-      {!open && (
-        <button className="new-chat-button" type="button" onClick={onNewChat}>
-          <PlusIcon aria-hidden="true" className="size-4" /> New chat
-        </button>
-      )}
     </header>
   );
 }
@@ -188,6 +220,7 @@ function WhiteboardHost({ open }: { open: boolean }) {
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
+  const incognito = useIncognito();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
 
   useEffect(() => {
@@ -210,7 +243,7 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
     <WhiteboardErrorBoundary>
-      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`}>
+      <board.Panel open={open} threadId={threadId} persistenceKey={incognito ? undefined : `tutor-whiteboard-${board.remoteId}`}>
         <Thread board />
       </board.Panel>
     </WhiteboardErrorBoundary>

@@ -320,6 +320,34 @@ def test_conversations_are_independent_when_each_request_supplies_its_history() 
     assert "".join(second_deltas) == "Other conversation"
 
 
+def test_incognito_chat_streams_without_creating_thread() -> None:
+    model = FakeListChatModel(responses=["Incognito answer"])
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    response = client.post(
+        "/api/chat", json={"messages": [user_message("Secret")], "incognito": True}
+    )
+    assert response.status_code == 200
+    assert client.get("/api/threads").json() == {"threads": []}
+
+
+def test_incognito_with_thread_id_is_rejected() -> None:
+    client = guest_client(
+        create_app(
+            settings=configured_settings(),
+            model=FakeListChatModel(responses=["unused"]),
+        )
+    )
+    response = client.post(
+        "/api/chat",
+        json={
+            "messages": [user_message("Hi")],
+            "incognito": True,
+            "thread_id": str(uuid4()),
+        },
+    )
+    assert response.status_code == 422
+
+
 def test_rejects_non_text_parts_and_unsupported_roles() -> None:
     """The text-only API rejects image/file content and roles the graph cannot represent."""
     client = guest_client(
