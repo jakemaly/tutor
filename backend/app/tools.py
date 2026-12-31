@@ -56,7 +56,11 @@ def make_web_search(
         try:
             allowed = await asyncio.to_thread(limits.count, search_owner.get())
         except SearchUnavailable as error:
-            logger.warning("Web search unavailable (%s)", type(error).__name__)
+            cause = error.__cause__
+            logger.warning(
+                "Web search unavailable (%s)",
+                type(cause).__name__ if cause is not None else type(error).__name__,
+            )
             return (
                 "Web search is unavailable. Answer without searching.",
                 None,

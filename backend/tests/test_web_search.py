@@ -213,6 +213,68 @@ def test_401_response_does_not_expose_key(caplog):
     assert "secret-key" not in caplog.text
 
 
+def test_unavailable_search_logs_cause_type(caplog):
+    import logging
+
+    import psycopg
+
+    from app.search_limits import SearchUnavailable
+
+    class RaisingLimits:
+        def count(self, owner):
+            try:
+                raise psycopg.errors.UndefinedTable("missing")
+            except psycopg.Error as error:
+                raise SearchUnavailable from error
+
+    graph = StateGraph(MessagesState)
+    graph.add_node(
+        "tools",
+        ToolNode([make_web_search("secret-key", RaisingLimits())], handle_tool_errors=True),
+    )
+    graph.add_edge(START, "tools")
+    graph.add_edge("tools", END)
+    token = search_owner.set("guest-1")
+    try:
+        with caplog.at_level(logging.WARNING):
+            asyncio.run(
+                graph.compile().ainvoke(
+                    {
+                        "messages": [
+                            HumanMessage("hi"),
+                            AIMessage(
+                                "",
+                                tool_calls=[
+                                    {
+                                        "name": "web_search",
+                                        "args": {"query": "test"},
+                                        "id": "1",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            ),
+                        ]
+                    }
+                )
+            )
+    finally:
+        search_owner.reset(token)
+    assert "UndefinedTable" in caplog.text
+    assert "secret-key" not in caplog.text
+
+
+def test_web_limits_above_max_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, web_max_calls_per_answer=2)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, web_search_max_results=6)
+
+
 def test_unavailable_store_no_request():
     assert invoke(UnavailableSearchLimits()) == []
 

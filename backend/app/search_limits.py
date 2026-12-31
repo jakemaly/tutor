@@ -1,5 +1,3 @@
-"""Shared daily web-search counters."""
-
 import os
 from contextvars import ContextVar
 from datetime import UTC, date, datetime
