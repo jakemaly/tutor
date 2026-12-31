@@ -277,6 +277,8 @@ function DraftFile({ file }: { file: File }) {
   </a>;
 }
 
+const draftStore = new Map<string, { prompt: string; files: File[] }>();
+
 function AskBar({ editor, threadId, asked, onSent, children }: {
   editor: Editor;
   threadId: string;
@@ -285,7 +287,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => draftStore.get(threadId)?.files ?? []);
   const picker = useRef<HTMLInputElement>(null);
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -294,7 +296,8 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => draftStore.get(threadId)?.prompt ?? "");
+  useEffect(() => { draftStore.set(threadId, { prompt, files }); }, [threadId, prompt, files]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const whiteboardOpen = useWhiteboardOpen();
@@ -302,7 +305,6 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const [dictationSupported, setDictationSupported] = useState(false);
   const sessionRef = useRef<DictationAdapter.Session | null>(null);
   const dictationBaseRef = useRef("");
-  const programmaticRef = useRef(false);
   const endCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
     setDictationSupported(WebSpeechDictationAdapter.isSupported());
@@ -411,7 +413,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
               addFiles(Array.from(event.clipboardData.files));
             }}
             value={prompt}
-            onChange={(event) => { if (programmaticRef.current) { programmaticRef.current = false; return; } if (listening) dictationBaseRef.current = event.target.value; setPrompt(event.target.value); }}
+            onChange={(event) => { if (listening) dictationBaseRef.current = event.target.value; setPrompt(event.target.value); }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -442,12 +444,10 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
               session.onSpeech((result) => {
                 if (result.isFinal === false) {
                   const base = dictationBaseRef.current;
-                  programmaticRef.current = true;
                   setPrompt(base ? `${base} ${result.transcript}` : result.transcript);
                 } else {
                   const base = dictationBaseRef.current;
                   dictationBaseRef.current = base ? `${base} ${result.transcript}` : result.transcript;
-                  programmaticRef.current = true;
                   setPrompt(dictationBaseRef.current);
                 }
               });

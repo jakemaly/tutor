@@ -38,12 +38,11 @@ import {
 export const ThreadList: FC = () => {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
-  const aui = useAui();
   const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
 
   return (
-    <div onClickCapture={() => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } }}>
+    <>
     <ThreadListRoot>
       <ThreadListNew />
       {hasThreads && (
@@ -70,7 +69,7 @@ export const ThreadList: FC = () => {
         </div>
       )}
     </ThreadListRoot>
-    </div>
+    </>
   );
 };
 

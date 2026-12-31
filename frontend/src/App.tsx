@@ -109,10 +109,7 @@ export default function App() {
   });
 
   const startNewChat = () => {
-    if (incognito) {
-      setIncognito(false);
-      return;
-    }
+    if (incognito) setIncognito(false);
     clearAppError("new-chat");
     try { runtime.thread.composer.stopDictation(); } catch { /* no active dictation */ }
     void (async () => {
@@ -136,6 +133,12 @@ export default function App() {
           <ThreadListSidebar />
           <SidebarInset className="app-main">
             <ChatControls onNewChat={startNewChat} onIncognito={enterIncognito} />
+            {incognito && (
+              <div className="incognito-banner" role="status">
+                <p>Incognito: not saved to your chat history.</p>
+                <button type="button" onClick={() => setIncognito(false)}>Exit incognito</button>
+              </div>
+            )}
             {error && (
               <ErrorState
                 className="app-error"
@@ -154,13 +157,11 @@ export default function App() {
               />
             )}
             <div className="workspace">
+              <WhiteboardHost open={whiteboardOpen} hidden={incognito} />
               {incognito ? (
                 <IncognitoView key={incognitoNonce} />
               ) : (
-                <>
-                  <WhiteboardHost open={whiteboardOpen} />
-                  {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
-                </>
+                !whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>
               )}
             </div>
           </SidebarInset>
@@ -178,7 +179,7 @@ function IncognitoView() {
     sendExtraMessageFields: true,
     body: async () => {
       await ensureGuest();
-      return { incognito: true };
+      return { threadId: undefined, incognito: true };
     },
     adapters: {
       attachments: attachmentAdapter,
@@ -191,10 +192,6 @@ function IncognitoView() {
   });
   return (
     <AssistantRuntimeProvider runtime={runtime} config={useMemo(() => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }), [])}>
-      <div className="incognito-banner" role="status">
-        <p>Incognito: not saved to your chat history.</p>
-        <button type="button" onClick={() => setIncognito(false)}>Exit incognito</button>
-      </div>
       {whiteboardOpen ? (
         <IncognitoWhiteboard />
       ) : (
@@ -205,6 +202,7 @@ function IncognitoView() {
 }
 
 function IncognitoWhiteboard() {
+  const threadId = useAuiState((state) => state.threads.mainThreadId);
   const [board, setBoard] = useState<{ Panel: BoardPanel } | "error" | undefined>(undefined);
   useEffect(() => {
     let active = true;
@@ -214,12 +212,12 @@ function IncognitoWhiteboard() {
     );
     return () => { active = false; };
   }, []);
-  if (!board) return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
+  if (!board || !threadId) return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
   if (board === "error") return <div className="whiteboard-panel whiteboard-loading" role="status"><ErrorState title="Could not open the whiteboard." detail="Try opening it again." onRetry={() => setBoard(undefined)} /></div>;
   return (
     <div className="board-slot">
       <WhiteboardErrorBoundary>
-        <board.Panel open threadId="incognito" persistenceKey={undefined}>
+        <board.Panel open threadId={threadId} persistenceKey={undefined}>
           <Thread board />
         </board.Panel>
       </WhiteboardErrorBoundary>
@@ -262,7 +260,7 @@ function useSavedRuntimeAdapters() {
   return { history };
 }
 
-function WhiteboardHost({ open }: { open: boolean }) {
+function WhiteboardHost({ open, hidden }: { open: boolean; hidden: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const [recent, setRecent] = useState<string[]>([]);
   const previous = recent.find((id) => id !== threadId);
@@ -271,7 +269,7 @@ function WhiteboardHost({ open }: { open: boolean }) {
     setRecent(keepPrevious && previous ? [threadId, previous] : [threadId]);
   }, [threadId, keepPrevious, previous]);
   const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
-  return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
+  return boards.map((id) => <ConversationBoard key={id} open={!hidden && open && id === threadId} threadId={id} />);
 }
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {

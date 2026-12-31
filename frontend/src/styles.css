@@ -228,7 +228,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   gap: 8px;
   width: 100%;
 }
-.aui-composer-input-row { flex: 1; min-width: 0; }
+.aui-composer-input-row { display: flex; flex: 1; min-width: 0; align-items: center; }
 .aui-composer-controls {
   display: flex;
   flex: none;
@@ -244,12 +244,12 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .aui-composer-input {
   width: 100%;
   max-height: min(160px, 24dvh);
-  padding-block: 9px;
+  padding-block: 11px;
   resize: none;
   outline: none;
   field-sizing: content;
   font-size: var(--type-size-message);
-  line-height: var(--type-line-student);
+  line-height: 1.2;
 }
 .aui-composer-input::placeholder { color: var(--muted-foreground); }
 .aui-composer-actions, .aui-composer-submit {
