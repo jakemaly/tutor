@@ -253,10 +253,14 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
   const sendGuard = useSendGuard(isComposerBusy);
   const whiteboardOpen = useWhiteboardOpen();
   const [dictationSupported, setDictationSupported] = useState(false);
+  const aui = useAui();
   useEffect(() => {
     const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
     setDictationSupported(Boolean(win.SpeechRecognition ?? win.webkitSpeechRecognition));
   }, []);
+  useEffect(() => () => {
+    try { aui.composer.stopDictation(); } catch { /* no active dictation */ }
+  }, [aui]);
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;

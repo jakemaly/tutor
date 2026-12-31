@@ -43,6 +43,12 @@ export function isIncognitoId(id: string | undefined) {
   return !!id && incognitoIds.has(id);
 }
 
+export function unmarkIncognito(id: string) {
+  if (!incognitoIds.delete(id)) return;
+  incognitoVersion++;
+  incognitoListeners.forEach((listener) => listener());
+}
+
 export function subscribeIncognitoIds(listener: () => void) {
   incognitoListeners.add(listener);
   return () => {

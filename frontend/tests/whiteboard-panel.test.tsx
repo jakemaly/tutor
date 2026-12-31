@@ -9,10 +9,14 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   boardKey: "",
 }));
-vi.mock("@assistant-ui/react", () => ({
-  useAui: () => ({ thread: { append: mocks.append }, threads: { getState: () => ({ mainThreadId: mocks.threadId }) } }),
-  useAuiState: () => false,
-}));
+vi.mock("@assistant-ui/react", async () => {
+  const actual = await vi.importActual<typeof import("@assistant-ui/react")>("@assistant-ui/react");
+  return {
+    ...actual,
+    useAui: () => ({ thread: { append: mocks.append }, threads: { getState: () => ({ mainThreadId: mocks.threadId }) } }),
+    useAuiState: () => false,
+  };
+});
 vi.mock("../src/lib/chat-limits", () => ({ useDailyLimitReached: () => false }));
 vi.mock("../src/lib/whiteboard-snapshot", () => ({ exportSelection: mocks.exportSelection, buildWhiteboardPrompt: () => "question" }));
 vi.mock("../src/lib/attachments", () => ({ uploadAttachment: mocks.uploadAttachment, attachmentAdapter: { remove: mocks.remove } }));
@@ -30,6 +34,46 @@ vi.mock("tldraw", async () => {
 });
 
 import WhiteboardPanel from "../src/components/whiteboard/whiteboard-panel";
+
+class MockRecognition {
+  static instances: MockRecognition[] = [];
+  static stopCount = 0;
+  static abortCount = 0;
+  lang = "";
+  continuous = false;
+  interimResults = false;
+  listeners: Record<string, ((event: unknown) => void)[]> = {};
+  constructor() { MockRecognition.instances.push(this); }
+  start() { this.listeners.start?.forEach((cb) => cb({})); }
+  stop() { MockRecognition.stopCount++; this.listeners.end?.forEach((cb) => cb({})); }
+  abort() { MockRecognition.abortCount++; this.listeners.end?.forEach((cb) => cb({})); }
+  addEventListener(type: string, cb: (event: unknown) => void) { (this.listeners[type] ??= []).push(cb); }
+  fireResult(event: unknown) { this.listeners.result?.forEach((cb) => cb(event)); }
+}
+
+it("whiteboard dictation does not duplicate repeated interim results", async () => {
+  MockRecognition.instances = [];
+  MockRecognition.stopCount = 0;
+  vi.stubGlobal("SpeechRecognition", MockRecognition);
+  render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+  const instance = MockRecognition.instances[MockRecognition.instances.length - 1];
+  const event = { results: [{ isFinal: false, 0: { transcript: "what" } }], resultIndex: 0 };
+  await act(async () => { instance.fireResult(event); instance.fireResult(event); });
+  expect((document.querySelector(".whiteboard-ask-input") as HTMLTextAreaElement).value).toBe("what");
+});
+
+it("whiteboard Send stops dictation", async () => {
+  MockRecognition.instances = [];
+  MockRecognition.stopCount = 0;
+  vi.stubGlobal("SpeechRecognition", MockRecognition);
+  render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+  expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByRole("button", { name: "Dictate" })).toBeTruthy();
+  expect(MockRecognition.stopCount).toBeGreaterThan(0);
+});
 
 it("uses no persistence key when the panel is incognito", async () => {
   render(<WhiteboardPanel threadId="incognito-thread" persistenceKey={undefined} />);

@@ -1,6 +1,6 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
-import { useAui, useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState, type DictationAdapter, WebSpeechDictationAdapter } from "@assistant-ui/react";
 import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, PencilIcon, MicIcon } from "lucide-react";
 import { useWhiteboardOpen, setWhiteboardOpen } from "@/lib/ui-state";
 import attachmentIcon from "@/assets/attachment.svg";
@@ -300,11 +300,15 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const whiteboardOpen = useWhiteboardOpen();
   const [listening, setListening] = useState(false);
   const [dictationSupported, setDictationSupported] = useState(false);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const sessionRef = useRef<DictationAdapter.Session | null>(null);
+  const dictationBaseRef = useRef("");
+  const endCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
-    const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
-    setDictationSupported(Boolean(win.SpeechRecognition ?? win.webkitSpeechRecognition));
-    return () => { recognitionRef.current?.stop(); };
+    setDictationSupported(WebSpeechDictationAdapter.isSupported());
+    return () => {
+      if (endCheckRef.current) clearInterval(endCheckRef.current);
+      sessionRef.current?.cancel();
+    };
   }, []);
 
   const hasSelection = selectedIds.length > 0;
@@ -326,6 +330,12 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    if (sessionRef.current) {
+      if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
+      void sessionRef.current.stop();
+      sessionRef.current = null;
+      setListening(false);
+    }
     const abort = new AbortController();
     controller.current = abort;
     setSending(true);
@@ -378,6 +388,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           addFiles(Array.from(event.target.files ?? []));
           event.target.value = "";
         }} />
+        <div className="whiteboard-ask-row">
         <div className="whiteboard-ask-input-row">
           {hasSelection && <ScanIcon size={20} aria-hidden="true" className="shrink-0" />}
           <textarea
@@ -411,24 +422,38 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           </button>
         {dictationSupported && !isRunning && !sending && (
           <button type="button" className="board-chat-toggle" aria-label={listening ? "Stop listening" : "Dictate"} aria-pressed={listening} onClick={() => {
-            if (listening) { recognitionRef.current?.stop(); setListening(false); return; }
-            const win = window as unknown as { SpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: { results: { isFinal: boolean; 0: { transcript: string } }[]; resultIndex: number }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void }; webkitSpeechRecognition?: new () => { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: { results: { isFinal: boolean; 0: { transcript: string } }[]; resultIndex: number }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void } };
-            const Ctor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
-            if (!Ctor) return;
-            const recognition = new Ctor();
-            recognition.lang = navigator.language || "en-US";
-            recognition.continuous = true;
-            recognition.interimResults = true;
-            recognition.onresult = (event) => {
-              let text = "";
-              for (let i = event.resultIndex; i < event.results.length; i++) text += event.results[i][0].transcript;
-              if (text) setPrompt((current) => (current ? current + " " : "") + text);
-            };
-            recognition.onerror = () => setListening(false);
-            recognition.onend = () => setListening(false);
-            recognitionRef.current = recognition;
-            setListening(true);
-            try { recognition.start(); } catch { setListening(false); }
+            if (listening) {
+              if (sessionRef.current) {
+                if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
+                void sessionRef.current.stop();
+                sessionRef.current = null;
+                setListening(false);
+              }
+              return;
+            }
+            try {
+              dictationBaseRef.current = prompt;
+              const session = new WebSpeechDictationAdapter().listen();
+              sessionRef.current = session;
+              setListening(true);
+              session.onSpeech((result) => {
+                if (result.isFinal === false) {
+                  const base = dictationBaseRef.current;
+                  setPrompt(base ? `${base} ${result.transcript}` : result.transcript);
+                } else {
+                  const base = dictationBaseRef.current;
+                  dictationBaseRef.current = base ? `${base} ${result.transcript}` : result.transcript;
+                  setPrompt(dictationBaseRef.current);
+                }
+              });
+              endCheckRef.current = setInterval(() => {
+                if (!sessionRef.current || sessionRef.current.status.type === "ended") {
+                  if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
+                  sessionRef.current = null;
+                  setListening(false);
+                }
+              }, 100);
+            } catch { setListening(false); }
           }}>
             {listening ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
           </button>
@@ -449,6 +474,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           <ArrowUpIcon size={21} aria-hidden="true" />
         </button>}
         {sending && <button type="button" className="min-h-10 px-3" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+        </div>
         </div>
         {error && (
           <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />

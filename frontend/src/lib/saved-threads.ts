@@ -84,23 +84,28 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
     return readStoredJson<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>(await request("", "POST", { id }));
   }
 
-  async fetch(id: string) {
+  async fetch(id: string): Promise<ThreadMetadata> {
+    if (isIncognitoId(id)) return { remoteId: id, title: "New Chat", status: "regular" as const };
     return hydrateThread(await readStoredJson<ThreadMetadata>(await request(`/${id}`)));
   }
 
   async rename(id: string, title: string) {
+    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { title });
   }
 
   async archive(id: string) {
+    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { status: "archived" });
   }
 
   async unarchive(id: string) {
+    if (isIncognitoId(id)) return;
     await request(`/${id}`, "PATCH", { status: "regular" });
   }
 
   async delete(id: string) {
+    if (isIncognitoId(id)) return;
     await request(`/${id}`, "DELETE");
   }
 

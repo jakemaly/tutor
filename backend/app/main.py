@@ -1186,7 +1186,7 @@ def create_app(
                 if first_text_ms is None:
                     first_text_ms = round((perf_counter() - started) * 1000)
 
-            with chat_turn(tracer, request.thread_id) as span:
+            with chat_turn(None if request.incognito else tracer, request.thread_id) as span:
                 try:
                     async with asyncio.timeout(
                         max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))

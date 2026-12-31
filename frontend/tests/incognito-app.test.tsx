@@ -10,6 +10,8 @@ let titlePatches: string[] = [];
 let chatBodies: unknown[] = [];
 let chatGate: Promise<void> | null = null;
 let releaseChat: (() => void) | null = null;
+let sessionGate: Promise<void> | null = null;
+let releaseSession: (() => void) | null = null;
 
 function installFetch() {
   threadCreates = [];
@@ -18,10 +20,12 @@ function installFetch() {
   chatBodies = [];
   chatGate = null;
   releaseChat = null;
+  sessionGate = null;
+  releaseSession = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
-    if (url === "/api/session") return new Response(null, { status: 204 });
+    if (url === "/api/session") { if (sessionGate) await sessionGate; return new Response(null, { status: 204 }); }
     if (url === "/api/threads" && method === "GET") {
       return Response.json({ threads: [{ remoteId: SAVED_ID, title: "Saved chat", status: "regular", lastMessageAt: "2026-12-31T00:00:00Z" }] });
     }
@@ -157,6 +161,90 @@ describe("incognito through App", () => {
     releaseChat?.();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(threadCreates).toEqual([]);
+  });
+
+  it("empty incognito Exit leaves incognito", async () => {
+    render(<App />);
+    await enterIncognito();
+    fireEvent.click(screen.getByRole("button", { name: "Exit incognito" }));
+    await waitFor(() => expect(screen.queryByText(/Incognito: not saved/)).toBeNull());
+    expect(threadCreates).toEqual([]);
+  });
+
+  it("empty incognito header New leaves incognito", async () => {
+    render(<App />);
+    await enterIncognito();
+    fireEvent.click(document.querySelector(".chat-controls .new-chat-button")!);
+    await waitFor(() => expect(screen.queryByText(/Incognito: not saved/)).toBeNull());
+    expect(threadCreates).toEqual([]);
+  });
+
+  it("clicking Incognito again while reply is pending cancels and stays incognito", async () => {
+    render(<App />);
+    await enterIncognito();
+    chatGate = new Promise((resolve) => { releaseChat = resolve; });
+    await sendText("pending incognito again");
+    await waitFor(() => expect(chatBodies).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Incognito" }));
+    await waitFor(() => expect(screen.getByText(/Incognito: not saved/)).toBeTruthy());
+    releaseChat?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(threadCreates).toEqual([]);
+    expect(historyPatches).toEqual([]);
+    expect(screen.queryByText(/hello reply/)).toBeNull();
+  });
+
+  it("incognito is not listed in sidebar after leaving", async () => {
+    render(<App />);
+    await enterIncognito();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    expect(screen.queryByRole("button", { name: "New Chat" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "New chat" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Saved chat" }));
+    await waitFor(() => expect(screen.queryByText(/Incognito: not saved/)).toBeNull());
+  });
+
+  it("saved chat reply is not cancelled by New chat", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Saved chat" }));
+    await waitFor(() => expect(screen.queryByText(/Incognito: not saved/)).toBeNull());
+    chatGate = new Promise((resolve) => { releaseChat = resolve; });
+    await sendText("saved pending");
+    await waitFor(() => expect(chatBodies).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(document.querySelector(".chat-controls .new-chat-button")!);
+    releaseChat?.();
+    expect(await screen.findByText(/hello reply/)).toBeTruthy();
+  });
+
+  it("clicking already open saved chat does not cancel reply", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Saved chat" }));
+    await waitFor(() => expect(screen.queryByText(/Incognito: not saved/)).toBeNull());
+    chatGate = new Promise((resolve) => { releaseChat = resolve; });
+    await sendText("already open pending");
+    await waitFor(() => expect(chatBodies).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Saved chat/ }));
+    releaseChat?.();
+    expect(await screen.findByText(/hello reply/)).toBeTruthy();
+  });
+
+  it("send uses requesting thread even if incognito is clicked during slow session", async () => {
+    render(<App />);
+    const input = await screen.findByLabelText("Message Tutor");
+    sessionGate = new Promise((resolve) => { releaseSession = resolve; });
+    fireEvent.change(input, { target: { value: "slow session" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fireEvent.click(screen.getByRole("button", { name: "Incognito" }));
+    releaseSession?.();
+    await waitFor(() => expect(chatBodies).toHaveLength(1));
+    expect(chatBodies[0]).toMatchObject({ thread_id: expect.any(String) });
+    expect(chatBodies[0]).not.toMatchObject({ incognito: true });
   });
 
   it("editing a message in incognito stays incognito", async () => {

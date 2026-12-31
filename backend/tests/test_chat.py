@@ -330,6 +330,32 @@ def test_incognito_chat_streams_without_creating_thread() -> None:
     assert client.get("/api/threads").json() == {"threads": []}
 
 
+def test_incognito_chat_passes_no_tracer(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    calls: list[object] = []
+
+    @contextmanager
+    def fake_chat_turn(tracer, thread_id):
+        calls.append(tracer)
+        yield None
+
+    monkeypatch.setattr("app.main.chat_turn", fake_chat_turn)
+
+    class FakeTracer:
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.main.create_tracer", lambda settings: FakeTracer())
+    model = FakeListChatModel(responses=["Incognito answer"])
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    response = client.post(
+        "/api/chat", json={"messages": [user_message("Secret")], "incognito": True}
+    )
+    assert response.status_code == 200
+    assert calls == [None]
+
+
 def test_incognito_with_thread_id_is_rejected() -> None:
     client = guest_client(
         create_app(

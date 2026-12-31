@@ -3,6 +3,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import {
   isIncognitoId,
   markIncognito,
+  unmarkIncognito,
   useIncognitoVersion,
   useWhiteboardOpen,
 } from "@/lib/ui-state";
@@ -10,6 +11,7 @@ import {
   Component,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -73,9 +75,11 @@ export default function App() {
         protocol: "data-stream",
         sendExtraMessageFields: true,
         body: async () => {
+          const messages = aui.thread().getState().messages;
+          const initializePromise = aui.threadListItem.initialize();
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
-          const messages = aui.thread().getState().messages;
+          const { remoteId } = await initializePromise;
           const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
           const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
           const user = messages[userIndex];
@@ -93,7 +97,6 @@ export default function App() {
                     metadata: user.metadata,
                   },
                 };
-          const { remoteId } = await aui.threadListItem.initialize();
           if (isIncognitoId(remoteId)) return { incognito: true, history_user: historyUser };
           return { thread_id: remoteId, history_user: historyUser };
         },
@@ -113,17 +116,44 @@ export default function App() {
 
   const startNewChat = () => {
     clearAppError("new-chat");
-    try { runtime.thread.cancelRun(); } catch { /* no active run */ }
-    void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
+    try { runtime.thread.composer.stopDictation(); } catch { /* no active dictation */ }
+    const previousId = runtime.threads.getState().mainThreadId;
+    const wasIncognito = !!previousId && isIncognitoId(previousId);
+    if (wasIncognito) {
+      try { runtime.thread.cancelRun(); } catch { /* no active run */ }
+    }
+    void (async () => {
+      try {
+        await runtime.threads.switchToNewThread();
+        if (wasIncognito && previousId) {
+          const currentId = runtime.threads.getState().mainThreadId;
+          if (currentId !== previousId) {
+            await runtime.threads.getItemById(previousId).delete().catch(() => {});
+          } else {
+            unmarkIncognito(previousId);
+          }
+        }
+      } catch {
+        reportAppError("new-chat");
+      }
+    })();
   };
 
   const startIncognitoChat = () => {
     clearAppError("new-chat");
+    try { runtime.thread.composer.stopDictation(); } catch { /* no active dictation */ }
+    const previousId = runtime.threads.getState().mainThreadId;
+    if (previousId && isIncognitoId(previousId)) {
+      try { runtime.thread.cancelRun(); } catch { /* no active run */ }
+    }
     void (async () => {
       try {
         await runtime.threads.switchToNewThread();
         const id = runtime.threads.getState().mainThreadId;
         if (id) markIncognito(id);
+        if (previousId && previousId !== id) {
+          await runtime.threads.getItemById(previousId).delete().catch(() => {});
+        }
       } catch {
         reportAppError("new-chat");
       }
@@ -132,6 +162,7 @@ export default function App() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime} config={config}>
+      <IncognitoDiscardTracker />
       <TooltipProvider>
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
@@ -164,6 +195,26 @@ export default function App() {
       </TooltipProvider>
     </AssistantRuntimeProvider>
   );
+}
+
+function IncognitoDiscardTracker() {
+  const mainThreadId = useAuiState((state) => state.threads.mainThreadId);
+  const aui = useAui();
+  const previous = useRef<string | undefined>(undefined);
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (!initialized.current) {
+      initialized.current = true;
+      previous.current = mainThreadId;
+      return;
+    }
+    const previousId = previous.current;
+    previous.current = mainThreadId;
+    if (previousId && previousId !== mainThreadId && isIncognitoId(previousId)) {
+      try { void aui.threads.item({ id: previousId }).delete(); } catch { /* thread already removed */ }
+    }
+  }, [mainThreadId, aui]);
+  return null;
 }
 
 function IncognitoBanner({ onExit }: { onExit: () => void }) {
