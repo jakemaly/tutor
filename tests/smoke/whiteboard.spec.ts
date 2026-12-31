@@ -68,7 +68,7 @@ test("drawings stay with their conversations across switching and reload", async
   await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Chat" })).toBeHidden();
   await page.getByRole("textbox", { name: "Ask about the whiteboard" }).fill("How can I visualize one half?");
-  await page.getByRole("button", { name: "Send question" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Hide chat" }).click();
   await draw();
@@ -181,7 +181,7 @@ test("asking about selected work sends its preview and keeps the drawing centere
   await page.keyboard.press("Control+a");
   const question = page.getByRole("textbox", { name: "Question about the selected whiteboard area" });
   await question.fill("Explain this diagram");
-  await page.getByRole("button", { name: "Send selection to tutor" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Enlarge whiteboard-selection.png" })).toBeVisible();
   const centerOffset = async () => {

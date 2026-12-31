@@ -1,9 +1,9 @@
 import { GhostIcon, PlusIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
-  getIncognito,
-  setIncognito,
-  useIncognito,
+  isIncognitoId,
+  markIncognito,
+  useIncognitoVersion,
   useWhiteboardOpen,
 } from "@/lib/ui-state";
 import {
@@ -53,7 +53,6 @@ export default function App() {
   const error = useSyncExternalStore(subscribeAppError, getAppError);
   const [retrying, setRetrying] = useState(false);
   const whiteboardOpen = useWhiteboardOpen();
-  const incognito = useIncognito();
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -94,11 +93,9 @@ export default function App() {
                     metadata: user.metadata,
                   },
                 };
-          if (getIncognito()) return { incognito: true, history_user: historyUser };
-          return {
-            thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: historyUser,
-          };
+          const { remoteId } = await aui.threadListItem.initialize();
+          if (isIncognitoId(remoteId)) return { incognito: true, history_user: historyUser };
+          return { thread_id: remoteId, history_user: historyUser };
         },
         adapters: {
           attachments: attachmentAdapter,
@@ -115,15 +112,22 @@ export default function App() {
   });
 
   const startNewChat = () => {
-    setIncognito(false);
     clearAppError("new-chat");
+    try { runtime.thread.cancelRun(); } catch { /* no active run */ }
     void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
   };
 
   const startIncognitoChat = () => {
     clearAppError("new-chat");
-    setIncognito(true);
-    void runtime.threads.switchToNewThread().catch(() => reportAppError("new-chat"));
+    void (async () => {
+      try {
+        await runtime.threads.switchToNewThread();
+        const id = runtime.threads.getState().mainThreadId;
+        if (id) markIncognito(id);
+      } catch {
+        reportAppError("new-chat");
+      }
+    })();
   };
 
   return (
@@ -150,12 +154,7 @@ export default function App() {
                 }}
               />
             )}
-            {incognito && (
-              <div className="incognito-banner" role="status">
-                <p>Incognito: not saved to your chat history.</p>
-                <button type="button" onClick={startNewChat}>Exit incognito</button>
-              </div>
-            )}
+            <IncognitoBanner onExit={startNewChat} />
             <div className="workspace">
               <WhiteboardHost open={whiteboardOpen} />
               {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
@@ -164,6 +163,18 @@ export default function App() {
         </SidebarProvider>
       </TooltipProvider>
     </AssistantRuntimeProvider>
+  );
+}
+
+function IncognitoBanner({ onExit }: { onExit: () => void }) {
+  useIncognitoVersion();
+  const mainThreadId = useAuiState((state) => state.threads.mainThreadId);
+  if (!isIncognitoId(mainThreadId)) return null;
+  return (
+    <div className="incognito-banner" role="status">
+      <p>Incognito: not saved to your chat history.</p>
+      <button type="button" onClick={onExit}>Exit incognito</button>
+    </div>
   );
 }
 
@@ -220,7 +231,7 @@ function WhiteboardHost({ open }: { open: boolean }) {
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
-  const incognito = useIncognito();
+  useIncognitoVersion();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
 
   useEffect(() => {
@@ -243,7 +254,7 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
     <WhiteboardErrorBoundary>
-      <board.Panel open={open} threadId={threadId} persistenceKey={incognito ? undefined : `tutor-whiteboard-${board.remoteId}`}>
+      <board.Panel open={open} threadId={threadId} persistenceKey={isIncognitoId(threadId) || isIncognitoId(board.remoteId) ? undefined : `tutor-whiteboard-${board.remoteId}`}>
         <Thread board />
       </board.Panel>
     </WhiteboardErrorBoundary>

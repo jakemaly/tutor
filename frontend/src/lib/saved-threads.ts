@@ -1,6 +1,6 @@
 import { createAssistantStream } from "assistant-stream";
 import { clearAppError, reportAppError } from "./app-error";
-import { getIncognito } from "./ui-state";
+import { isIncognitoId } from "./ui-state";
 import {
   createSimpleTitleAdapter,
   type RemoteThreadListAdapter,
@@ -80,7 +80,7 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   }
 
   async initialize(id: string) {
-    if (getIncognito()) return { remoteId: id };
+    if (isIncognitoId(id)) return { remoteId: id };
     return readStoredJson<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>(await request("", "POST", { id }));
   }
 
@@ -105,7 +105,7 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   }
 
   async generateTitle(id: string, messages: TitleMessages) {
-    if (getIncognito()) return createAssistantStream((controller) => controller.appendText(""));
+    if (isIncognitoId(id)) return createAssistantStream((controller) => controller.appendText("")); 
     const title = (await titleGenerator.generateTitle(messages)).slice(0, 300);
     await request(`/${id}`, "PATCH", { title, title_if_empty: true });
     return createAssistantStream((controller) => controller.appendText(title));
@@ -119,9 +119,8 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
   ) {}
 
   async load(): Promise<History> {
-    if (getIncognito()) return { messages: [] };
     const id = this.getThreadId();
-    if (!id) return { messages: [] };
+    if (!id || isIncognitoId(id)) return { messages: [] };
     const history = await readStoredJson<History>(await request(`/${id}/history`));
     return {
       ...history,
@@ -161,9 +160,9 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
   }
 
   private async change(body: object) {
-    if (getIncognito()) return;
     // The first append can run before the remote ID has propagated to the view.
     const id = this.getThreadId() ?? await this.initialize();
+    if (isIncognitoId(id)) return;
     await request(`/${id}/history`, "PATCH", body);
   }
 }

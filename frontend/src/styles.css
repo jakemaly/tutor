@@ -221,12 +221,19 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-composer);
   background: var(--composer-bg);
 }
-.aui-composer-row {
+.aui-composer-stack {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.aui-composer-input-row { width: 100%; }
+.aui-composer-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
-.aui-composer-row .aui-composer-input { flex: 1; }
 .aui-thread-viewport-footer-docked .aui-composer-shell { border-color: var(--border); }
 .aui-composer-shell:focus-within {
   outline: 2px solid var(--color-focus);
@@ -267,6 +274,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   white-space: nowrap;
 }
 .aui-composer-whiteboard:hover { background: var(--color-surface-hover); color: var(--foreground); }
+.aui-composer-whiteboard[aria-pressed="true"] { background: var(--color-surface-hover); color: var(--foreground); box-shadow: inset 0 0 0 2px var(--color-focus); }
 .aui-composer-mic {
   width: 40px;
   height: 40px;
@@ -429,12 +437,26 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   flex: none;
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   color: var(--color-text-secondary);
 }
 .board-chat-toggle:hover { background: var(--color-surface-hover); }
+.board-whiteboard-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  color: var(--color-text-secondary);
+  font-size: var(--type-size-control);
+  white-space: nowrap;
+}
+.board-whiteboard-toggle:hover { background: var(--color-surface-hover); color: var(--foreground); }
+.board-whiteboard-toggle[aria-pressed="true"] { background: var(--color-surface-hover); color: var(--foreground); box-shadow: inset 0 0 0 2px var(--color-focus); }
 .whiteboard-dock {
   position: absolute;
   z-index: 1;
@@ -479,12 +501,12 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .board-file > button:last-child {
   position: absolute;
-  top: -5px;
-  right: -5px;
+  top: -8px;
+  right: -8px;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 40px;
+  height: 40px;
   background: var(--color-surface-base);
   border: 1px solid var(--color-border-default);
   border-radius: 50%;
@@ -492,19 +514,27 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .whiteboard-ask {
   flex: none;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 10px;
   background: var(--color-surface-base);
   border: 1px solid var(--color-border-default);
-  border-radius: 28px;
+  border-radius: var(--radius-composer);
   box-shadow: 0 4px 20px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 8%);
 }
 .whiteboard-ask:focus-within { border-color: var(--color-focus); }
+.whiteboard-ask-input-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+.whiteboard-ask-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .whiteboard-ask-input {
   min-width: 0;
   flex: 1;
+  width: 100%;
   field-sizing: content;
   max-height: min(6lh, 20dvh);
   resize: none;
@@ -516,8 +546,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .whiteboard-ask-send {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   background: var(--color-action-accent);
   color: var(--color-surface-base);
@@ -669,7 +699,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 
 @media (max-width: 700px) {
   .aui-composer-whiteboard { padding-inline: 6px; }
-  .aui-composer-whiteboard-label { display: none; }
   .chat-controls { padding-inline: 16px; }
   .aui-thread-content { width: calc(100% - 32px); padding-top: 36px; }
   .aui-thread-content-home { gap: 16px; padding-block: 24px; }

@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { getIncognito, getWhiteboardOpen, setIncognito, setWhiteboardOpen } from "../src/lib/ui-state";
+import { getWhiteboardOpen, isIncognitoId, markIncognito, setWhiteboardOpen } from "../src/lib/ui-state";
 
 describe("ui-state", () => {
-  it("toggles whiteboard and incognito flags", () => {
+  it("toggles whiteboard flag", () => {
     setWhiteboardOpen(true);
-    setIncognito(true);
     expect(getWhiteboardOpen()).toBe(true);
-    expect(getIncognito()).toBe(true);
     setWhiteboardOpen(false);
-    setIncognito(false);
     expect(getWhiteboardOpen()).toBe(false);
-    expect(getIncognito()).toBe(false);
+  });
+
+  it("marks incognito ids individually", () => {
+    markIncognito("thread-incognito");
+    expect(isIncognitoId("thread-incognito")).toBe(true);
+    expect(isIncognitoId("thread-regular")).toBe(false);
+    expect(isIncognitoId(undefined)).toBe(false);
   });
 });

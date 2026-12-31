@@ -31,13 +31,18 @@ vi.mock("tldraw", async () => {
 
 import WhiteboardPanel from "../src/components/whiteboard/whiteboard-panel";
 
+it("uses no persistence key when the panel is incognito", async () => {
+  render(<WhiteboardPanel threadId="incognito-thread" persistenceKey={undefined} />);
+  expect(mocks.boardKey).toBe(undefined);
+});
+
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); mocks.threadId = "thread-1"; });
 
 it("does not send an export after cancellation", async () => {
   let finish!: (value: unknown) => void;
   mocks.exportSelection.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Send selection to tutor" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await act(async () => { finish({ file: new File([], "board.png"), texts: [] }); });
   expect(mocks.uploadAttachment).not.toHaveBeenCalled();
@@ -51,7 +56,7 @@ it("discards an upload if the selected conversation changes", async () => {
   mocks.uploadAttachment.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   mocks.remove.mockResolvedValue(undefined);
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Send selection to tutor" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
   await act(async () => {});
   mocks.threadId = "thread-2";
   await act(async () => { finish(attachment); });
@@ -63,10 +68,10 @@ it("shows an upload failure and allows retrying the selection", async () => {
   mocks.exportSelection.mockResolvedValue({ file: new File([], "board.png"), texts: [] });
   mocks.uploadAttachment.mockRejectedValue(new Error("Upload failed. Check your connection."));
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
-  const form = (await screen.findByRole("button", { name: "Send selection to tutor" })).closest("form")!;
+  const form = (await screen.findByRole("button", { name: "Send message" })).closest("form")!;
   fireEvent.submit(form);
   expect((await screen.findByRole("alert")).textContent).toContain("Check your connection and try again.");
-  expect((screen.getByRole("button", { name: "Send selection to tutor" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
   expect(mocks.append).not.toHaveBeenCalled();
 });
 
@@ -77,7 +82,7 @@ it("opens an existing legacy board only on request and keeps it out of chat", as
   expect(mocks.boardKey).toBe("board-1");
   fireEvent.click(await screen.findByRole("button", { name: "Open previous local whiteboard" }));
   expect(mocks.boardKey).toBe("tutor-whiteboard");
-  expect(screen.queryByRole("button", { name: "Send selection to tutor" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
   expect(mocks.append).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Return to chat whiteboard" }));
   expect(mocks.boardKey).toBe("board-1");
@@ -103,7 +108,7 @@ it("cancels a pending selection when opening the previous board", async () => {
   let finish!: (value: unknown) => void;
   mocks.exportSelection.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Send selection to tutor" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
   fireEvent.click(await screen.findByRole("button", { name: "Open previous local whiteboard" }));
   await act(async () => { finish({ file: new File([], "board.png"), texts: [] }); });
   expect(mocks.uploadAttachment).not.toHaveBeenCalled();

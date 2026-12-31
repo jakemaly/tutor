@@ -28,26 +28,32 @@ export function useWhiteboardOpen() {
   );
 }
 
-let incognito = false;
+const incognitoIds = new Set<string>();
 const incognitoListeners = new Set<() => void>();
+let incognitoVersion = 0;
 
-export function getIncognito() {
-  return incognito;
-}
-
-export function setIncognito(value: boolean) {
-  if (incognito === value) return;
-  incognito = value;
+export function markIncognito(id: string) {
+  if (incognitoIds.has(id)) return;
+  incognitoIds.add(id);
+  incognitoVersion++;
   incognitoListeners.forEach((listener) => listener());
 }
 
-export function subscribeIncognito(listener: () => void) {
+export function isIncognitoId(id: string | undefined) {
+  return !!id && incognitoIds.has(id);
+}
+
+export function subscribeIncognitoIds(listener: () => void) {
   incognitoListeners.add(listener);
   return () => {
     incognitoListeners.delete(listener);
   };
 }
 
-export function useIncognito() {
-  return useSyncExternalStore(subscribeIncognito, getIncognito, () => false);
+export function useIncognitoVersion() {
+  return useSyncExternalStore(
+    subscribeIncognitoIds,
+    () => incognitoVersion,
+    () => 0,
+  );
 }

@@ -378,12 +378,37 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           addFiles(Array.from(event.target.files ?? []));
           event.target.value = "";
         }} />
-        <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
-          <img src={attachmentIcon} alt="" width={24} height={24} />
-        </button>
-        <button type="button" className="board-chat-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
-          <PencilIcon size={20} aria-hidden="true" />
-        </button>
+        <div className="whiteboard-ask-input-row">
+          {hasSelection && <ScanIcon size={20} aria-hidden="true" className="shrink-0" />}
+          <textarea
+            className="whiteboard-ask-input"
+            rows={1}
+            readOnly={sending}
+            onPaste={event => {
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              addFiles(Array.from(event.clipboardData.files));
+            }}
+            value={prompt}
+            onChange={(event) => setPrompt(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
+            aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
+          />
+        </div>
+        <div className="whiteboard-ask-controls">
+          <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
+            <img src={attachmentIcon} alt="" width={24} height={24} />
+          </button>
+          <button type="button" className="board-whiteboard-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
+            <PencilIcon size={20} aria-hidden="true" />
+            <span>Whiteboard mode</span>
+          </button>
         {dictationSupported && !isRunning && !sending && (
           <button type="button" className="board-chat-toggle" aria-label={listening ? "Stop listening" : "Dictate"} aria-pressed={listening} onClick={() => {
             if (listening) { recognitionRef.current?.stop(); setListening(false); return; }
@@ -408,27 +433,6 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
             {listening ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
           </button>
         )}
-        {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
-        <textarea
-          className="whiteboard-ask-input"
-          rows={1}
-          readOnly={sending}
-          onPaste={event => {
-            if (!event.clipboardData.files.length) return;
-            event.preventDefault();
-            addFiles(Array.from(event.clipboardData.files));
-          }}
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
-          aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
-        />
         {asked && (
           <button type="button" aria-label={expanded ? "Hide chat" : "Show chat"} aria-expanded={expanded} className="board-chat-toggle" onClick={() => setExpanded(!expanded)}>
             {expanded ? <ChevronDownIcon size={20} /> : <MessageCircleIcon size={19} />}
@@ -440,11 +444,12 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           type="submit"
           className="whiteboard-ask-send"
           disabled={disabled}
-          aria-label={hasSelection ? "Send selection to tutor" : "Send question"}
+          aria-label="Send message"
         >
           <ArrowUpIcon size={21} aria-hidden="true" />
         </button>}
-        {sending && <button type="button" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+        {sending && <button type="button" className="min-h-10 px-3" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+        </div>
         {error && (
           <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />
         )}

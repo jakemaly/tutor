@@ -264,12 +264,13 @@ const ThreadListItemGroups: FC<{ searchQuery?: string }> = ({
 export const ThreadListNew = forwardRef<
   HTMLButtonElement,
   ComponentPropsWithoutRef<typeof Button> & { labelClassName?: string }
->(({ className, labelClassName, children, ...props }, ref) => {
+>(({ className, labelClassName, children, onClick, ...props }, ref) => {
+  const aui = useAui();
   return (
     <ThreadListPrimitive.New render={<Button ref={ref} variant="ghost" data-slot="aui_thread-list-new" className={cn(
                 "hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal",
                 className,
-              )} {...props} />}>{children ?? (
+              )} onClick={(event) => { try { aui.thread.cancelRun(); } catch { /* no active run */ } onClick?.(event); }} {...props} />}>{children ?? (
                 <>
                   <PlusIcon
                     data-slot="aui_thread-list-new-icon"
@@ -313,6 +314,7 @@ const ThreadListSkeleton: FC = () => {
 };
 
 export const ThreadListItem: FC = () => {
+  const aui = useAui();
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const [isRenaming, setIsRenaming] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -339,6 +341,7 @@ export const ThreadListItem: FC = () => {
       ) : (
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
+          onClick={() => { try { aui.thread.cancelRun(); } catch { /* no active run */ } }}
           data-slot="aui_thread-list-item-trigger"
           className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none group-hover:pe-9 group-has-focus-visible:pe-9 group-has-data-[state=open]:pe-9 group-data-active:pe-9 focus-visible:ring-1"
         >

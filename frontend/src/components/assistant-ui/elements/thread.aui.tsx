@@ -304,37 +304,41 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
           )}
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
-        <div className="aui-composer-row">
-          <ComposerPrimitive.AddAttachment asChild>
-            <TooltipIconButton
-              tooltip="Attach a PDF or image"
-              aria-label="Attach a PDF or image"
-              className="aui-composer-attachment"
-              side="top"
+        <div className="aui-composer-stack">
+          <div className="aui-composer-input-row">
+            <ComposerPrimitive.Input
+              ref={inputRef}
+              placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
+              className="aui-composer-input"
+              rows={1}
+              aria-label="Message Tutor"
+              onKeyDown={onInputKeyDown}
+            />
+          </div>
+          <div className="aui-composer-controls">
+            <ComposerPrimitive.AddAttachment asChild>
+              <TooltipIconButton
+                tooltip="Attach a PDF or image"
+                aria-label="Attach a PDF or image"
+                className="aui-composer-attachment"
+                side="top"
+              >
+                <img src={attachmentIcon} alt="" width={24} height={24} />
+              </TooltipIconButton>
+            </ComposerPrimitive.AddAttachment>
+            <button
+              type="button"
+              aria-pressed={whiteboardOpen}
+              aria-label="Whiteboard mode"
+              title="Whiteboard mode"
+              className="aui-composer-whiteboard"
+              onClick={() => setWhiteboardOpen(true)}
             >
-              <img src={attachmentIcon} alt="" width={24} height={24} />
-            </TooltipIconButton>
-          </ComposerPrimitive.AddAttachment>
-          <button
-            type="button"
-            aria-pressed={whiteboardOpen}
-            aria-label="Whiteboard mode"
-            title="Whiteboard mode"
-            className="aui-composer-whiteboard"
-            onClick={() => setWhiteboardOpen(true)}
-          >
-            <PencilIcon aria-hidden="true" className="size-4" />
-            <span className="aui-composer-whiteboard-label">Whiteboard mode</span>
-          </button>
-          <ComposerPrimitive.Input
-            ref={inputRef}
-            placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
-            className="aui-composer-input"
-            rows={1}
-            aria-label="Message Tutor"
-            onKeyDown={onInputKeyDown}
-          />
-          <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} dictationSupported={dictationSupported} />
+              <PencilIcon aria-hidden="true" className="size-4" />
+              <span className="aui-composer-whiteboard-label">Whiteboard mode</span>
+            </button>
+            <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} dictationSupported={dictationSupported} />
+          </div>
         </div>
       </div>
     </ComposerPrimitive.Root>
@@ -400,22 +404,23 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard; dictatio
       s.composer.submission !== undefined &&
       !(s.thread.isRunning && s.thread.capabilities.cancel),
   );
+  const isDictating = useAuiState((s) => s.composer.dictation !== undefined);
 
   return (
     <div className="aui-composer-actions">
-      {dictationSupported && (
-        <>
-          <ComposerPrimitive.StopDictation asChild>
-            <TooltipIconButton tooltip="Stop listening" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Stop listening">
-              <SquareIcon aria-hidden="true" className="size-4" />
-            </TooltipIconButton>
-          </ComposerPrimitive.StopDictation>
-          <ComposerPrimitive.Dictate asChild>
-            <TooltipIconButton tooltip="Dictate" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Dictate">
-              <MicIcon aria-hidden="true" className="size-4" />
-            </TooltipIconButton>
-          </ComposerPrimitive.Dictate>
-        </>
+      {dictationSupported && !isDictating && (
+        <ComposerPrimitive.Dictate asChild>
+          <TooltipIconButton tooltip="Dictate" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Dictate">
+            <MicIcon aria-hidden="true" className="size-4" />
+          </TooltipIconButton>
+        </ComposerPrimitive.Dictate>
+      )}
+      {dictationSupported && isDictating && (
+        <ComposerPrimitive.StopDictation asChild>
+          <TooltipIconButton tooltip="Stop listening" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Stop listening">
+            <SquareIcon aria-hidden="true" className="size-4" />
+          </TooltipIconButton>
+        </ComposerPrimitive.StopDictation>
       )}
       <div className="aui-composer-submit">
         <AuiIf
