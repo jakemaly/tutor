@@ -86,6 +86,28 @@ test("drawings stay with their conversations across switching and reload", async
   await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
   await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Show chat" })).toHaveCount(0);
+  const persistedShapeCount = async () => page.evaluate(async () => {
+    let count = 0;
+    for (const database of await indexedDB.databases()) {
+      if (!database.name?.startsWith("TLDRAW_DOCUMENT_v2")) continue;
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(database.name!);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        count += await new Promise<number>((resolve, reject) => {
+          const request = db.transaction("records", "readonly").objectStore("records").getAll();
+          request.onsuccess = () => resolve(request.result.filter((record) => (record as { typeName?: unknown }).typeName === "shape").length);
+          request.onerror = () => reject(request.error);
+        });
+      } finally {
+        db.close();
+      }
+    }
+    return count;
+  });
+  await expect.poll(persistedShapeCount).toBeGreaterThanOrEqual(3);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
