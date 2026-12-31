@@ -1253,6 +1253,158 @@ def test_stream_terminal_state(finish, has_error):
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize(
+    "first,second,has_error",
+    [
+        ("stop", "stop", False),
+        ("tool_calls", "tool_calls", False),
+        ("function_call", "function_call", False),
+        ("length", "length", True),
+        ("content_filter", "content_filter", True),
+        ("error", "error", True),
+        ("stop", "length", True),
+        ("length", "stop", True),
+        (None, None, True),
+    ],
+)
+def test_duplicated_finish_reasons(first, second, has_error):
+    def event(delta, reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    events = [
+        event({"role": "assistant"}),
+        event({"content": "Partial answer."}),
+        event({}, first),
+        event({}, second),
+        "data: [DONE]\n\n",
+    ]
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
+        )
+
+    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="fixture",
+        streaming=True,
+        http_async_client=transport,
+        max_retries=0,
+    )
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
+    asyncio.run(transport.aclose())
+    assert "Partial answer." in response.text
+    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
+    assert len(requests) == 1
+
+
+def test_duplicated_tool_calls_finish_reason_still_executes_tool() -> None:
+    requests = []
+    args = {
+        "kind": "mcq",
+        "question": "Where does photosynthesis occur?",
+        "correct_option_ids": ["a"],
+        "options": [
+            {"id": "a", "label": "Chloroplast"},
+            {"id": "b", "label": "Mitochondrion"},
+        ],
+    }
+
+    def event(delta, finish_reason=None):
+        return (
+            "data: "
+            + json.dumps(
+                {
+                    "id": "test",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+                }
+            )
+            + "\n\n"
+        )
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            events = [
+                event(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "study-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "present_study_element",
+                                    "arguments": json.dumps(args),
+                                },
+                            }
+                        ],
+                    }
+                ),
+                event({}, "tool_calls"),
+                event({}, "tool_calls"),
+            ]
+        else:
+            events = [event({"content": "Choose an answer."}), event({}, "stop")]
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        use_responses_api=False,
+        stream_usage=False,
+        streaming=True,
+        http_async_client=http_client,
+    )
+    client = guest_client(create_app(settings=configured_settings(), model=model))
+
+    response = client.post(
+        "/api/chat",
+        json={"messages": [user_message("Quiz me on photosynthesis.")]},
+    )
+    asyncio.run(http_client.aclose())
+
+    assert response.status_code == 200
+    assert len(requests) == 2
+    assert requests[1]["messages"][-1]["role"] == "tool"
+    events = [
+        (line[0], json.loads(line[2:]))
+        for line in response.text.splitlines()
+        if line.startswith(("b:", "c:", "a:"))
+    ]
+    assert [kind for kind, _ in events] == ["b", "c", "a"]
+    assert events[0][1]["toolName"] == "present_study_element"
+    assert json.loads(events[1][1]["argsTextDelta"]) == args
+    assert events[2][1]["result"] == {"presented": True}
+
+
 def test_rejected_finish_reason_is_logged(caplog):
     def event(delta, reason=None):
         return (

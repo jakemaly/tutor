@@ -132,6 +132,7 @@ def create_graph(
             # Stream the chain so the API can forward tokens before the full reply is ready.
             response = None
             seen_token = False
+            finish_reasons = []
             try:
                 # One Langfuse generation per model call, so each retry is traced separately.
                 with generation(settings.llm_model if settings else None) as observation:
@@ -139,19 +140,26 @@ def create_graph(
                         if not seen_token and chunk.content:
                             first_model_token(observation)
                             seen_token = True
+                        reason = (getattr(chunk, "response_metadata", None) or {}).get(
+                            "finish_reason"
+                        )
+                        if reason is not None:
+                            finish_reasons.append(reason)
                         # LangGraph stores one final assistant message; merge each delta into it.
                         response = chunk if response is None else response + chunk
-                    if isinstance(model, ChatOpenAI):
-                        reason = (
-                            response.response_metadata.get("finish_reason") if response else None
+                    if isinstance(model, ChatOpenAI) and (
+                        not finish_reasons
+                        or any(
+                            reason not in {"stop", "tool_calls", "function_call"}
+                            for reason in finish_reasons
                         )
-                        if reason not in {"stop", "tool_calls", "function_call"}:
-                            logger.warning(
-                                "Unexpected finish_reason %s for model %s",
-                                reason,
-                                model.model_name,
-                            )
-                            raise IncompleteModelStream(reason)
+                    ):
+                        logger.warning(
+                            "Unexpected finish_reason %s for model %s",
+                            finish_reasons,
+                            model.model_name,
+                        )
+                        raise IncompleteModelStream(finish_reasons)
                     if response is not None:
                         generation_usage(observation, response.usage_metadata)
             except APIError as error:
