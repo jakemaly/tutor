@@ -44,6 +44,9 @@ SCRIPTS: dict[str, list[Any]] = {
 class ScriptedModel(BaseChatModel):
     """A fake chat model whose streaming behavior is chosen by the last message."""
 
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "ScriptedModel":
+        return self
+
     @property
     def _llm_type(self) -> str:
         return "scripted-test-model"
