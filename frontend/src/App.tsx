@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -12,11 +13,19 @@ import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
   AssistantRuntimeProvider,
   useAui,
+  useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
+import {
+  friendlyError,
+  STALL_SECONDS,
+  STALLED_MESSAGE,
+  stalledMessageIds,
+  type ServerRejection,
+} from "@/lib/chat-errors";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
   SavedThreadHistoryAdapter,
@@ -41,6 +50,8 @@ const MAX_CHAT_SIZE = 45;
 
 export default function App() {
   const [error, setError] = useState<string | null>(null);
+  const rejection = useRef<ServerRejection | null>(null);
+  const handleStall = useCallback(() => setError(STALLED_MESSAGE), []);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
   const [isPortrait, setIsPortrait] = useState(
@@ -64,10 +75,36 @@ export default function App() {
         protocol: "data-stream",
         body: async () => ({ thread_id: (await aui.threadListItem.initialize()).remoteId }),
         adapters: { attachments: attachmentAdapter },
-        onResponse: (response) => {
-          if (response.ok) setError(null);
+        onResponse: async (response) => {
+          if (response.ok) {
+            rejection.current = null;
+            setError(null);
+            return;
+          }
+          const info: ServerRejection = {
+            status: response.status,
+            requestId: response.headers.get("x-request-id") ?? undefined,
+          };
+          try {
+            const body = await response.clone().json();
+            if (typeof body?.detail === "string") info.detail = body.detail;
+            if (typeof body?.code === "string") info.code = body.code;
+            if (typeof body?.request_id === "string") info.requestId = body.request_id;
+          } catch {
+            // Non-JSON error body; the status code is still enough.
+          }
+          rejection.current = info;
         },
-        onError: (cause) => setError(cause.message),
+        onError: (cause) => {
+          console.error("[chat] request failed", {
+            status: rejection.current?.status,
+            code: rejection.current?.code,
+            requestId: rejection.current?.requestId,
+            cause: cause instanceof Error ? cause.message : String(cause),
+          });
+          setError(friendlyError(cause, rejection.current));
+          rejection.current = null;
+        },
       });
     },
   });
@@ -133,6 +170,7 @@ export default function App() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <StalledStreamWatchdog onStall={handleStall} />
       <TooltipProvider>
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
@@ -196,6 +234,29 @@ export default function App() {
       </TooltipProvider>
     </AssistantRuntimeProvider>
   );
+}
+
+// A dropped connection can leave the stream open with no more data, so the answer would spin
+// forever. If a running answer gets no new text for STALL_SECONDS, end it and explain why.
+function StalledStreamWatchdog({ onStall }: { onStall: () => void }) {
+  const aui = useAui();
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const lastMessageId = useAuiState((s) => s.thread.messages.at(-1)?.id ?? "");
+  // Grows as streamed text arrives, which restarts the countdown below.
+  const progress = useAuiState((s) => JSON.stringify(s.thread.messages.at(-1) ?? null).length);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = setTimeout(() => {
+      console.error("[chat] stream stalled", { seconds: STALL_SECONDS, messageId: lastMessageId });
+      stalledMessageIds.add(lastMessageId);
+      aui.thread().cancelRun();
+      onStall();
+    }, STALL_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [isRunning, progress, lastMessageId, aui, onStall]);
+
+  return null;
 }
 
 function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {

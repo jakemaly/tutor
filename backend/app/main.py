@@ -1,6 +1,5 @@
-"""FastAPI bridge between assistant-ui's data stream and LangGraph."""
+"""FastAPI application for the tutor chat API."""
 
-# asyncio preserves cancellation so a browser Stop can reach the model request.
 import asyncio
 import base64
 import json
@@ -18,6 +17,7 @@ from uuid import UUID, uuid4
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -45,6 +45,15 @@ from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
+from app.resilience import (
+    ChatLimits,
+    ChatStats,
+    ModelTimeout,
+    Slot,
+    classify_exception,
+    learner_message,
+    new_request_id,
+)
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
 from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
 
@@ -62,6 +71,14 @@ MODEL_FAILURE_MESSAGE = (
 TOOL_REJECTION_MESSAGE = (
     "The model could not produce a valid document. Try again, or ask for something shorter."
 )
+
+# Make content-safe chat diagnostics visible in the dev terminal next to uvicorn's logs.
+_app_logger = logging.getLogger("app")
+if not _app_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s:     [%(name)s] %(message)s"))
+    _app_logger.addHandler(_handler)
+    _app_logger.setLevel(logging.INFO)
 
 
 class ChatRequest(BaseModel):
@@ -101,6 +118,20 @@ def _message_text(message: dict[str, Any]) -> str:
             raise HTTPException(status_code=422, detail="Only text messages are supported.")
         return "".join(part["text"] for part in content)
     raise HTTPException(status_code=422, detail="Only text messages are supported.")
+
+
+def _text_length(message: dict[str, Any]) -> int:
+    """Count only typed text, so attached files and tool traces don't trip the length limit."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(
+            len(part["text"])
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return 0
 
 
 def _messages_for_graph(
@@ -354,6 +385,7 @@ async def _stream_graph(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     on_text=None,
+    on_activity=None,
 ) -> None:
     """Forward cited answer text and tool status, keeping skill text and file bytes server-side."""
     calls: dict[str, tuple[str, Any]] = {}
@@ -386,6 +418,8 @@ async def _stream_graph(
         async for mode, payload in graph.astream(
             {"messages": messages}, stream_mode=["messages", "updates"]
         ):
+            if on_activity:
+                on_activity()
             if controller.is_cancelled:
                 break
             if mode == "messages":
@@ -401,6 +435,8 @@ async def _stream_graph(
                             for call in message.tool_calls:
                                 if call["name"] in UI_ONLY_TOOLS:
                                     tool = await controller.add_tool_call(call["name"], call["id"])
+                                    if on_activity:
+                                        on_activity("tool")
                                     # The document body is large and not needed by the browser.
                                     args = (
                                         {"format": call["args"].get("format")}
@@ -443,14 +479,118 @@ async def _stream_graph(
                 logger.exception("Could not close tool call %s", name)
 
 
+async def _with_timeouts(work: Any, limits: ChatLimits, progress: dict[str, Any]) -> None:
+    """Run the model stream; raise ModelTimeout if it is slow to start, stalls, or runs too long."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    task = asyncio.ensure_future(work)
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.05)
+            now = loop.time()
+            if now - started > limits.total_timeout:
+                raise ModelTimeout("total")
+            if progress["seen"] and now - progress["last"] > limits.idle_timeout:
+                raise ModelTimeout("idle")
+            if not progress["seen"] and now - started > limits.first_token_timeout:
+                raise ModelTimeout("first_token")
+        task.result()
+    finally:
+        # Cancelling the task also cancels the underlying model request instead of leaking it.
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                logger.debug("Ignoring error while stopping the model stream", exc_info=True)
+
+
+def _rejection(
+    status: int,
+    code: str,
+    detail: str,
+    request_id: str,
+    stats: ChatStats,
+    started: float,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """A consistent, content-safe JSON rejection that is also counted in diagnostics."""
+    stats.record(
+        request_id=request_id,
+        outcome=f"rejected_{code}",
+        status=status,
+        duration_ms=round((perf_counter() - started) * 1000),
+    )
+    return JSONResponse(
+        status_code=status,
+        content={"detail": detail, "code": code, "request_id": request_id},
+        headers={"X-Request-ID": request_id, **(headers or {})},
+    )
+
+
+class ChatBodyLimit:
+    """ASGI middleware: reject oversized /api/chat bodies before FastAPI parses them."""
+
+    def __init__(self, app: Any, max_bytes: int, on_reject: Any) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.on_reject = on_reject
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        is_chat = (
+            scope.get("type") == "http"
+            and scope.get("method") == "POST"
+            and scope.get("path") == "/api/chat"
+        )
+        if not is_chat:
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and declared.isdigit():
+            if int(declared) > self.max_bytes:
+                await self.on_reject(scope, receive, send)
+            else:
+                await self.app(scope, receive, send)
+            return
+
+        # No Content-Length (chunked upload): buffer up to the limit, then replay the body.
+        chunks: list[bytes] = []
+        size = 0
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] != "http.request":
+                return
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.max_bytes:
+                await self.on_reject(scope, receive, send)
+                return
+            chunks.append(chunk)
+            more_body = message.get("more_body", False)
+        body = b"".join(chunks)
+        replayed = False
+
+        async def replay() -> dict:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
     artifacts: ArtifactBackend | None = None,
     attachment_store: AttachmentStore | None = None,
+    limits: ChatLimits | None = None,
 ) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
+    chat_limits = limits or ChatLimits.from_env()
     if artifacts is None:
         artifacts = ArtifactStore()
         if os.environ.get("VERCEL"):
@@ -459,12 +599,29 @@ def create_app(
                 "may run several instances, so downloads can 404. Pass a shared store to "
                 "create_app(artifacts=...); see docs/study-documents.md."
             )
+
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
     graph = create_graph(model, app_settings, artifacts) if model is not None else None
 
     app = FastAPI(title="Tutor API", version="0.1.0")
     app.state.settings = app_settings
     app.state.graph = graph
+    app.state.chat_stats = ChatStats(limits=chat_limits)
+
+    async def reject_oversized(scope: dict, receive: Any, send: Any) -> None:
+        response = _rejection(
+            413,
+            "request_too_large",
+            "Your message is too long. Shorten it or start a new chat, then try again.",
+            new_request_id(),
+            app.state.chat_stats,
+            perf_counter(),
+        )
+        await response(scope, receive, send)
+
+    app.add_middleware(
+        ChatBodyLimit, max_bytes=chat_limits.max_body_bytes, on_reject=reject_oversized
+    )
     app.state.artifacts = artifacts
     threads = (
         PostgresThreads(app_settings.database_url.get_secret_value())
@@ -536,6 +693,11 @@ def create_app(
             "status": "ok",
             "model_configured": app_settings.model_configured or model is not None,
         }
+
+    @app.get("/api/chat/diagnostics")
+    async def chat_diagnostics() -> dict:
+        """Counts, timings, and outcomes for recent chats. Never includes message text."""
+        return app.state.chat_stats.snapshot()
 
     @app.get("/api/artifacts/{artifact_id}")
     async def artifact(artifact_id: str, inline: bool = False) -> Response:
@@ -622,17 +784,60 @@ def create_app(
     async def chat(request: ChatRequest, owner: Owner) -> DataStreamResponse:
         """Validate supplied history, run the graph, and return assistant-ui stream events."""
         started = perf_counter()
+        request_id = new_request_id()
+        stats: ChatStats = app.state.chat_stats
+        if len(request.messages) > chat_limits.max_messages:
+            return _rejection(
+                413,
+                "too_many_messages",
+                "This conversation is too long. Start a new chat and try again.",
+                request_id,
+                stats,
+                started,
+            )
+        if any(
+            _text_length(message) > chat_limits.max_message_chars
+            for message in request.messages
+            if message.get("role") == "user"
+        ):
+            return _rejection(
+                413,
+                "message_too_long",
+                "One of the messages is too long. Shorten it and try again.",
+                request_id,
+                stats,
+                started,
+            )
         if request.thread_id is not None:
             await run_in_threadpool(threads.get, owner, request.thread_id)
+
         selected_graph = app.state.graph
         if selected_graph is None:
             if not app_settings.model_configured:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
+                return _rejection(
+                    503,
+                    "model_not_configured",
+                    "Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
+                    request_id,
+                    stats,
+                    started,
                 )
-            # Build lazily so health/UI still work without credentials, then reuse the graph.
-            selected_graph = create_graph(create_chat_model(app_settings), app_settings, artifacts)
+            try:
+                # Build lazily so health/UI still work without credentials, then reuse the graph.
+                selected_graph = create_graph(
+                    create_chat_model(app_settings), app_settings, artifacts
+                )
+            except Exception as exc:
+                logger.exception("Chat model failed to start (request_id=%s)", request_id)
+                return _rejection(
+                    503,
+                    "model_start_failed",
+                    "The model could not be started. Check the model settings in .env and the "
+                    f"backend logs. (Reference: {request_id}, {type(exc).__name__})",
+                    request_id,
+                    stats,
+                    started,
+                )
             app.state.graph = selected_graph
 
         allowed_source_ids = _source_ids_from_messages(request.messages)
@@ -648,6 +853,18 @@ def create_app(
             )
 
         request_token = uuid4().hex
+        if not stats.try_acquire():
+            return _rejection(
+                429,
+                "too_many_concurrent",
+                "The tutor is busy with other learners right now. Wait a few seconds, "
+                "then press Retry.",
+                request_id,
+                stats,
+                started,
+                {"Retry-After": str(chat_limits.retry_after_seconds)},
+            )
+        slot = Slot(stats)
 
         async def run(controller: RunController) -> None:
             """Forward graph text to the stream and translate failures into safe UI errors."""
@@ -657,51 +874,76 @@ def create_app(
             )
             first_text_ms = None
             outcome = "completed"
+            progress: dict[str, Any] = {"last": 0.0, "seen": False, "tool": False}
 
             def saw_text():
                 nonlocal first_text_ms
                 if first_text_ms is None:
                     first_text_ms = round((perf_counter() - started) * 1000)
 
+            def on_activity(kind: str | None = None) -> None:
+                progress["last"] = asyncio.get_running_loop().time()
+                progress["seen"] = True
+                if kind == "tool":
+                    progress["tool"] = True
+
             with chat_turn(tracer, request.thread_id) as span:
                 try:
-                    await _stream_graph(
-                        selected_graph,
-                        input_messages,
-                        controller,
-                        sources,
-                        allowed_source_ids,
-                        saw_text,
+                    await _with_timeouts(
+                        _stream_graph(
+                            selected_graph,
+                            input_messages,
+                            controller,
+                            sources,
+                            allowed_source_ids,
+                            saw_text,
+                            on_activity,
+                        ),
+                        chat_limits,
+                        progress,
                     )
                     if controller.is_cancelled:
                         outcome = "cancelled"
+                    elif first_text_ms is None and not progress["tool"]:
+                        outcome = "empty_response"
+                        controller.add_error(learner_message(outcome, False, request_id))
                 except asyncio.CancelledError:
                     # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"
                     raise
                 except Exception as error:
-                    outcome = "error"
+                    outcome = classify_exception(error)
                     # Keep provider details out of logs; the browser gets an actionable message.
-                    logger.error("Chat model request failed (%s)", type(error).__name__)
+                    logger.error(
+                        "Chat model request failed (%s, request_id=%s)",
+                        type(error).__name__,
+                        request_id,
+                    )
                     report_error(error_client, "chat", error)
                     controller.add_error(
                         TOOL_REJECTION_MESSAGE
                         if is_tool_call_rejection(error)
-                        else MODEL_FAILURE_MESSAGE
+                        else learner_message(outcome, first_text_ms is not None, request_id)
                     )
                 finally:
                     app.state.model_requests.pop(request_token, None)
+                    slot.release()
+                    duration_ms = round((perf_counter() - started) * 1000)
+                    stats.record(
+                        request_id=request_id,
+                        outcome=outcome,
+                        status=200,
+                        duration_ms=duration_ms,
+                        first_text_ms=first_text_ms,
+                    )
                     if span:
-                        metadata = {
-                            "outcome": outcome,
-                            "duration_ms": round((perf_counter() - started) * 1000),
-                        }
+                        metadata = {"outcome": outcome, "duration_ms": duration_ms}
                         if first_text_ms is not None:
                             metadata["first_text_ms"] = first_text_ms
                         safe_trace(
                             span.update,
                             metadata=metadata,
-                            level="ERROR" if outcome == "error" else "DEFAULT",
+                            level="DEFAULT" if outcome in ("completed", "cancelled") else "ERROR",
                         )
 
         run_stream = create_run(run)
@@ -710,11 +952,15 @@ def create_app(
 
         async def body():
             # The encoder doesn't close the upstream run when the browser stops reading.
-            async with aclosing(run_stream), aclosing(encoded_stream):
-                async for chunk in encoded_stream:
-                    yield chunk
+            try:
+                async with aclosing(run_stream), aclosing(encoded_stream):
+                    async for chunk in encoded_stream:
+                        yield chunk
+            finally:
+                slot.release()
 
         response.body_iterator = body()
+        response.headers["X-Request-ID"] = request_id
         if tracer or error_client:
 
             def flush_telemetry():
@@ -729,5 +975,4 @@ def create_app(
     return app
 
 
-# Uvicorn imports this module-level ASGI app when started by the root dev command.
 app = create_app()

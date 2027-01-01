@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { DocumentCard } from "@/components/assistant-ui/elements/document-card";
 import { cn } from "@/lib/utils";
+import { friendlyError, STALLED_MESSAGE, stalledMessageIds } from "@/lib/chat-errors";
 import attachmentIcon from "@/assets/attachment.svg";
 import microphoneIcon from "@/assets/microphone.svg";
 import {
@@ -330,6 +331,7 @@ const AssistantMessage: FC = () => {
           }}
         />
         <AssistantWaiting />
+        <AssistantMessageStatus />
       </div>
 
       <AssistantError />
@@ -345,6 +347,45 @@ const AssistantMessage: FC = () => {
   );
 };
 
+// Show assistant-ui's error or stopped state under the answer. Partial text above stays visible.
+const AssistantMessageStatus: FC = () => {
+  const status = useAuiState((s) => s.message.status);
+  const messageId = useAuiState((s) => s.message.id);
+  if (status?.type !== "incomplete") return null;
+
+  // The stall watchdog cancels dead streams; those should not read as "you stopped".
+  const stalled = stalledMessageIds.has(messageId);
+  const cancelled = status.reason === "cancelled" && !stalled;
+  const text = stalled
+    ? STALLED_MESSAGE
+    : cancelled
+      ? "You stopped this answer."
+      : status.reason === "error"
+        ? friendlyError(status.error)
+        : "The answer ended unexpectedly. Press Retry to ask again.";
+
+  return (
+    <div
+      data-slot="aui_assistant-message-status"
+      role={cancelled ? "status" : "alert"}
+      className={cn(
+        "mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2 text-sm",
+        cancelled
+          ? "border-border bg-muted/50 text-muted-foreground"
+          : "border-destructive/30 bg-destructive/10 text-destructive",
+      )}
+    >
+      <span className="min-w-0 flex-1">{text}</span>
+      {/* Reload re-sends the same question; the learner's message stays in the thread. */}
+      <ActionBarPrimitive.Reload asChild>
+        <Button type="button" variant="outline" size="sm" className="h-7 px-3">
+          <RefreshCwIcon className="size-3.5" />
+          Retry
+        </Button>
+      </ActionBarPrimitive.Reload>
+    </div>
+      );
+};
 const AssistantError: FC = () => {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
