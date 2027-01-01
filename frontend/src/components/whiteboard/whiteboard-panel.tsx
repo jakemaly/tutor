@@ -1,6 +1,6 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
-import { useAui, useAuiState, type DictationAdapter, WebSpeechDictationAdapter } from "@assistant-ui/react";
+import { useAui, useAuiState, type DictationAdapter } from "@assistant-ui/react";
 import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, MicIcon } from "lucide-react";
 import attachmentIcon from "@/assets/attachment.svg";
 import {
@@ -48,6 +48,7 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
+import { TutorDictationAdapter } from "@/lib/dictation";
 import { draftStore } from "@/lib/whiteboard-draft";
 import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
 import { useObjectUrl } from "@/hooks/use-object-url";
@@ -298,8 +299,13 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   const dictationBase = useRef("");
   useEffect(() => {
     if (!dictation) return;
+    const unsubscribe = dictation.onSpeech(({ transcript, isFinal }) => {
+      const text = dictationBase.current ? `${dictationBase.current} ${transcript}` : transcript;
+      if (isFinal !== false) dictationBase.current = text;
+      setPrompt(text);
+    });
     const timer = setInterval(() => { if (dictation.status.type === "ended") setDictation(undefined); }, 100);
-    return () => { clearInterval(timer); void dictation.stop(); };
+    return () => { unsubscribe(); clearInterval(timer); void dictation.stop(); };
   }, [dictation]);
 
   const hasSelection = selectedIds.length > 0;
@@ -399,17 +405,11 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
           />
         </div>
         <div className="whiteboard-ask-controls">
-        {WebSpeechDictationAdapter.isSupported() && !isRunning && !sending && (
+        {TutorDictationAdapter.isSupported() && !isRunning && !sending && (
           <button type="button" className="board-chat-toggle" aria-label={dictation ? "Stop listening" : "Dictate"} aria-pressed={!!dictation} onClick={() => {
             if (dictation) { setDictation(undefined); return; }
             dictationBase.current = prompt;
-            const session = new WebSpeechDictationAdapter().listen();
-            session.onSpeech(({ transcript, isFinal }) => {
-              const text = dictationBase.current ? `${dictationBase.current} ${transcript}` : transcript;
-              if (isFinal !== false) dictationBase.current = text;
-              setPrompt(text);
-            });
-            setDictation(session);
+            setDictation(new TutorDictationAdapter().listen());
           }}>
             {dictation ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
           </button>

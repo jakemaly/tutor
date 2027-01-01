@@ -14,10 +14,10 @@ import {
   useAui,
   useAuiState,
   useRemoteThreadListRuntime,
-  WebSpeechDictationAdapter,
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
+import { TutorDictationAdapter } from "@/lib/dictation";
 import { ErrorBoundary, ErrorState } from "@/components/error-state";
 import { clearAppError, reportAppError, useAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
@@ -51,7 +51,7 @@ const useChatRuntime = (body: () => Promise<Record<string, unknown>>) =>
     body,
     adapters: {
       attachments: attachmentAdapter,
-      dictation: new WebSpeechDictationAdapter(),
+      dictation: new TutorDictationAdapter(),
     },
     onResponse: async (response) => {
       if (response.status === 401) resetGuest();
@@ -134,13 +134,13 @@ export default function App() {
             {error && (
               <ErrorState
                 className="app-error"
-                title={error === "session" ? "Could not start your session." : error === "new-chat" ? "Could not start a new chat." : "Could not access saved chats."}
-                detail={error === "session" ? "Retry, then send your message again." : error === "storage" ? "Try the action again." : "Please try again."}
-                actionLabel={error === "storage" ? "Dismiss" : "Retry"}
+                title={error === "microphone" ? "Could not start voice input." : error === "session" ? "Could not start your session." : error === "new-chat" ? "Could not start a new chat." : "Could not access saved chats."}
+                detail={error === "microphone" ? "Allow microphone access in your browser, then try again." : error === "session" ? "Retry, then send your message again." : error === "storage" ? "Try the action again." : "Please try again."}
+                actionLabel={error === "storage" || error === "microphone" ? "Dismiss" : "Retry"}
                 retrying={retrying}
                 onRetry={() => {
                   if (error === "new-chat") { startNewChat(); return; }
-                  if (error === "storage") { clearAppError("storage"); return; }
+                  if (error === "storage" || error === "microphone") { clearAppError(error); return; }
                   setRetrying(true);
                   void ensureGuest().then(async () => {
                     if (error === "list" || runtime.threads.getState().loadError) await runtime.threads.reload();

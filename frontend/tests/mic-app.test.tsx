@@ -47,3 +47,15 @@ it("hides the mic where speech recognition is unsupported", async () => {
   await screen.findByLabelText("Message Tutor");
   expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
 });
+
+it("explains how to continue when the browser blocks the microphone", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("SpeechRecognition", class extends MockSpeechRecognition {
+    start() { this.dispatchEvent(Object.assign(new Event("error"), { error: "not-allowed" })); this.dispatchEvent(new Event("end")); }
+  });
+  render(<App />);
+  await click("Dictate");
+  await screen.findByText("Could not start voice input.");
+  await click("Dismiss");
+  expect(screen.queryByText("Could not start voice input.")).toBeNull();
+});

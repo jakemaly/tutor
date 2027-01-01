@@ -175,10 +175,10 @@ test("asking about selected work sends its preview and keeps the drawing centere
 
 test("keyboard shortcuts work after the whiteboard is closed and reopened", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-canvas")).toBeVisible();
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await page.locator(".tl-canvas").click();
   await page.keyboard.press("d");
   await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");

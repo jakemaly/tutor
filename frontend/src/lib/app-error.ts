@@ -1,6 +1,6 @@
 import { createStore } from "./store";
 
-export type AppError = "session" | "list" | "storage" | "new-chat";
+export type AppError = "session" | "list" | "storage" | "new-chat" | "microphone";
 
 export const { get: getAppError, set: reportAppError, use: useAppError } = createStore<AppError | null>(null);
 

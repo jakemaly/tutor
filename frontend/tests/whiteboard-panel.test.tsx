@@ -75,6 +75,16 @@ it("whiteboard Send stops dictation", async () => {
   expect(MockRecognition.stopCount).toBeGreaterThan(0);
 });
 
+it("speech recognised after dictation stops does not refill the question", async () => {
+  vi.stubGlobal("SpeechRecognition", MockRecognition);
+  render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+  const instance = MockRecognition.instances.at(-1)!;
+  fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  await act(async () => { instance.fireResult({ results: [{ isFinal: true, 0: { transcript: "late words" } }], resultIndex: 0 }); });
+  expect((document.querySelector(".whiteboard-ask-input") as HTMLTextAreaElement).value).toBe("");
+});
+
 it("uses no persistence key when the panel is incognito", async () => {
   render(<WhiteboardPanel threadId="incognito-thread" persistenceKey={undefined} />);
   expect(mocks.boardKey).toBe(undefined);
