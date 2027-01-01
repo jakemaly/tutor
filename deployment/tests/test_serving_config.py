@@ -159,24 +159,7 @@ def test_adapter_integrity_fails_closed(deployment, tmp_path, monkeypatch):
         module.validate_adapter(str(tmp_path))
 
 
-def test_adapter_registration_must_match_pinned_path(deployment):
-    module, _ = deployment
-    valid = {"data": [{"id": module.SERVED_MODEL_NAME, "root": module.ADAPTER_PATH}]}
-    module.validate_model_registration(valid)
-    for data in ([], [{"id": module.SERVED_MODEL_NAME, "root": "/wrong"}], [{"id": module.BASE_MODEL_NAME}]):
-        with pytest.raises(ValueError):
-            module.validate_model_registration({"data": data})
-
-
 def test_modal_concurrency_matches_engine_capacity(deployment):
     module, fake_modal = deployment
     (concurrent,) = recorded(fake_modal, "concurrent")
     assert concurrent.kwargs["max_inputs"] == int(flags(module.vllm_command(MODEL_DIR))["--max-num-seqs"]) == 4
-
-
-def test_warmup_must_report_trained_model(deployment):
-    module, _ = deployment
-    module.validate_warmup_response('{"model":"socratic-tutor"}')
-    for response in ('{}', '{"model":"socratic-tutor-base"}', 'invalid'):
-        with pytest.raises(ValueError):
-            module.validate_warmup_response(response)

@@ -170,8 +170,6 @@ export const attachmentAdapter = {
 } satisfies AttachmentAdapter;
 
 export async function uploadAttachment(file: File, signal?: AbortSignal): Promise<CompleteAttachment> {
-  if (!ACCEPTED_TYPES.has(file.type)) throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
-  if (file.size > MAX_FILE_SIZE) throw new Error("Attachments must be 4 MiB or smaller.");
   const id = crypto.randomUUID();
   try {
     for await (const _progress of uploadFile(file, id, signal)) { void _progress; }

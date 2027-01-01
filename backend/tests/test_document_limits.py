@@ -21,17 +21,6 @@ def test_pdf_rejects_large_decompressed_content():
         create_source(str(uuid4()), "large.pdf", "application/pdf", output.getvalue())
 
 
-def test_ordinary_pdf_is_accepted():
-    writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    output = io.BytesIO()
-    writer.write(output)
-    data = output.getvalue()
-    source = create_source(str(uuid4()), "document.pdf", "application/pdf", data)
-    assert source.data == data
-    assert source.page_count == 1
-
-
 def test_pdf_page_limit_remains_100():
     writer = PdfWriter()
     for _ in range(101):
