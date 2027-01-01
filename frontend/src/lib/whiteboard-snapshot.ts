@@ -1,7 +1,6 @@
 import type { Editor, TLShapeId } from "tldraw";
 
-// Matches the attachment limit enforced by attachments.ts and the backend.
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+import { MAX_FILE_SIZE } from "./attachments";
 
 export type WhiteboardSnapshot = {
   file: File;
@@ -21,9 +20,9 @@ export async function exportSelection(
       padding: 16,
       scale,
     }));
-    if (blob.size <= MAX_IMAGE_BYTES) break;
+    if (blob.size <= MAX_FILE_SIZE) break;
   }
-  if (!blob || blob.size > MAX_IMAGE_BYTES) {
+  if (!blob || blob.size > MAX_FILE_SIZE) {
     throw new Error("The selection is too large to send. Select a smaller area.");
   }
 

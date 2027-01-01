@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run --environment jsdom"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.32",

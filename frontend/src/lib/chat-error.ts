@@ -43,14 +43,14 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
 
   let body: LimitBody;
   try {
-    body = JSON.parse(response[2]) as LimitBody;
+    body = JSON.parse(response[2]) ?? {};
   } catch {
     return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
   }
 
   if (body.reason === "daily_limit") {
-    const reset = body.reset_at ? formatReset(body.reset_at) : undefined;
-    const used = body.limit ? `You've used all ${body.limit} replies for today.` : "";
+    const reset = typeof body.reset_at === "string" ? formatReset(body.reset_at) : undefined;
+    const used = typeof body.limit === "number" && Number.isFinite(body.limit) ? `You've used all ${body.limit} replies for today.` : "";
     const when = reset ? `Chat is available again ${reset}.` : "Chat is available again tomorrow.";
     return {
       title: body.detail || "Daily reply limit reached.",

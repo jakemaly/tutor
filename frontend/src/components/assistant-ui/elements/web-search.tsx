@@ -1,10 +1,6 @@
-"use client";
-
-import type { ComponentProps } from "react";
 import { SearchIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { field, mono, ShimmerLabel } from "@/components/surfaces";
-import { take } from "@/components/range";
 
 export interface WebSearchResult {
   title: string;
@@ -15,27 +11,16 @@ export interface WebSearchResult {
 export function WebSearch({
   query,
   results,
-  visibleResults,
   searching,
-  cycle,
-  className,
-  ...props
-}: Omit<
-  ComponentProps<"div">,
-  "children" | "query" | "results" | "visibleResults" | "searching" | "cycle"
-> & {
+}: {
   query: string;
   results: readonly WebSearchResult[];
-  visibleResults: number;
   searching: boolean;
-  cycle: number;
 }) {
   return (
     <div
       data-slot="web-search"
-      className={cn("flex w-full max-w-sm flex-col gap-2.5", className)}
-
-      {...props}
+      className="flex w-full max-w-sm flex-col gap-2.5"
     >
       <span
         className={cn(
@@ -60,12 +45,12 @@ export function WebSearch({
         )}
       </div>
       <div className="flex min-h-[5.75rem] flex-col">
-        {take(results, visibleResults).map((result) => (
+        {results.map((result) => (
           <a
             href={result.url}
             target="_blank"
             rel="noopener noreferrer"
-            key={`${cycle}-${result.url}`}
+            key={result.url}
             className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both hover:bg-foreground/[0.03] -mx-2.5 flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors duration-300"
           >
             <span className="bg-foreground/[0.06] text-muted-foreground flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-medium">

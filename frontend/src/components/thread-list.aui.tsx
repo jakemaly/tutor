@@ -35,6 +35,9 @@ import {
 
 export const ThreadList: FC = () => {
   const [search, setSearch] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const loadFailed = useAuiState((s) => Boolean(s.threads.loadError));
+  const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
 
   return (
@@ -44,6 +47,25 @@ export const ThreadList: FC = () => {
         <ThreadListSearch value={search} onValueChange={setSearch} />
       )}
       <ThreadListItems searchQuery={hasThreads ? search : ""} />
+      <Button
+        variant="ghost"
+        className="h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal"
+        aria-expanded={showArchived}
+        aria-controls="archived-chats"
+        onClick={() => setShowArchived((shown) => !shown)}
+      >
+        <ArchiveIcon className="size-4 shrink-0" />
+        Archived chats
+      </Button>
+      {showArchived && (
+        <div id="archived-chats" className="flex flex-col gap-0.5">
+          {archivedCount === 0 ? !loadFailed && (
+            <p className="text-muted-foreground px-2.5 py-2 text-sm">No archived chats</p>
+          ) : (
+            <ThreadListPrimitive.Items archived components={{ ThreadListItem: ArchivedThreadListItem }} />
+          )}
+        </div>
+      )}
     </ThreadListRoot>
   );
 };
@@ -160,7 +182,7 @@ export type ThreadListGroup = { label: string; indices: number[] };
  * or while the local day start is unknown during server render and hydration,
  * in which case `filteredIndices` keeps the runtime order.
  */
-export const useThreadListGroups = (searchQuery = "") => {
+const useThreadListGroups = (searchQuery = "") => {
   const threadIds = useAuiState((s) => s.threads.threadIds);
   const threadItems = useAuiState((s) => s.threads.threadItems);
 
@@ -360,6 +382,20 @@ export const ThreadListItem: FC = () => {
     </ThreadListItemPrimitive.Root>
   );
 };
+
+const ArchivedThreadListItem: FC = () => (
+  <ThreadListItemPrimitive.Root
+    data-slot="aui_thread-list-item"
+    className="hover:bg-muted flex min-h-8 items-center gap-2 rounded-md px-2.5 text-sm"
+  >
+    <span className="min-w-0 flex-1 truncate">
+      <ThreadListItemPrimitive.Title fallback="New Chat" />
+    </span>
+    <ThreadListItemPrimitive.Unarchive render={<Button variant="ghost" size="sm" className="h-7 px-2" />}>
+      Restore
+    </ThreadListItemPrimitive.Unarchive>
+  </ThreadListItemPrimitive.Root>
+);
 
 const ThreadListItemRename: FC<{
   onDone: (restoreFocus: boolean) => void;

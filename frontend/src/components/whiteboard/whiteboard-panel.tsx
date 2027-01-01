@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { SendIcon } from "lucide-react";
 import {
@@ -45,7 +45,7 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
-import { uploadAttachment } from "@/lib/attachments";
+import { attachmentAdapter, uploadAttachment } from "@/lib/attachments";
 import { useDailyLimitReached } from "@/lib/chat-limits";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
@@ -189,14 +189,37 @@ const COMPONENTS: TLComponents = {
   Background: IsometricDotBackground,
 };
 
-export default function WhiteboardPanel() {
+export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId: string; persistenceKey: string }) {
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
+  const [legacyOpen, setLegacyOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      try {
+        const name = "TLDRAW_DOCUMENT_v2tutor-whiteboard";
+        const exists = typeof indexedDB.databases === "function"
+          ? (await indexedDB.databases()).some((database) => database.name === name)
+          : JSON.parse(localStorage.getItem("TLDRAW_DB_NAME_INDEX_v2") || "[]").includes(name);
+        if (active) setHasLegacyBoard(exists);
+      } catch {
+        if (active) setHasLegacyBoard(false);
+      }
+    };
+    void check();
+    return () => { active = false; };
+  }, []);
 
   return (
     <div className="whiteboard-panel" aria-label="Whiteboard">
+      {hasLegacyBoard && <button type="button" className="new-chat-button" onClick={() => { setEditor(null); setLegacyOpen(!legacyOpen); }}>
+        {legacyOpen ? "Return to chat whiteboard" : "Open previous local whiteboard"}
+      </button>}
       <div className="whiteboard-canvas">
         <Tldraw
-          persistenceKey="tutor-whiteboard"
+          key={legacyOpen ? "legacy" : persistenceKey}
+          persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
           licenseKey={LICENSE_KEY}
           components={COMPONENTS}
           onMount={(mounted) => {
@@ -210,17 +233,19 @@ export default function WhiteboardPanel() {
           }}
         />
       </div>
-      {editor && <AskBar editor={editor} />}
+      {editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
     </div>
   );
 }
 
-function AskBar({ editor }: { editor: Editor }) {
+function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   // Asking about the board sends a message, so it follows the daily limit like Send.
   const dailyLimited = useDailyLimitReached();
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -231,20 +256,27 @@ function AskBar({ editor }: { editor: Editor }) {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    const abort = new AbortController();
+    controller.current = abort;
     setSending(true);
     setError(null);
     try {
       const { file, texts } = await exportSelection(editor, selectedIds);
-      const attachment = await uploadAttachment(file);
+      abort.signal.throwIfAborted();
+      const attachment = await uploadAttachment(file, abort.signal);
+      if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) {
+        void attachmentAdapter.remove(attachment).catch(() => {});
+        return;
+      }
       aui.thread.append({
         content: [{ type: "text", text: buildWhiteboardPrompt(prompt, texts) }],
         attachments: [attachment],
       });
       setPrompt("");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setSending(false);
+      if (!abort.signal.aborted) setSending(false);
     }
   };
 
@@ -270,6 +302,7 @@ function AskBar({ editor }: { editor: Editor }) {
         <SendIcon className="size-4" aria-hidden="true" />
         <span>{sending ? "Sending…" : "Ask tutor"}</span>
       </button>
+      {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
       {error && (
         <p className="whiteboard-ask-error" role="alert">
           {error}

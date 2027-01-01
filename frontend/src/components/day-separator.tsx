@@ -1,5 +1,3 @@
-"use client";
-
 import { useAuiState } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { mono } from "./surfaces";
@@ -15,22 +13,13 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 export function MessageDaySeparator() {
-  const messageId = useAuiState((state) => state.message.id);
+  const show = useAuiState((state) => {
+    const previous = state.thread.messages[state.message.index - 1]?.createdAt;
+    return state.message.createdAt.toDateString() !== previous?.toDateString();
+  });
   const createdAt = useAuiState((state) => state.message.createdAt);
-  const messages = useAuiState((state) => state.thread.messages);
-  const messageIndex = messages.findIndex((message) => message.id === messageId);
-  const previousMessage = messages
-    .slice(0, messageIndex)
-    .reverse()
-    .find((message) => message.role !== "system");
 
-  if (
-    messageIndex < 0 ||
-    (previousMessage &&
-      dayFormat.format(previousMessage.createdAt) === dayFormat.format(createdAt))
-  ) {
-    return null;
-  }
+  if (!show) return null;
 
   return (
     <div

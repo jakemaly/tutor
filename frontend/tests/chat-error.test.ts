@@ -51,3 +51,7 @@ describe("chat error popup text", () => {
     });
   });
 });
+
+it("keeps status-specific guidance when a proxy returns a null body", () => {
+  expect(describeChatError("Status 401: null").detail).toContain("Retry");
+});

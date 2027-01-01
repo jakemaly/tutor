@@ -47,7 +47,7 @@ export function ThreadListSidebar({
       {props.collapsible !== "none" && <SidebarRail />}
       <SidebarFooter className="aui-sidebar-footer border-t">
         <p className="px-2.5 py-2 text-xs text-muted-foreground">
-          Chats are saved in this browser.
+          Chats are saved on the server and linked to this browser.
         </p>
       </SidebarFooter>
     </Sidebar>

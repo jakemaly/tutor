@@ -9,7 +9,7 @@ import { ensureGuest } from "./saved-threads";
 
 type UploadAttachment = PendingAttachment & { sourceId?: string };
 
-const MAX_FILE_SIZE = 4 * 1024 * 1024;
+export const MAX_FILE_SIZE = 4 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
   "application/pdf",
   "image/jpeg",
@@ -18,8 +18,9 @@ const ACCEPTED_TYPES = new Set([
 ]);
 const activeUploads = new Map<string, XMLHttpRequest>();
 
-async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
+async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncGenerator<number> {
   await ensureGuest();
+  signal?.throwIfAborted();
   const request = new XMLHttpRequest();
   activeUploads.set(id, request);
   let progress = 0;
@@ -45,7 +46,8 @@ async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
     } else {
       let message = "Upload failed. Please try again.";
       try {
-        message = JSON.parse(request.responseText).detail || message;
+        const body: unknown = JSON.parse(request.responseText);
+        if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string" && body.detail.trim()) message = body.detail;
       } catch {
         // Keep the generic message when the server does not return JSON.
       }
@@ -66,6 +68,8 @@ async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
     finished = true;
     notify();
   };
+  const abort = () => request.abort();
+  signal?.addEventListener("abort", abort, { once: true });
   request.send(file);
 
   while (!finished || progress > lastYielded) {
@@ -76,6 +80,7 @@ async function* uploadFile(file: File, id: string): AsyncGenerator<number> {
     }
     if (!finished) await new Promise<void>((resolve) => (wake = resolve));
   }
+  signal?.removeEventListener("abort", abort);
   if (failure) throw failure;
 }
 
@@ -164,12 +169,19 @@ export const attachmentAdapter = {
   },
 } satisfies AttachmentAdapter;
 
-export async function uploadAttachment(file: File): Promise<CompleteAttachment> {
-  let uploaded: PendingAttachment | undefined;
-  for await (const attachment of attachmentAdapter.add({ file })) uploaded = attachment;
-  if (!uploaded) throw new Error("Upload failed. Please try again.");
-  if (uploaded.status.type === "incomplete") {
-    throw new Error(uploaded.status.message || "Upload failed. Please try again.");
+export async function uploadAttachment(file: File, signal?: AbortSignal): Promise<CompleteAttachment> {
+  const id = crypto.randomUUID();
+  try {
+    for await (const _progress of uploadFile(file, id, signal)) { void _progress; }
+    signal?.throwIfAborted();
+    return await attachmentAdapter.send({
+      id, type: file.type.startsWith("image/") ? "image" : "document", name: file.name,
+      contentType: file.type, file, status: { type: "requires-action", reason: "composer-send" },
+    });
+  } catch (error) {
+    if (signal?.aborted) {
+      void fetch(`/api/attachments/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    throw error;
   }
-  return attachmentAdapter.send(uploaded);
 }
