@@ -162,7 +162,8 @@ def _turn_items(request: ChatRequest, stream: str | None = None) -> list[dict[st
     items.append(
         {
             "parentId": user_id,
-            "durable": True,
+            # Until the reply completes, the browser may save the text it received.
+            "durable": stream is not None,
             "message": {
                 "id": request.unstable_assistantMessageId,
                 "role": "assistant",
@@ -722,10 +723,18 @@ async def _stream_graph(
 
 
 async def _add_suggestions(
-    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+    model: BaseChatModel,
+    messages: list[BaseMessage],
+    reply: str,
+    controller: RunController,
+    timeout_s: float,
 ) -> None:
     """Attach optional follow-up prompts as a UI-only tool call after the reply."""
-    prompts = await suggest_next_prompts(model, messages, reply)
+    try:
+        async with asyncio.timeout(timeout_s):
+            prompts = await suggest_next_prompts(model, messages, reply)
+    except TimeoutError:
+        return
     if not prompts or controller.is_cancelled:
         return
     tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
@@ -1117,7 +1126,11 @@ def create_app(
                             outcome = "cancelled"
                         elif app_settings.suggested_prompts_enabled:
                             await _add_suggestions(
-                                app.state.model, input_messages, reply, controller
+                                app.state.model,
+                                input_messages,
+                                reply,
+                                controller,
+                                app_settings.chat_idle_timeout_s,
                             )
                 except TimeoutError:
                     # Text already streamed stays in the reply; the guest sees why it stopped.
