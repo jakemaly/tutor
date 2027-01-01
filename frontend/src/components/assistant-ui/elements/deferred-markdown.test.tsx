@@ -24,4 +24,20 @@ describe("deferred Markdown", () => {
     cleanup();
     error.mockRestore();
   });
+
+  it("loads again for messages shown after a failed load", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const load = vi.fn()
+      .mockRejectedValueOnce(new Error("load failed"))
+      .mockResolvedValue({ default: () => <strong>Formatted answer</strong> });
+    const Text = createDeferredMarkdown(load);
+    render(<Text text="Plain answer" />);
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(load).toHaveBeenCalledTimes(1);
+    cleanup();
+    render(<Text text="Plain answer" />);
+    expect(await screen.findByText("Formatted answer")).toBeTruthy();
+    cleanup();
+    error.mockRestore();
+  });
 });
