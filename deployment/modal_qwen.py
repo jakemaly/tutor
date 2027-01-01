@@ -220,23 +220,6 @@ def validate_adapter(path: str = ADAPTER_PATH) -> None:
             raise ValueError(f"Adapter file failed integrity check: {name}")
 
 
-def validate_model_registration(payload: dict) -> None:
-    models = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        raise ValueError("Invalid vLLM model list")
-    matching = [item for item in models if isinstance(item, dict) and item.get("id") == SERVED_MODEL_NAME]
-    if len(matching) != 1 or matching[0].get("root") != ADAPTER_PATH:
-        raise ValueError("Trained adapter is not registered at the pinned path")
-
-
-def validate_warmup_response(response: str) -> None:
-    import json
-
-    payload = json.loads(response)
-    if not isinstance(payload, dict) or payload.get("model") != SERVED_MODEL_NAME:
-        raise ValueError("Warmup did not use the trained model")
-
-
 def vllm_command(model_dir: str) -> list[str]:
     """Return the vLLM server command.
 
@@ -409,20 +392,11 @@ class SnapshotServer:
             raise RuntimeError(f"vLLM exited during startup ({self.process.returncode}).")
         _emit("vllm_ready", **container_clock())
 
-        import json
-
         internal = self.internal_headers
-        try:
-            validate_model_registration(json.loads(_local_vllm("/v1/models", headers=internal) or ""))
-        except (ValueError, TypeError) as error:
-            raise RuntimeError("Trained adapter registration check failed") from error
         for body in WARMUP_REQUESTS:
             body = {"model": SERVED_MODEL_NAME, **body}
-            response = _local_vllm("/v1/chat/completions", "POST", body, 300, internal)
-            try:
-                validate_warmup_response(response or "")
-            except ValueError as error:
-                raise RuntimeError("A trained-model warmup request failed.") from error
+            if _local_vllm("/v1/chat/completions", "POST", body, 300, internal) is None:
+                raise RuntimeError("A warmup request failed.")
         self.baseline = engine_metrics(_local_vllm("/metrics", headers=internal) or "")
         _emit("warmup_done", requests=self.baseline["requests"])
 

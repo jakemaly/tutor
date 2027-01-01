@@ -1,13 +1,7 @@
-"use client";
-
 import type { ReactNode } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import {
-  CollapsibleRoot as Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./collapsible-root";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { collapsePanel } from "@/components/surfaces";
 import { ThinkingIndicator } from "./thinking-indicator";
 
@@ -17,7 +11,6 @@ export interface ToolTimelineProps {
   onOpenChange: (open: boolean) => void;
   restingLabel: string;
   activeLabel: string;
-  className?: string;
   children?: ReactNode;
 }
 
@@ -27,25 +20,24 @@ export function ToolTimeline({
   onOpenChange,
   restingLabel,
   activeLabel,
-  className,
   children,
 }: ToolTimelineProps) {
   return (
-    <Collapsible
+    <Collapsible.Root
       data-slot="tool-timeline"
       open={open}
       onOpenChange={onOpenChange}
-      className={cn("w-full max-w-sm", className)}
+      className="my-2 w-full"
     >
-      <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-[13.5px] transition-colors outline-none">
+      <Collapsible.Trigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-[13.5px] transition-colors outline-none">
         <ChevronRightIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] group-data-open/trigger:rotate-90 group-data-panel-open/trigger:rotate-90 motion-reduce:transition-none" />
         {streaming ? <ThinkingIndicator label={activeLabel} /> : <span>{restingLabel}</span>}
-      </CollapsibleTrigger>
-      <CollapsibleContent className={cn(collapsePanel, "outline-none")}>
+      </Collapsible.Trigger>
+      <Collapsible.Panel className={cn(collapsePanel, "outline-none")}>
         <div className="flex flex-col gap-2.5 ps-4 pt-2.5">
           {children}
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }

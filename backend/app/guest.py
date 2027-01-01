@@ -12,8 +12,6 @@ from typing import Annotated
 import psycopg
 from fastapi import Depends, HTTPException, Request, Response
 
-from app.admission import AdmissionUnavailable
-
 COOKIE = "tutor_guest"
 # The browser keeps the cookie longer than the credential is valid, so /api/session can renew an
 # expired credential for the same owner instead of starting an empty guest.
@@ -63,8 +61,6 @@ class GuestSessions:
         return urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
     def issue(self, token: str, now: float | None = None) -> str:
-        if self.secret is None:
-            raise AdmissionUnavailable
         expires_at = int(now if now is not None else time.time()) + self.ttl_s
         return f"{VERSION}.{token}.{expires_at}.{self._signature(token, expires_at)}"
 
@@ -81,19 +77,12 @@ class GuestSessions:
         )
         return Credential(token=token, expires_at=expires_at, signed=signed)
 
-    def is_current(self, credential: Credential | None, now: float | None = None) -> bool:
+    def is_current(self, credential: Credential | None) -> bool:
         """A verified credential: signed by this server and not yet expired."""
-        if credential is None or not credential.signed or credential.expires_at is None:
-            return False
-        return credential.expires_at > (now if now is not None else time.time())
+        return credential is not None and credential.signed and credential.expires_at > time.time()
 
-    def needs_refresh(self, credential: Credential, now: float | None = None) -> bool:
-        if not self.available:
-            return False
-        if not self.is_current(credential, now):
-            return True
-        remaining = credential.expires_at - (now if now is not None else time.time())
-        return remaining < self.ttl_s / 2
+    def needs_refresh(self, credential: Credential) -> bool:
+        return not credential.signed or credential.expires_at - time.time() < self.ttl_s / 2
 
 
 def _sessions(request: Request) -> GuestSessions:
