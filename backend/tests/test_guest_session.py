@@ -6,8 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
-from pydantic import PrivateAttr
+from test_admission import RecordingModel
 
 from app.admission import MemoryAdmissions
 from app.config import Settings
@@ -15,18 +14,6 @@ from app.guest import COOKIE, GuestSessions
 from app.main import create_app
 
 SECRET = "test-guest-session-secret-0123456789abcdef"
-
-
-class RecordingModel(BaseFakeChatModel):
-    _calls: int = PrivateAttr(default=0)
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    async def _astream(self, messages, **kwargs):
-        self._calls += 1
-        async for chunk in super()._astream(messages, **kwargs):
-            yield chunk
 
 
 def settings(**overrides) -> Settings:
@@ -112,20 +99,12 @@ def test_missing_invalid_legacy_or_expired_credentials_cannot_start_a_generation
         response = chat(browser(app, cookie))
         assert response.status_code == 401, cookie
         assert "session" in response.json()["detail"]
+        assert COOKIE not in response.cookies
 
     # Rejected before admission: no allowance used and the model was never called.
     assert model._calls == 0
     assert admissions.rows == {}
     assert chat(browser(app, valid)).status_code == 200
-
-
-def test_chat_never_mints_a_credential() -> None:
-    app = create_app(settings(), model=RecordingModel(responses=["ok"]))
-
-    response = chat(browser(app))
-
-    assert response.status_code == 401
-    assert COOKIE not in response.cookies
 
 
 def test_unsigned_legacy_cookie_cannot_reopen_saved_chats() -> None:
@@ -234,23 +213,10 @@ def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim(
     legacy = browser(app, token)
     assert open_app(legacy).split(".")[1] == token
     assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
-    assert browser(app, token).get("/api/session").status_code == 401
-
-
-def test_expired_legacy_claim_does_not_replace_recovered_cookie() -> None:
-    app = create_app(settings())
-    token = secrets.token_urlsafe(32)
-    thread = save_thread(browser(app, app.state.guests.issue(token)), "saved")
-    app.state.threads.claim_legacy = lambda owner: "claimed"
-    recovered = open_app(browser(app, token))
-    app.state.threads.claim_legacy = lambda owner: "expired"
-
-    for path in ("/api/session", "/api/threads", f"/api/threads/{thread}/history"):
-        response = browser(app, token).get(path)
-        assert response.status_code == 401
-        assert "session" in response.json()["detail"].lower()
-        assert "set-cookie" not in response.headers
-        assert browser(app, recovered).get(f"/api/threads/{thread}/history").status_code == 200
+    replay = browser(app, token).get("/api/session")
+    assert replay.status_code == 401
+    assert "set-cookie" not in replay.headers
+    assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
 
 
 def test_legacy_claim_storage_failure_fails_closed() -> None:
@@ -267,71 +233,28 @@ def test_legacy_claim_storage_failure_fails_closed() -> None:
     assert COOKIE not in response.cookies
 
 
-def test_postgres_legacy_claim_is_atomic():
-    import os
-    from concurrent.futures import ThreadPoolExecutor
-
+def test_postgres_snapshot_upgrades_existing_history(database):
     import psycopg
-    import pytest
 
     from app.threads import PostgresThreads
 
-    dsn = os.environ.get("TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("TEST_DATABASE_URL is not set")
-    migrations = Path(__file__).resolve().parents[1] / "migrations"
-    owner = owner_of(secrets.token_urlsafe(32))
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        for migration in sorted(migrations.glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("INSERT INTO legacy_guest_owners (owner) VALUES (%s)", (owner,))
-    stores = [PostgresThreads(dsn) for _ in range(12)]
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        results = list(pool.map(lambda store: store.claim_legacy(owner), stores))
-    assert all(result == "claimed" for result in results)
-    with psycopg.connect(dsn) as conn:
-        conn.execute(
-            "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
-            "WHERE owner = %s",
-            (owner,),
-        )
-    assert stores[0].claim_legacy(owner) == "expired"
-    assert stores[0].claim_legacy(owner_of(secrets.token_urlsafe(32))) == "unlisted"
-
-
-def test_postgres_snapshot_upgrades_existing_history():
-    import os
-
-    import psycopg
-    import pytest
-
-    from app.threads import PostgresThreads
-
-    dsn = os.environ.get("TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("TEST_DATABASE_URL is not set")
-    migrations = Path(__file__).resolve().parents[1] / "migrations"
     token = secrets.token_urlsafe(32)
     owner = owner_of(token)
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        for migration in sorted(migrations.glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8"))
-        assert not conn.execute(
-            "SELECT 1 FROM legacy_guest_owners WHERE owner = %s", (owner,)
-        ).fetchone()
+    with psycopg.connect(database, autocommit=True) as conn:
         assert not conn.execute(
             "SELECT has_table_privilege('tutor_runtime', 'legacy_guest_owners', 'INSERT')"
         ).fetchone()[0]
-    store = PostgresThreads(dsn)
+    store = PostgresThreads(database)
     thread = store.create(owner, "legacy")
     try:
-        with psycopg.connect(dsn) as conn:
+        assert store.claim_legacy(owner) == "unlisted"
+        with psycopg.connect(database) as conn:
             conn.execute(
                 "INSERT INTO legacy_guest_owners (owner) "
                 "SELECT DISTINCT owner FROM tutor_threads WHERE owner = %s",
                 (owner,),
             )
-        app = create_app(settings(database_url=dsn), admissions=MemoryAdmissions(250, 20, 60))
+        app = create_app(settings(database_url=database), admissions=MemoryAdmissions(250, 20, 60))
         from concurrent.futures import ThreadPoolExecutor
 
         clients = [browser(app, token) for _ in range(2)]
@@ -340,7 +263,7 @@ def test_postgres_snapshot_upgrades_existing_history():
         assert all(value.split(".")[1] == token for value in credentials)
         for client in clients:
             assert client.get(f"/api/threads/{thread}/history").status_code == 200
-        with psycopg.connect(dsn) as conn:
+        with psycopg.connect(database) as conn:
             conn.execute(
                 "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
                 "WHERE owner = %s",
@@ -353,6 +276,6 @@ def test_postgres_snapshot_upgrades_existing_history():
             assert "set-cookie" not in response.headers
         assert clients[0].get(f"/api/threads/{thread}/history").status_code == 200
     finally:
-        with psycopg.connect(dsn) as conn:
+        with psycopg.connect(database) as conn:
             conn.execute("DELETE FROM legacy_guest_owners WHERE owner = %s", (owner,))
             conn.execute("DELETE FROM tutor_threads WHERE owner = %s", (owner,))

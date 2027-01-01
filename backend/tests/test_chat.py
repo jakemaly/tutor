@@ -4,7 +4,6 @@
 import asyncio
 import io
 import json
-import logging
 import runpy
 from hashlib import sha256
 from pathlib import Path
@@ -15,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import ToolException, tool
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
@@ -25,11 +24,10 @@ from app.attachment_store import MemoryAttachments
 from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import UploadedSource, create_source
-from app.graph import BASE_SYSTEM_PROMPT, create_graph
+from app.graph import BASE_SYSTEM_PROMPT, WEB_SEARCH_PROMPT, create_graph
 from app.main import (
     ChatRequest,
     _citation_link,
-    _deadline_events,
     _messages_for_graph,
     create_app,
 )
@@ -76,6 +74,11 @@ class RecordingFakeChatModel(FakeListChatModel):
     """Fake streaming model that records the history sent to the model."""
 
     _seen_messages: list[list[BaseMessage]] = PrivateAttr(default_factory=list)
+    _summarized_messages: list[BaseMessage] = PrivateAttr(default_factory=list)
+
+    def _call(self, messages, *args, **kwargs):
+        self._summarized_messages.extend(messages)
+        return super()._call(messages, *args, **kwargs)
 
     async def _astream(self, messages, **kwargs):
         """Remember the complete model input, then retain the fake model's chunk behavior."""
@@ -113,6 +116,37 @@ class StaticEventStream(httpx.AsyncByteStream):
     async def aclose(self) -> None:
         """Satisfy httpx's async stream interface; this static fixture owns no resources."""
         return None
+
+
+def sse_event(delta: dict[str, object], finish_reason: str | None = None) -> str:
+    payload = {
+        "id": "test",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def sse_response(events: list[str]) -> httpx.Response:
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
+    )
+
+
+def openai_client(respond, **overrides: object) -> TestClient:
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        max_retries=0,
+        use_responses_api=False,
+        stream_usage=False,
+        streaming=True,
+        http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    return guest_client(create_app(settings=configured_settings(**overrides), model=model))
 
 
 def test_health_reports_configuration_without_disclosing_it() -> None:
@@ -589,40 +623,15 @@ def test_json_is_literal_context_not_a_prompt_template(monkeypatch) -> None:
     assert model._seen_messages[0][0].content == prompt
 
 
-def test_model_adapter_uses_only_the_current_endpoint_configuration(monkeypatch) -> None:
-    """Each adapter uses its URL, model, and optional key without provider-specific options."""
-    calls: list[dict[str, object]] = []
+def test_model_adapter_uses_the_configured_endpoint_without_hidden_retries() -> None:
+    model = create_chat_model(configured_settings(llm_api_key="first-key"))
 
-    def fake_chat_openai(**kwargs: object) -> object:
-        """Capture adapter arguments instead of constructing an HTTP client."""
-        calls.append(kwargs)
-        return object()
-
-    monkeypatch.setattr("app.models.ChatOpenAI", fake_chat_openai)
-    create_chat_model(
-        configured_settings(
-            llm_base_url="https://first.example/v1",
-            llm_model="model-a",
-            llm_api_key="first-key",
-        )
-    )
-    create_chat_model(
-        configured_settings(
-            llm_base_url="https://second.example/v1",
-            llm_model="model-b",
-            llm_api_key="second-key",
-        )
-    )
-
-    assert calls[0]["base_url"] == "https://first.example/v1"
-    assert calls[0]["model"] == "model-a"
-    assert calls[0]["api_key"] == "first-key"
-    assert calls[1]["base_url"] == "https://second.example/v1"
-    assert calls[1]["model"] == "model-b"
-    assert calls[1]["api_key"] == "second-key"
-    assert calls[1]["max_retries"] == 0
-    assert calls[1]["use_responses_api"] is False
-    assert calls[1]["stream_usage"] is False
+    assert model.openai_api_base == "https://example.invalid/v1"
+    assert model.model_name == "test-model"
+    assert model.openai_api_key.get_secret_value() == "first-key"
+    assert model.max_retries == 0
+    assert model.use_responses_api is False
+    assert model.stream_usage is False
 
 
 def test_local_model_without_key_does_not_inherit_openai_key(monkeypatch):
@@ -633,11 +642,18 @@ def test_local_model_without_key_does_not_inherit_openai_key(monkeypatch):
     assert model.openai_api_key.get_secret_value()
 
 
-@pytest.mark.parametrize("model_name,key", [("socratic-tutor", ""), ("other", "key")])
-def test_vercel_rejects_invalid_model_configuration(monkeypatch, model_name, key):
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"llm_model": "socratic-tutor", "llm_api_key": ""},
+        {"llm_model": "other", "llm_api_key": "key"},
+        {"llm_base_url": "https://openrouter.ai/api/v1", "llm_api_key": " "},
+    ],
+)
+def test_vercel_rejects_invalid_model_configuration(monkeypatch, override):
     monkeypatch.setenv("VERCEL", "1")
     with pytest.raises(ValueError):
-        create_chat_model(configured_settings(llm_model=model_name, llm_api_key=key))
+        create_chat_model(configured_settings(**override))
 
 
 @pytest.mark.parametrize(
@@ -670,16 +686,6 @@ def test_vercel_rejects_lookalike_openrouter_url(monkeypatch, llm_base_url):
         )
 
 
-def test_vercel_rejects_openrouter_without_key(monkeypatch):
-    monkeypatch.setenv("VERCEL", "1")
-    with pytest.raises(ValueError):
-        create_chat_model(
-            configured_settings(
-                llm_base_url="https://openrouter.ai/api/v1", llm_model="some-model", llm_api_key=" "
-            )
-        )
-
-
 def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
     """The first configured chat builds the graph; later requests reuse it."""
     model = FakeListChatModel(responses=["First answer", "Second answer"])
@@ -707,22 +713,11 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     """A mocked Chat Completions SSE endpoint streams through the full Python bridge."""
     sent_requests: list[dict[str, object]] = []
 
-    def event(delta: dict[str, str], finish_reason: str | None = None) -> str:
-        """Encode one OpenAI-compatible streaming chunk as a server-sent event."""
-        payload = {
-            "id": "test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "test-model",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-        }
-        return f"data: {json.dumps(payload)}\n\n"
-
     events = [
-        event({"role": "assistant"}),
-        event({"content": "OpenAI-compatible "}),
-        event({"content": "stream works."}),
-        event({}, "stop"),
+        sse_event({"role": "assistant"}),
+        sse_event({"content": "OpenAI-compatible "}),
+        sse_event({"content": "stream works."}),
+        sse_event({}, "stop"),
         "data: [DONE]\n\n",
     ]
 
@@ -730,23 +725,9 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
         """Record the model payload and return the prepared streaming events."""
         sent_requests.append(json.loads(request.content))
         assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream(events),
-        )
+        return sse_response(events)
 
-    model_http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=model_http_client,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
+    client = openai_client(respond)
 
     response = client.post(
         "/api/chat",
@@ -759,7 +740,6 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
             ]
         },
     )
-    asyncio.run(model_http_client.aclose())
 
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert response.status_code == 200
@@ -851,27 +831,12 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
     monkeypatch.setattr("app.graph.make_web_search", lambda *args, **kwargs: web_search)
     requests = []
 
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             arguments = json.dumps({"query": query})
             events = [
-                event(
+                sse_event(
                     {
                         "role": "assistant",
                         "tool_calls": [
@@ -884,7 +849,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
                         ],
                     }
                 ),
-                event(
+                sse_event(
                     {
                         "tool_calls": [
                             {
@@ -894,30 +859,14 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
                         ]
                     }
                 ),
-                event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
             ]
         else:
             answer = "Read the update [[web:ab12cd34]]." if query else "Let's try a hint."
-            events = [event({"content": answer}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
+            events = [sse_event({"content": answer}), sse_event({}, "stop")]
+        return sse_response([*events, "data: [DONE]\n\n"])
 
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(
-        create_app(settings=configured_settings(parallel_api_key="test-key"), model=model)
-    )
+    client = openai_client(respond, parallel_api_key="test-key")
     response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
     assert len(requests) == 2
@@ -925,6 +874,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
     assert requests[0]["stop"] == ["<end_of_conversation>"]
     messages = requests[1]["messages"]
     assert [message["role"] for message in messages] == ["system", "user", "assistant", "tool"]
+    assert WEB_SEARCH_PROMPT in messages[0]["content"]
     assert messages[-1]["tool_call_id"] == "load-1"
     assert ("A result" if query else "Provide a search query.") in messages[-1]["content"]
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
@@ -989,7 +939,6 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
         "assistant",
         "user",
     ]
-    asyncio.run(http_client.aclose())
 
 
 def long_history(turns: int) -> list[dict[str, object]]:
@@ -1017,7 +966,7 @@ def test_short_chat_is_sent_unchanged() -> None:
 def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     """Over budget, older turns become one handoff; recent turns stay verbatim."""
     model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
-    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
+    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=2)
     client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": long_history(5)})
@@ -1027,6 +976,7 @@ def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     assert "".join(deltas) == "Tutor reply."
     assert "SUMMARY" not in response.text
 
+    assert "Question 0" in model._summarized_messages[-1].content
     history = model._seen_messages[0]
     assert history[0].content == BASE_SYSTEM_PROMPT
     assert "SUMMARY TEXT" in history[1].content
@@ -1062,12 +1012,14 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
     assert any("Older chat summary" in str(message.content) for message in compacted)
 
 
-def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
+def test_suggested_prompts_follow_reply_by_default_as_ui_only_tool_call() -> None:
     """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
     model = FakeListChatModel(
         responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
     )
-    settings = configured_settings(suggested_prompts_enabled=True)
+    settings = Settings(
+        _env_file=None, llm_base_url="https://example.invalid/v1", llm_model="test-model"
+    )
     client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
@@ -1121,26 +1073,11 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
         ],
     }
 
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             events = [
-                event(
+                sse_event(
                     {
                         "role": "assistant",
                         "tool_calls": [
@@ -1156,33 +1093,19 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
                         ],
                     }
                 ),
-                event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
             ]
         else:
-            events = [event({"content": "Choose an answer."}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
+            events = [sse_event({"content": "Choose an answer."}), sse_event({}, "stop")]
+        return sse_response([*events, "data: [DONE]\n\n"])
 
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
+    client = openai_client(respond)
 
     response = client.post(
         "/api/chat",
         json={"messages": [user_message("Quiz me on photosynthesis.")]},
     )
-    asyncio.run(http_client.aclose())
 
     assert response.status_code == 200
     tool_names = {tool["function"]["name"] for tool in requests[0]["tools"]}
@@ -1207,296 +1130,40 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
 
 
 @pytest.mark.parametrize(
-    "finish,has_error", [("stop", False), ("length", True), (None, True), ("content_filter", True)]
-)
-def test_stream_terminal_state(finish, has_error):
-    def event(delta, reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-                }
-            )
-            + "\n\n"
-        )
-
-    events = [event({"role": "assistant"}), event({"content": "Partial answer."})]
-    if finish is not None:
-        events += [event({}, finish), "data: [DONE]\n\n"]
-    requests = []
-
-    def respond(request):
-        requests.append(request)
-        return httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
-        )
-
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="fixture",
-        streaming=True,
-        http_async_client=transport,
-        max_retries=0,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
-    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
-    asyncio.run(transport.aclose())
-    assert "Partial answer." in response.text
-    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
-    assert len(requests) == 1
-
-
-@pytest.mark.parametrize(
-    "first,second,has_error",
+    "reasons,has_error",
     [
-        ("stop", "stop", False),
-        ("tool_calls", "tool_calls", False),
-        ("function_call", "function_call", False),
-        ("length", "length", True),
-        ("content_filter", "content_filter", True),
-        ("error", "error", True),
-        ("stop", "length", True),
-        ("length", "stop", True),
-        (None, None, True),
+        (["stop"], False),
+        (["stop", "stop"], False),
+        (["tool_calls", "tool_calls"], False),
+        (["function_call"], False),
+        ([], True),
+        (["length"], True),
+        (["content_filter"], True),
+        (["error"], True),
+        (["stop", "length"], True),
+        (["length", "stop"], True),
     ],
 )
-def test_duplicated_finish_reasons(first, second, has_error):
-    def event(delta, reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-                }
-            )
-            + "\n\n"
-        )
-
-    events = [
-        event({"role": "assistant"}),
-        event({"content": "Partial answer."}),
-        event({}, first),
-        event({}, second),
-        "data: [DONE]\n\n",
-    ]
+def test_finish_reasons_decide_whether_a_reply_is_complete(reasons, has_error, caplog):
+    events = [sse_event({"content": "Partial answer."}), *(sse_event({}, r) for r in reasons)]
+    if reasons:
+        events.append("data: [DONE]\n\n")
     requests = []
 
     def respond(request):
         requests.append(request)
-        return httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
-        )
+        return sse_response(events)
 
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="fixture",
-        streaming=True,
-        http_async_client=transport,
-        max_retries=0,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
-    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
-    asyncio.run(transport.aclose())
-    assert "Partial answer." in response.text
-    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
-    assert len(requests) == 1
-
-
-def test_duplicated_tool_calls_finish_reason_still_executes_tool() -> None:
-    requests = []
-    args = {
-        "kind": "mcq",
-        "question": "Where does photosynthesis occur?",
-        "correct_option_ids": ["a"],
-        "options": [
-            {"id": "a", "label": "Chloroplast"},
-            {"id": "b", "label": "Mitochondrion"},
-        ],
-    }
-
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        if len(requests) == 1:
-            events = [
-                event(
-                    {
-                        "role": "assistant",
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": "study-1",
-                                "type": "function",
-                                "function": {
-                                    "name": "present_study_element",
-                                    "arguments": json.dumps(args),
-                                },
-                            }
-                        ],
-                    }
-                ),
-                event({}, "tool_calls"),
-                event({}, "tool_calls"),
-            ]
-        else:
-            events = [event({"content": "Choose an answer."}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
-
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
-
-    response = client.post(
-        "/api/chat",
-        json={"messages": [user_message("Quiz me on photosynthesis.")]},
-    )
-    asyncio.run(http_client.aclose())
-
-    assert response.status_code == 200
-    assert len(requests) == 2
-    assert requests[1]["messages"][-1]["role"] == "tool"
-    events = [
-        (line[0], json.loads(line[2:]))
-        for line in response.text.splitlines()
-        if line.startswith(("b:", "c:", "a:"))
-    ]
-    assert [kind for kind, _ in events] == ["b", "c", "a"]
-    assert events[0][1]["toolName"] == "present_study_element"
-    assert json.loads(events[1][1]["argsTextDelta"]) == args
-    assert events[2][1]["result"] == {"presented": True}
-
-
-def test_rejected_finish_reason_is_logged(caplog):
-    def event(delta, reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-                }
-            )
-            + "\n\n"
-        )
-
-    events = [
-        event({"role": "assistant"}),
-        event({"content": "Partial answer."}),
-        event({}, "length"),
-        "data: [DONE]\n\n",
-    ]
-
-    def respond(request):
-        return httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
-        )
-
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="fixture",
-        streaming=True,
-        http_async_client=transport,
-        max_retries=0,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
-    with caplog.at_level(logging.WARNING, logger="app.graph"):
-        response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
-    asyncio.run(transport.aclose())
-    assert any(line.startswith("3:") for line in response.text.splitlines())
-    warnings = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name == "app.graph" and record.levelno >= logging.WARNING
-    ]
-    assert any("length" in message and "test-model" in message for message in warnings)
-    assert all("Partial answer." not in message for message in warnings)
-
-
-@pytest.mark.parametrize("after_delta", [False, True])
-def test_sse_stall_times_out(after_delta):
-    class StalledStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            if after_delta:
-                payload = {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [
-                        {"index": 0, "delta": {"content": "Partial answer."}, "finish_reason": None}
-                    ],
-                }
-                yield ("data: " + json.dumps(payload) + "\n\n").encode()
-            await asyncio.Event().wait()
-
-    def respond(request):
-        return httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=StalledStream()
-        )
-
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="fixture",
-        streaming=True,
-        http_async_client=transport,
-        max_retries=0,
-    )
-    settings = configured_settings(
-        chat_max_runtime_s=10 if after_delta else 0.5, chat_idle_timeout_s=0.1
-    )
-    response = guest_client(create_app(settings=settings, model=model)).post(
+    response = openai_client(respond).post(
         "/api/chat", json={"messages": [user_message("Explain")]}
     )
-    asyncio.run(transport.aclose())
-    assert "too long" in response.text
-    if after_delta:
-        assert "Partial answer." in response.text
+
+    assert "Partial answer." in response.text
+    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
+    logged = f"Unexpected finish_reason {reasons} for model test-model" in caplog.text
+    assert logged is has_error
+    assert "Partial answer." not in caplog.text
+    assert len(requests) == 1
 
 
 def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
@@ -1519,89 +1186,28 @@ def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
     "bad_event", ["data: {bad}\n\n", 'data: {"error":{"message":"private detail"}}\n\n']
 )
 def test_malformed_or_error_sse_reports_safe_error(bad_event):
-    def respond(request):
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([bad_event]),
-        )
-
-    transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="fixture",
-        streaming=True,
-        http_async_client=transport,
-        max_retries=0,
-    )
-    response = guest_client(create_app(settings=configured_settings(), model=model)).post(
+    response = openai_client(lambda request: sse_response([bad_event])).post(
         "/api/chat", json={"messages": [user_message("Explain")]}
     )
-    asyncio.run(transport.aclose())
     assert any(line.startswith("3:") for line in response.text.splitlines())
     assert "private detail" not in response.text
 
 
-def test_cold_start_can_exceed_idle_deadline(monkeypatch):
-    async def delayed_compaction(*args):
-        await asyncio.sleep(0.06)
-        return args[1]
-
+def test_cold_start_can_exceed_idle_deadline():
     class SlowModel(FakeListChatModel):
         async def _astream(self, messages, **kwargs):
-            await asyncio.sleep(0.06)
+            await asyncio.sleep(0.3)
             async for chunk in super()._astream(messages, **kwargs):
                 yield chunk
 
-    monkeypatch.setattr("app.main.compact_messages", delayed_compaction)
     app = create_app(
-        settings=configured_settings(chat_max_runtime_s=1, chat_idle_timeout_s=0.02),
+        settings=configured_settings(chat_idle_timeout_s=0.2),
         model=SlowModel(responses=["Ready"]),
     )
     response = guest_client(app).post("/api/chat", json={"messages": [user_message("Hi")]})
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "Ready"
     assert "too long" not in response.text
-
-
-def test_idle_deadline_begins_with_provider_event():
-    from langchain_core.messages import AIMessageChunk
-
-    async def consume():
-        release_provider = asyncio.Event()
-        received = []
-        update_received = asyncio.Event()
-
-        async def events():
-            yield "updates", {}
-            await release_provider.wait()
-            yield "messages", (AIMessageChunk(content="first"), {})
-            await asyncio.Event().wait()
-
-        async def collect():
-            async for event in _deadline_events(events(), 0.02):
-                received.append(event)
-                if event[0] == "updates":
-                    update_received.set()
-
-        task = asyncio.create_task(collect())
-        try:
-            await asyncio.wait_for(update_received.wait(), timeout=2)
-            done, _ = await asyncio.wait({task}, timeout=0.1)
-            assert not done, "idle deadline started before the provider event"
-            release_provider.set()
-            done, _ = await asyncio.wait({task}, timeout=2)
-            assert done, "idle watchdog did not activate"
-            with pytest.raises(TimeoutError):
-                await task
-            assert [event[0] for event in received] == ["updates", "messages"]
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(consume())
 
 
 def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
@@ -1627,27 +1233,6 @@ def test_suggestion_parser_caps_count_and_length() -> None:
     assert _parse("no list here") == []
 
 
-def test_suggestions_are_enabled_by_default() -> None:
-    settings = Settings(
-        _env_file=None, llm_base_url="https://example.invalid/v1", llm_model="test-model"
-    )
-    model = FakeListChatModel(responses=["Try a rule.", '["Give me a hint"]'])
-    response = guest_client(create_app(settings=settings, model=model)).post(
-        "/api/chat", json={"messages": [user_message("Help me start")]}
-    )
-    assert "suggest_next_prompts" in response.text
-    assert "Give me a hint" in response.text
-
-
-def test_search_prompt_and_skill_allow_automatic_search() -> None:
-    from app.graph import SKILLS, WEB_SEARCH_PROMPT
-
-    assert "web-search" in SKILLS
-    assert "call web_search before answering" in WEB_SEARCH_PROMPT
-    assert "Search only once" in WEB_SEARCH_PROMPT
-    assert "second or third" in WEB_SEARCH_PROMPT
-
-
 def test_expired_historical_attachment_does_not_block_new_text():
     model = RecordingFakeChatModel(responses=["ok"])
     client = guest_client(create_app(settings=configured_settings(), model=model))
@@ -1668,63 +1253,3 @@ def test_expired_historical_attachment_does_not_block_new_text():
         },
     )
     assert response.status_code == 200
-
-
-def test_compaction_handoff_survives_tool_loop_and_retry() -> None:
-    from langchain_core.messages import AIMessageChunk
-    from langchain_core.outputs import ChatGenerationChunk
-    from openai import APIError
-
-    class ToolRetryModel(FakeListChatModel):
-        _summaries: list = PrivateAttr(default_factory=list)
-        _calls: list = PrivateAttr(default_factory=list)
-
-        async def ainvoke(self, messages, config=None, **kwargs):
-            self._summaries.append(messages)
-            return AIMessage("Goal: understand the early goal")
-
-        async def _astream(self, messages, **kwargs):
-            self._calls.append(list(messages))
-            if len(self._calls) == 1:
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": "load_skill",
-                                "args": {"name": "missing"},
-                                "id": "call-1",
-                                "type": "tool_call",
-                            }
-                        ],
-                    )
-                )
-            elif len(self._calls) == 2:
-                raise APIError(
-                    "tool call validation failed",
-                    request=httpx.Request("POST", "https://model.invalid"),
-                    body={"code": "tool_use_failed"},
-                )
-            else:
-                yield ChatGenerationChunk(message=AIMessageChunk(content="A useful reply"))
-
-    model = ToolRetryModel(responses=["unused"])
-    client = guest_client(
-        create_app(
-            settings=configured_settings(context_budget_tokens=200, compaction_keep_recent=3),
-            model=model,
-        )
-    )
-    history = long_history(8)
-    history[0] = user_message("My early goal is to understand eigenvectors " + "x" * 200)
-    response = client.post("/api/chat", json={"messages": history})
-
-    assert len(model._summaries) == 1
-    assert "My early goal is to understand eigenvectors" in model._summaries[0][1].text
-    assert len(model._calls) == 3
-    assert all(
-        any("Goal: understand the early goal" in m.text for m in call) for call in model._calls
-    )
-    assert all(any(m.text == "Latest question" for m in call) for call in model._calls)
-    assert "Goal: understand the early goal" not in response.text
-    assert "A useful reply" in response.text

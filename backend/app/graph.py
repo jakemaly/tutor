@@ -7,14 +7,14 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
-from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from openai import APIError
 
 from app.artifacts import ArtifactBackend, ArtifactStore
 from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
-from app.search_limits import SearchLimits, make_search_limits
+from app.search_limits import make_search_limits
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
 from app.study_elements import (
@@ -85,7 +85,6 @@ def create_graph(
     model: BaseChatModel,
     settings: Settings | None = None,
     artifacts: ArtifactBackend | None = None,
-    web_limits: SearchLimits | None = None,
 ):
     artifacts = artifacts if artifacts is not None else ArtifactStore()
     tools = [
@@ -97,22 +96,17 @@ def create_graph(
     ]
     system_prompt = BASE_SYSTEM_PROMPT
     if settings is not None and settings.parallel_api_key:
-        limits = web_limits if web_limits is not None else make_search_limits(settings)
         tools.insert(
             0,
             make_web_search(
-                settings.parallel_api_key.get_secret_value(),
-                limits,
-                timeout=settings.web_tool_timeout_s,
-                max_results=settings.web_search_max_results,
-                max_calls=settings.web_max_calls_per_answer,
+                settings.parallel_api_key.get_secret_value(), make_search_limits(settings)
             ),
         )
         system_prompt += WEB_SEARCH_PROMPT
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]
-    tutor = model.bind_tools(tools, stop=stop) if tools else model.bind(stop=stop)
+    tutor = model.bind_tools(tools, stop=stop)
     chat_chain = (
         ChatPromptTemplate.from_messages(
             [
@@ -140,19 +134,13 @@ def create_graph(
                         if not seen_token and chunk.content:
                             first_model_token(observation)
                             seen_token = True
-                        reason = (getattr(chunk, "response_metadata", None) or {}).get(
-                            "finish_reason"
-                        )
-                        if reason is not None:
+                        if reason := chunk.response_metadata.get("finish_reason"):
                             finish_reasons.append(reason)
                         # LangGraph stores one final assistant message; merge each delta into it.
                         response = chunk if response is None else response + chunk
                     if isinstance(model, ChatOpenAI) and (
                         not finish_reasons
-                        or any(
-                            reason not in {"stop", "tool_calls", "function_call"}
-                            for reason in finish_reasons
-                        )
+                        or set(finish_reasons) - {"stop", "tool_calls", "function_call"}
                     ):
                         logger.warning(
                             "Unexpected finish_reason %s for model %s",
@@ -183,11 +171,8 @@ def create_graph(
     graph = StateGraph(MessagesState)
     graph.add_node("chat", chat)
     graph.add_edge(START, "chat")
-    if tools:
-        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-        graph.add_conditional_edges("chat", tools_condition)
-        graph.add_edge("tools", "chat")
-    else:
-        graph.add_edge("chat", END)
+    graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+    graph.add_conditional_edges("chat", tools_condition)
+    graph.add_edge("tools", "chat")
     # Bound repeated tool requests if a model fails to move on to its answer.
     return graph.compile().with_config({"recursion_limit": 12})

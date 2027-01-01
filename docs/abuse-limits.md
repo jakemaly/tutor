@@ -15,9 +15,7 @@ Each new generation in `POST /api/chat` is admitted through a shared Postgres (N
 
 ## Client contract (#78)
 
-The client supplies the saved thread ID and assistant message ID. An exact retry can replay the saved response. An explicit `request_id` identifies one immutable payload. Requests missing either message or thread identity count separately and cannot be replayed.
-
-Apply migrations 004 and 005 and drain older workers before routing retries to this version. Deleting a thread also deletes its stored replies.
+The client supplies the saved thread ID and assistant message ID. An exact resend replays the saved response. Requests without both IDs count separately and cannot be replayed. Deleting a thread also deletes its stored replies.
 
 | Case | Status | Body | Headers |
 | --- | --- | --- | --- |
