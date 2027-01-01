@@ -148,6 +148,7 @@ test("replies float above a reusable bottom composer", async ({ page }) => {
   await expect(page.locator(".tl-canvas")).toHaveCSS("width", `${page.viewportSize()!.width}px`);
   await question.press("Enter");
   await expect(chat).toContainText("Try drawing a fraction bar.");
+  await expect(chat.getByText("Tutor can make mistakes.")).toBeVisible();
   await expect(page.locator(".tl-canvas")).toHaveCSS("width", `${page.viewportSize()!.width}px`);
   await expect(question).toBeVisible();
   const reply = (await chat.boundingBox())!;
