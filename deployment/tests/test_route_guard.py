@@ -69,7 +69,7 @@ def test_public_routes_pass_through_and_stream_unchanged(client):
         ("GET", "/v1/models"),
         ("GET", "/health"),
     }
-    response = client.post("/v1/chat/completions", json={"messages": []})
+    response = client.post("/v1/chat/completions", json={"model": "socratic-tutor", "messages": []})
     assert response.status_code == 200
     assert response.text == "data: Hello\n\ndata:  there\n\n"
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -105,19 +105,47 @@ def test_guard_refuses_to_start_without_a_token(monkeypatch):
         RouteGuard(PlainTextResponse("unused"))
 
 
-def test_allowed_requests_keep_the_original_receive_and_send():
-    """vLLM sees the client's own disconnect message, so cancellation still aborts generation."""
-    seen = {}
+@pytest.mark.parametrize("body", [
+    {},
+    {"model": "socratic-tutor-base"},
+    {"model": "other"},
+    {"model": None},
+])
+def test_public_chat_rejects_missing_or_wrong_model(client, body):
+    assert client.post("/v1/chat/completions", json=body).status_code == 400
+
+
+def test_internal_comparisons_can_use_base(client):
+    assert client.post("/v1/chat/completions", json={"model": "socratic-tutor-base"}, headers={INTERNAL_HEADER: TOKEN}).status_code == 200
+
+
+def test_duplicate_model_keys_are_rejected(client):
+    response = client.post("/v1/chat/completions", content=b'{"model":"socratic-tutor","model":"socratic-tutor-base"}', headers={"content-type": "application/json"})
+    assert response.status_code == 400
+
+
+def test_public_request_replays_body_and_forwards_disconnect():
+    seen = []
 
     async def inner(scope, receive, send):
-        seen.update(receive=receive, send=send)
+        seen.append(await receive())
+        seen.append(await receive())
+
+    messages = iter([
+        {"type": "http.request", "body": b'{"model":', "more_body": True},
+        {"type": "http.request", "body": b'"socratic-tutor"}', "more_body": False},
+        {"type": "http.disconnect"},
+    ])
 
     async def receive():
-        return {"type": "http.disconnect"}
+        return next(messages)
 
     async def send(message):
         pass
 
     scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "headers": []}
     asyncio.run(RouteGuard(inner, token=TOKEN)(scope, receive, send))
-    assert seen == {"receive": receive, "send": send}
+    assert seen == [
+        {"type": "http.request", "body": b'{"model":"socratic-tutor"}', "more_body": False},
+        {"type": "http.disconnect"},
+    ]

@@ -157,3 +157,9 @@ def test_adapter_integrity_fails_closed(deployment, tmp_path, monkeypatch):
     (tmp_path / "adapter_model.safetensors").unlink()
     with pytest.raises(FileNotFoundError):
         module.validate_adapter(str(tmp_path))
+
+
+def test_modal_concurrency_matches_engine_capacity(deployment):
+    module, fake_modal = deployment
+    (concurrent,) = recorded(fake_modal, "concurrent")
+    assert concurrent.kwargs["max_inputs"] == int(flags(module.vllm_command(MODEL_DIR))["--max-num-seqs"]) == 4

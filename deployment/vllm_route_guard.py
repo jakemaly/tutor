@@ -24,16 +24,19 @@ TOKEN_ENV = "TUTOR_VLLM_INTERNAL_TOKEN"
 INTERNAL_HEADER = "X-Tutor-Internal-Token"
 
 # What the tutor backend and the deployment checks need from outside the container.
-PUBLIC_ROUTES = frozenset(
-    {
-        ("POST", "/v1/chat/completions"),
-        ("GET", "/v1/models"),
-        ("GET", "/health"),
-    }
-)
+CHAT_ROUTE = ("POST", "/v1/chat/completions")
+PUBLIC_ROUTES = frozenset({CHAT_ROUTE, ("GET", "/v1/models"), ("GET", "/health")})
 
 _HEADER_KEY = INTERNAL_HEADER.lower().encode()
-_NOT_FOUND = json.dumps({"error": "Not Found"}).encode()
+TRAINED_MODEL = "socratic-tutor"
+MAX_BODY_BYTES = 32 * 1024 * 1024
+
+
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
 
 
 class RouteGuard:
@@ -44,7 +47,9 @@ class RouteGuard:
         token = os.environ.get(TOKEN_ENV) if token is None else token
         if not token:
             # Fail closed: without a token the server would have no internal-only access path.
-            raise RuntimeError(f"{TOKEN_ENV} must be set to start vLLM with RouteGuard.")
+            raise RuntimeError(
+                f"{TOKEN_ENV} must be set to start vLLM with RouteGuard."
+            )
         self._token = token.encode()
 
     def _is_internal(self, scope) -> bool:
@@ -59,22 +64,50 @@ class RouteGuard:
             await self.app(scope, receive, send)
             return
         # Same path handling as vLLM's own API-key middleware.
-        path = scope["path"].removeprefix(scope.get("root_path", ""))
-        if (scope.get("method"), path) in PUBLIC_ROUTES or self._is_internal(scope):
-            await self.app(scope, receive, send)
-            return
-        if scope["type"] == "websocket":
-            # Closing before accepting rejects the handshake.
-            await send({"type": "websocket.close", "code": 1008})
-            return
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 404,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(_NOT_FOUND)).encode()),
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": _NOT_FOUND})
+        route = (scope.get("method"), scope["path"].removeprefix(scope.get("root_path", "")))
+        if not self._is_internal(scope):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            if route not in PUBLIC_ROUTES:
+                await self._error(send, 404, "Not Found")
+                return
+            if route == CHAT_ROUTE:
+                receive = await self._require_trained_model(receive, send)
+                if receive is None:
+                    return
+        await self.app(scope, receive, send)
+
+    async def _require_trained_model(self, receive, send):
+        body, more = bytearray(), True
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return None
+            body += message.get("body", b"")
+            if len(body) > MAX_BODY_BYTES:
+                await self._error(send, 413, "Request too large")
+                return None
+            more = message.get("more_body", False)
+        try:
+            payload = json.loads(body, object_pairs_hook=_unique_keys)
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict) or payload.get("model") != TRAINED_MODEL:
+            await self._error(send, 400, "A trained model is required")
+            return None
+        replay = [{"type": "http.request", "body": bytes(body), "more_body": False}]
+
+        async def replay_then_receive():
+            return replay.pop() if replay else await receive()
+
+        return replay_then_receive
+
+    async def _error(self, send, status, detail):
+        body = json.dumps({"error": detail}).encode()
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})

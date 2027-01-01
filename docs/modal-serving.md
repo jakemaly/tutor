@@ -82,7 +82,7 @@ LLM_API_KEY=YOUR_PROXY_TOKEN_ID.YOUR_PROXY_TOKEN_SECRET
 
 
 
-Start Docker Desktop, then run `docker compose up -d --build`. Open http://localhost:5173 and send a question. After the GPU scales to zero, the first request usually answers in about 6–20 seconds on an L40S, or about 30 seconds on an L4. After a deploy that changes the code or configuration, the first few cold starts take about 3 minutes on an L40S, or up to about 6.5 minutes on an L4, while vLLM loads the model and Modal creates new snapshots. Any cold start can wait longer when Modal has no free GPU. Send a follow-up while the GPU is warm to check that the answer appears in chunks.
+Start Docker Desktop, then run `docker compose up -d --build`. Open http://localhost:5173 and send a question. Earlier base-model trials measured first answers around 6–20 seconds on an L40S and around 30 seconds on an L4 after scale-to-zero; the trained-adapter release has not been measured. After a deploy that changes the code or configuration, the first few cold starts take about 3 minutes on an L40S, or up to about 6.5 minutes on an L4, while vLLM loads the model and Modal creates new snapshots. Any cold start can wait longer when Modal has no free GPU. Send a follow-up while the GPU is warm to check that the answer appears in chunks.
 
 
 
@@ -142,7 +142,7 @@ curl.exe -sS -L --max-time 900 -H "Authorization: Bearer $key" https://YOUR-MODA
 
 
 
-It returns the model list (`socratic-tutor`) once the server is ready. Modal redirects requests that wait longer than 150 seconds, and `-L` follows the redirect. Sending one message in the tutor has the same effect.
+It returns the model list (`socratic-tutor` and the container-only `socratic-tutor-base`) once the server is ready. Modal redirects requests that wait longer than 150 seconds, and `-L` follows the redirect. Sending one message in the tutor has the same effect.
 
 
 
@@ -231,8 +231,7 @@ Stop the app when done:
 
 ### Trained adapter on the snapshot server
 
-The snapshot server serves Jaylen's trained adapter as `socratic-tutor`, with the 4-bit base
-available as `socratic-tutor-base`. The adapter is loaded and warmed before the GPU snapshot;
+The snapshot server serves Jaylen's trained adapter as `socratic-tutor`. Public chat requests must name this alias; the base alias is restricted to the container. The adapter is loaded and warmed before the GPU snapshot;
 subsequent restores do not download or reapply it. Its private Hub revision is pinned in
 `deployment/modal_qwen.py`, and startup checks the converted files' hashes so it cannot
 silently serve an incomplete or different adapter.
@@ -251,3 +250,18 @@ The staging script downloads the pinned adapter, renames its text-model weights 
 multimodal vLLM model, verifies the expected hashes, and uploads it to the existing private
 model-cache volume. The token is used only for the download and is not included in the
 snapshot or volume. Changing the adapter requires updating its revision and expected hashes.
+
+
+### Release checks and capacity
+
+The endpoint runs at most four requests at once on one container. Cold-start and load behaviour have not been measured with the trained adapter.
+
+To check a deployed endpoint, set `LLM_BASE_URL` and `LLM_API_KEY` and run this. It uses GPU time. It sends two single requests, then four at once. Each must print `[DONE]` and its seconds to first byte, with no `error` line:
+
+```sh
+ask() { curl -sSL --fail --max-time 900 -w '\nfirst byte: %{time_starttransfer}s\n' \
+  -H "Authorization: Bearer $LLM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"socratic-tutor","stream":true,"max_tokens":128,"messages":[{"role":"user","content":"Explain one way to add two fractions."}]}' \
+  "$LLM_BASE_URL/chat/completions" | grep -E '"error":|\[DONE\]|^first byte'; }
+ask; ask; for i in 1 2 3 4; do ask & done; wait
+```

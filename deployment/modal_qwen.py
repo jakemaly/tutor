@@ -345,6 +345,7 @@ def download_model() -> None:
     enable_memory_snapshot=True,
     experimental_options={"enable_gpu_snapshot": True},
 )
+@modal.concurrent(max_inputs=4)
 class SnapshotServer:
     @modal.enter(snap=True)
     def start(self) -> None:
