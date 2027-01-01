@@ -5,7 +5,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_openai import ChatOpenAI
-from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from openai import APIError
 
@@ -106,7 +106,7 @@ def create_graph(
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]
-    tutor = model.bind_tools(tools, stop=stop) if tools else model.bind(stop=stop)
+    tutor = model.bind_tools(tools, stop=stop)
     chat_chain = (
         ChatPromptTemplate.from_messages(
             [
@@ -164,11 +164,8 @@ def create_graph(
     graph = StateGraph(MessagesState)
     graph.add_node("chat", chat)
     graph.add_edge(START, "chat")
-    if tools:
-        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-        graph.add_conditional_edges("chat", tools_condition)
-        graph.add_edge("tools", "chat")
-    else:
-        graph.add_edge("chat", END)
+    graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+    graph.add_conditional_edges("chat", tools_condition)
+    graph.add_edge("tools", "chat")
     # Bound repeated tool requests if a model fails to move on to its answer.
     return graph.compile().with_config({"recursion_limit": 12})

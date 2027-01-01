@@ -34,13 +34,7 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
   const [expired, setExpired] = useState(() => Date.now() / 1000 >= expiresAt);
 
   useEffect(() => {
-    let timer: number;
-    const scheduleExpiry = () => {
-      const remaining = expiresAt * 1000 - Date.now();
-      setExpired(remaining <= 0);
-      if (remaining > 0) timer = window.setTimeout(scheduleExpiry, Math.min(remaining, 2_147_483_647));
-    };
-    scheduleExpiry();
+    const timer = window.setTimeout(() => setExpired(true), Math.min(expiresAt * 1000 - Date.now(), 2_147_483_647));
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
 
