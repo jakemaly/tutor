@@ -256,6 +256,8 @@ function StalledStreamWatchdog({ onStall }: { onStall: () => void }) {
   }, [isRunning, progress, lastMessageId, aui, onStall]);
 
   return null;
+}
+
 function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
 
