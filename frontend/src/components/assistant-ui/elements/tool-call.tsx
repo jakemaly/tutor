@@ -1,12 +1,6 @@
-"use client";
-
 import { CheckIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import {
-  CollapsibleRoot as Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./collapsible-root";
+import { Collapsible } from "@base-ui/react/collapsible";
 import {
   collapsePanel,
   field,
@@ -18,37 +12,33 @@ export interface ToolCallProps {
   label: string;
   activeLabel: string;
   query: string;
-  request: string;
   result: string;
   running: boolean;
   failed?: boolean;
   cancelled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  className?: string;
 }
 
 export function ToolCall({
   label,
   activeLabel,
   query,
-  request,
   result,
   running,
   failed = false,
   cancelled = false,
   open,
   onOpenChange,
-  className,
 }: ToolCallProps) {
   return (
-    <Collapsible
+    <Collapsible.Root
       data-slot="tool-call"
       open={open}
       onOpenChange={onOpenChange}
-      className={cn("w-full max-w-sm", className)}
+      className="w-full max-w-sm"
     >
-      <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex w-full items-center gap-2 rounded-md py-1 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring">
+      <Collapsible.Trigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex w-full items-center gap-2 rounded-md py-1 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-ring">
         <ChevronRightIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] group-data-open/trigger:rotate-90 group-data-panel-open/trigger:rotate-90 motion-reduce:transition-none" />
         <SwapLabel
           active={running ? 0 : 1}
@@ -80,13 +70,13 @@ export function ToolCall({
             <CheckIcon className="fade-in animate-in size-3.5 text-(--color-focus) duration-200" />
           )}
         </span>
-      </CollapsibleTrigger>
-      <CollapsibleContent className={cn(collapsePanel, "outline-none")}>
+      </Collapsible.Trigger>
+      <Collapsible.Panel className={cn(collapsePanel, "outline-none")}>
         <div className={cn(field, "mt-2 overflow-hidden rounded-lg text-sm")}>
           <div className="px-3.5 pt-2.5 pb-2">
             <p className="text-muted-foreground mb-1 text-xs">Request</p>
             <p className="text-foreground break-words">
-              {request}
+              {query}
             </p>
           </div>
           <div className="bg-foreground/[0.06] mx-3.5 h-px" />
@@ -95,7 +85,7 @@ export function ToolCall({
             <p className="text-foreground/90 break-words">{result}</p>
           </div>
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }

@@ -10,7 +10,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { ImagePreview } from "./image-preview";
-import type { ImageMessagePartProps } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
@@ -59,7 +58,6 @@ import {
   type FC,
   type KeyboardEvent,
   type MouseEvent,
-  type Ref,
 } from "react";
 
 const loadMarkdown = () => import("./markdown-text").then(({ MarkdownText }) => ({ default: MarkdownText }));
@@ -149,7 +147,6 @@ const ThreadHistorySkeleton: FC = () => (
 
 export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
   const isEmpty = useAuiState(isNewChatView);
-  const composerInput = useRef<HTMLTextAreaElement>(null);
 
   return (
     <ThreadPrimitive.Root
@@ -183,12 +180,11 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
           {!board && <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer",
-              isEmpty && "aui-empty-composer",
               !isEmpty && "aui-thread-viewport-footer-docked",
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
-            <Composer isEmpty={isEmpty} inputRef={composerInput} />
+            <Composer isEmpty={isEmpty} />
             {!isEmpty && (
               <p className="aui-disclaimer">
                 Tutor can make mistakes. Check important work with your course materials.
@@ -224,10 +220,7 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
-const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
-  isEmpty,
-  inputRef,
-}) => {
+const Composer: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
@@ -278,7 +271,7 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
           )}
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
-        <div className="aui-composer-row">
+        <div className="aui-composer-stack">
           <ComposerPrimitive.AddAttachment asChild>
             <TooltipIconButton
               tooltip="Attach a PDF or image"
@@ -290,7 +283,6 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
             </TooltipIconButton>
           </ComposerPrimitive.AddAttachment>
           <ComposerPrimitive.Input
-            ref={inputRef}
             placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
             className="aui-composer-input"
             rows={1}
@@ -440,7 +432,6 @@ const AssistantMessage: FC = () => {
           groupingFunction={groupAdjacentTools}
           components={{
             Text: DeferredMarkdown,
-            Image: MessageImage,
             Group: ActivityGroup,
             tools: {
               by_name: {
@@ -566,12 +557,6 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-const MessageImage: FC<ImageMessagePartProps> = ({ image, filename }) => {
-  const duplicate = useAuiState((s) => s.message.attachments?.some((attachment) => attachment.type === "image" && (image === `/api/attachments/${attachment.id}` || image === attachment.id)));
-  if (duplicate) return null;
-  return <ImagePreview src={image} name={filename || "Image"} />;
-};
-
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -582,7 +567,7 @@ const UserMessage: FC = () => {
       <MessageDaySeparator />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts components={{ Image: MessageImage }} />
+          <MessagePrimitive.Parts />
         </div>
         <MessageTimestamp align="end" />
         <MessagePrimitive.Attachments>
@@ -635,7 +620,7 @@ const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
     >
-      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color]">
+      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--radius-composer) border bg-background shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color]">
         <ComposerPrimitive.Input
           aria-label="Edit message"
           name="edited-message"

@@ -6,12 +6,11 @@ import { safeImageSource } from "../src/lib/attachments";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("opens and dismisses an image with the keyboard", () => {
+it("opens an image and clears it when the dialog closes", () => {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   render(<ImagePreview src="/api/attachments/123" name="diagram.png" />);
   fireEvent.click(screen.getByRole("button", { name: "Enlarge diagram.png" }));
-  expect(screen.getByRole("dialog", { name: "diagram.png" })).toBeTruthy();
-  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent(screen.getByRole("dialog", { name: "diagram.png" }), new Event("close"));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

@@ -49,7 +49,8 @@ import {
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
 import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
-import { attachmentAdapter, MAX_FILE_SIZE, uploadAttachment } from "@/lib/attachments";
+import { useObjectUrl } from "@/hooks/use-object-url";
+import { attachmentAdapter, fileProblem, uploadAttachment } from "@/lib/attachments";
 import { useDailyLimitReached } from "@/lib/chat-limits";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
@@ -263,13 +264,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
 }
 
 function DraftFile({ file }: { file: File }) {
-  const [url, setUrl] = useState<string>();
-  useEffect(() => {
-    if (file.type !== "application/pdf") return;
-    const src = URL.createObjectURL(file);
-    setUrl(src);
-    return () => URL.revokeObjectURL(src);
-  }, [file]);
+  const url = useObjectUrl(file.type === "application/pdf" ? file : undefined);
   if (file.type !== "application/pdf") return <ImagePreview compact file={file} name={file.name} />;
   return <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Preview ${file.name}`}>
     <FileTextIcon size={24} /><span className="truncate max-w-full">{file.name}</span>
@@ -300,12 +295,9 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const hasSelection = selectedIds.length > 0;
   const addFiles = (incoming: File[]) => {
     if (sending) return;
-    if (incoming.some(file => !attachmentAdapter.accept.split(",").includes(file.type))) {
-      setError("Choose a PDF, JPEG, PNG, or WebP file.");
-      return;
-    }
-    if (incoming.some(file => file.size > MAX_FILE_SIZE)) {
-      setError("Attachments must be 4 MiB or smaller.");
+    const problem = incoming.map(fileProblem).find(Boolean);
+    if (problem) {
+      setError(problem);
       return;
     }
     setError(null);
@@ -326,7 +318,6 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
       const pending = selection ? [...files, selection.file] : files;
       for (const file of pending) {
         abort.signal.throwIfAborted();
-        if (aui.threads.getState().mainThreadId !== threadId) return;
         uploaded.push(await uploadAttachment(file, abort.signal));
       }
       if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) return;
@@ -347,7 +338,6 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
     } finally {
       for (const item of uploaded) void attachmentAdapter.remove(item).catch(() => {});
       if (!abort.signal.aborted) setSending(false);
-      if (controller.current === abort) controller.current = null;
     }
   };
 
@@ -407,7 +397,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
         >
           <ArrowUpIcon size={21} aria-hidden="true" />
         </button>}
-        {sending && <button type="button" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+        {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
         {error && (
           <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />
         )}

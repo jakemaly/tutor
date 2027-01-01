@@ -222,11 +222,5 @@ class UnavailableAdmissions:
     def admit(self, owner: str, request_id: str, attempt: str | None = None) -> Decision:
         raise AdmissionUnavailable
 
-    def release(self, owner: str, request_id: str, attempt: str | None = None) -> None:
-        pass
-
-    def discard(self, owner: str, request_id: str, attempt: str | None = None) -> None:
-        pass
-
 
 AdmissionStore = MemoryAdmissions | PostgresAdmissions | UnavailableAdmissions

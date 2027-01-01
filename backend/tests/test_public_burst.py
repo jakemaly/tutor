@@ -1,11 +1,8 @@
 import asyncio
 import json
-import os
-from pathlib import Path
 
 import httpx
 import psycopg
-import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
@@ -34,30 +31,14 @@ class GatedModel(FakeListChatModel):
         yield ChatGenerationChunk(message=AIMessageChunk(content=text))
 
 
-@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL is not set")
-def test_public_burst_across_instances():
-    dsn = os.environ["TEST_DATABASE_URL"]
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        for migration in sorted(
-            (Path(__file__).resolve().parents[1] / "migrations").glob("00[1-5]_*.sql")
-        ):
-            conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions")
-
+def test_public_burst_across_instances(database):
     async def run():
         model = GatedModel(responses=["unused"])
         settings = Settings(
             _env_file=None,
             suggested_prompts_enabled=False,
-            database_url=dsn,
-            guest_session_secret="test-secret-with-at-least-32-characters",
-            langfuse_public_key=None,
-            langfuse_secret_key=None,
-            sentry_dsn=None,
-            azure_storage_account_url=None,
-            azure_storage_container=None,
-            azure_storage_sas=None,
-            parallel_api_key=None,
+            database_url=database,
+            guest_session_secret="a" * 32,
         )
         apps = [create_app(settings, model=model) for _ in range(2)]
         clients = [
@@ -92,25 +73,14 @@ def test_public_burst_across_instances():
             for i, response in enumerate(responses):
                 assert response.status_code == 200
                 assert output(response) == f"guest-{i}"
-            with psycopg.connect(dsn) as conn:
-                assert (
-                    conn.execute(
-                        "SELECT count(*) FROM chat_admissions WHERE status = 'active'"
-                    ).fetchone()[0]
-                    == 0
-                )
+            with psycopg.connect(database) as conn:
+                statuses = conn.execute("SELECT DISTINCT status FROM chat_admissions").fetchall()
+            assert statuses == [("finished",)]
             next_response = await asyncio.wait_for(
                 clients[20].post("/api/chat", json=body("next")), 30
             )
             assert next_response.status_code == 200
             assert output(next_response) == "next"
-            with psycopg.connect(dsn) as conn:
-                assert (
-                    conn.execute(
-                        "SELECT count(*) FROM chat_admissions WHERE status = 'active'"
-                    ).fetchone()[0]
-                    == 0
-                )
         finally:
             model._release.set()
             for task in tasks:

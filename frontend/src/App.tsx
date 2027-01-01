@@ -1,11 +1,8 @@
 import { PlusIcon } from "lucide-react";
 import {
-  Component,
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import {
   AuiConfig,
@@ -17,8 +14,8 @@ import {
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
-import { ErrorState } from "@/components/error-state";
-import { clearAppError, getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
+import { ErrorBoundary, ErrorState } from "@/components/error-state";
+import { clearAppError, reportAppError, useAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -42,7 +39,7 @@ const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
 type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
 export default function App() {
-  const error = useSyncExternalStore(subscribeAppError, getAppError);
+  const error = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const config = useMemo(
@@ -68,12 +65,10 @@ export default function App() {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
-          const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
-          const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
-          const user = messages[userIndex];
+          const user = [...messages].reverse().find((message) => message.role === "user");
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: user?.role !== "user" ? undefined : {
+            history_user: user && {
               parentId: user.parentId,
               message: {
                 id: user.id,
@@ -174,22 +169,17 @@ function useSavedRuntimeAdapters() {
 
 function WhiteboardHost({ open }: { open: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
+  const threadIds = useAuiState((state) => state.threads.threadIds);
   const [recent, setRecent] = useState<string[]>([]);
-  const previous = recent.find((id) => id !== threadId);
-  const keepPrevious = useAuiState((state) => open && !!previous && state.threads.threadIds.includes(previous));
-
-  useEffect(() => {
-    setRecent(keepPrevious && previous ? [threadId, previous] : [threadId]);
-  }, [threadId, keepPrevious, previous]);
-
-  const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
+  const previous = open ? recent.find((id) => id !== threadId && threadIds.includes(id)) : undefined;
+  const boards = previous ? [threadId, previous] : [threadId];
+  useEffect(() => setRecent(previous ? [threadId, previous] : [threadId]), [threadId, previous]);
   return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
 }
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
-
   useEffect(() => {
     if (!open || board) return;
     let active = true;
@@ -199,7 +189,6 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
     );
     return () => { active = false; };
   }, [aui, threadId, open, board]);
-
   if (!board || board === "error") {
     if (!open) return null;
     return <div className="whiteboard-panel whiteboard-loading" role="status">
@@ -209,21 +198,14 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
     </div>;
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
-    <WhiteboardErrorBoundary>
+    <ErrorBoundary fallback={boardCrashed}>
       <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`}>
         <Thread board />
       </board.Panel>
-    </WhiteboardErrorBoundary>
+    </ErrorBoundary>
   </div>;
 }
 
-class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading">
-      <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." retrying={false} actionLabel="Reload page" onRetry={() => window.location.reload()} />
-    </div>;
-    return this.props.children;
-  }
-}
+const boardCrashed = <div className="whiteboard-panel whiteboard-loading">
+  <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." actionLabel="Reload page" onRetry={() => window.location.reload()} />
+</div>;

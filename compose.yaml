@@ -28,8 +28,6 @@ services:
     env_file:
       - path: .env
         required: false
-    environment:
-      PARALLEL_API_KEY: ${PARALLEL_API_KEY:-}
     volumes:
       - ./backend:/workspace/backend
     healthcheck:
@@ -42,6 +40,3 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
-    networks: [default]
-
-
