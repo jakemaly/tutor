@@ -1,96 +1,49 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 
-class MockSpeechRecognition {
-  static instances: MockSpeechRecognition[] = [];
-  static stopCount = 0;
-  static abortCount = 0;
-  lang = "";
-  continuous = false;
-  interimResults = false;
-  onresult: ((event: unknown) => void) | null = null;
-  onerror: ((event: unknown) => void) | null = null;
-  onend: (() => void) | null = null;
-  listeners: Record<string, ((event: unknown) => void)[]> = {};
-  constructor() { MockSpeechRecognition.instances.push(this); }
-  start() { this.listeners.start?.forEach((cb) => cb({})); }
-  stop() { MockSpeechRecognition.stopCount++; this.listeners.end?.forEach((cb) => cb({})); }
-  abort() { MockSpeechRecognition.abortCount++; this.listeners.end?.forEach((cb) => cb({})); }
-  addEventListener(type: string, cb: (event: unknown) => void) { (this.listeners[type] ??= []).push(cb); }
-}
-
-function installFetch() {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url === "/api/session") return new Response(null, { status: 204 });
-    if (url === "/api/threads") return Response.json({ threads: [{ remoteId: "11111111-1111-4111-8111-111111111111", title: "Saved chat", status: "regular", lastMessageAt: "2026-12-31T00:00:00Z" }] });
-    return new Response("{}", { status: 200 });
-  }));
+const ended = vi.fn();
+class MockSpeechRecognition extends EventTarget {
+  start() { this.dispatchEvent(new Event("start")); }
+  stop() { ended(); this.dispatchEvent(new Event("end")); }
+  abort() { this.stop(); }
 }
 
 beforeEach(() => {
-  if (!globalThis.ResizeObserver) {
-    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as typeof ResizeObserver;
-  }
-  if (!window.matchMedia) {
-    window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
-  }
-  MockSpeechRecognition.instances = [];
-  MockSpeechRecognition.stopCount = 0;
-  MockSpeechRecognition.abortCount = 0;
+  ended.mockClear();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
-  installFetch();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/threads"
+    ? Response.json({ threads: [{ remoteId: "11111111-1111-4111-8111-111111111111", title: "Saved chat", status: "regular", lastMessageAt: "2026-12-31T00:00:00Z" }] })
+    : new Response("{}")));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-describe("mic", () => {
-  it("shows only mic when idle and only stop while listening", async () => {
-    render(<App />);
-    expect(await screen.findByRole("button", { name: "Dictate" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
-    expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
-    expect(MockSpeechRecognition.instances).toHaveLength(1);
-  });
+const click = async (name: string) => fireEvent.click((await screen.findAllByRole("button", { name })).at(-1)!);
 
-  it("New chat stops dictation", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
-    fireEvent.click(document.querySelector(".chat-controls .new-chat-button")!);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
-    expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
-    expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0);
-  });
+it.each([
+  ["Stop listening", ["Stop listening"]],
+  ["header New chat", ["New chat"]],
+  ["sidebar New chat", ["Toggle conversation list", "New chat"]],
+  ["opening a saved chat", ["Toggle conversation list", "Saved chat"]],
+  ["Incognito", ["Incognito"]],
+  ["Whiteboard mode", ["Whiteboard mode"]],
+])("%s ends dictation", async (_name, buttons) => {
+  render(<App />);
+  expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
+  await click("Dictate");
+  await screen.findByRole("button", { name: "Stop listening" });
+  expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
+  for (const button of buttons) await click(button);
+  await waitFor(() => expect(ended).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull());
+});
 
-  it("sidebar New chat stops dictation", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
-    fireEvent.click(await screen.findByRole("button", { name: "New chat" }));
-    await waitFor(() => expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0), { timeout: 3000 });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
-  });
-
-  it("selecting a saved chat stops dictation", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Toggle conversation list" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Saved chat" }));
-    await waitFor(() => expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0), { timeout: 3000 });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy(), { timeout: 3000 });
-  });
-
-  it("Whiteboard toggle stops dictation", async () => {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop listening" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Whiteboard mode" }));
-    await waitFor(() => expect(MockSpeechRecognition.stopCount + MockSpeechRecognition.abortCount).toBeGreaterThan(0), { timeout: 3000 });
-  });
+it("hides the mic where speech recognition is unsupported", async () => {
+  vi.stubGlobal("SpeechRecognition", undefined);
+  render(<App />);
+  await screen.findByLabelText("Message Tutor");
+  expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
 });

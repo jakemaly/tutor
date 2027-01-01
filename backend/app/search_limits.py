@@ -1,5 +1,5 @@
 import os
-from contextvars import ContextVar
+from collections import Counter
 from datetime import UTC, date, datetime
 from threading import Lock
 
@@ -12,17 +12,13 @@ class SearchUnavailable(Exception):
     pass
 
 
-search_owner: ContextVar[str | None] = ContextVar("search_owner", default=None)
-
-
 class MemorySearchLimits:
-    def __init__(self, per_guest: int = 20, global_limit: int = 150):
+    def __init__(self, per_guest: int, global_limit: int):
         self.per_guest_limit = per_guest
         self.global_limit = global_limit
         self._lock = Lock()
         self._day: date | None = None
-        self._guest_counts: dict[str, int] = {}
-        self._global_count = 0
+        self._counts: Counter[str] = Counter()
 
     def count(self, owner: str | None) -> bool:
         if not owner:
@@ -31,19 +27,17 @@ class MemorySearchLimits:
         with self._lock:
             if self._day != today:
                 self._day = today
-                self._guest_counts.clear()
-                self._global_count = 0
-            if self._guest_counts.get(owner, 0) >= self.per_guest_limit:
+                self._counts.clear()
+            if self._counts[owner] >= self.per_guest_limit:
                 return False
-            if self._global_count >= self.global_limit:
+            if self._counts.total() >= self.global_limit:
                 return False
-            self._guest_counts[owner] = self._guest_counts.get(owner, 0) + 1
-            self._global_count += 1
+            self._counts[owner] += 1
             return True
 
 
 class PostgresSearchLimits:
-    def __init__(self, dsn: str, per_guest: int = 20, global_limit: int = 150):
+    def __init__(self, dsn: str, per_guest: int, global_limit: int):
         self.dsn = dsn
         self.per_guest_limit = per_guest
         self.global_limit = global_limit
@@ -85,15 +79,12 @@ SearchLimits = MemorySearchLimits | PostgresSearchLimits | UnavailableSearchLimi
 
 
 def make_search_limits(settings) -> SearchLimits:
+    limits = {
+        "per_guest": settings.web_per_guest_daily_limit,
+        "global_limit": settings.web_global_daily_limit,
+    }
     if settings.database_url:
-        return PostgresSearchLimits(
-            settings.database_url.get_secret_value(),
-            per_guest=settings.web_per_guest_daily_limit,
-            global_limit=settings.web_global_daily_limit,
-        )
+        return PostgresSearchLimits(settings.database_url.get_secret_value(), **limits)
     if os.environ.get("VERCEL"):
         return UnavailableSearchLimits()
-    return MemorySearchLimits(
-        per_guest=settings.web_per_guest_daily_limit,
-        global_limit=settings.web_global_daily_limit,
-    )
+    return MemorySearchLimits(**limits)

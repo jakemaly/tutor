@@ -20,9 +20,6 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None  # Optional when the endpoint needs no auth.
 
     parallel_api_key: SecretStr | None = None
-    web_search_max_results: int = Field(default=5, ge=1, le=5)
-    web_tool_timeout_s: float = 10.0
-    web_max_calls_per_answer: int = Field(default=1, ge=1, le=1)
     web_per_guest_daily_limit: int = Field(default=20, ge=1)
     web_global_daily_limit: int = Field(default=150, ge=1)
 

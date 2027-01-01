@@ -50,7 +50,8 @@ import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
 import { draftStore } from "@/lib/whiteboard-draft";
 import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
-import { attachmentAdapter, MAX_FILE_SIZE, uploadAttachment } from "@/lib/attachments";
+import { useObjectUrl } from "@/hooks/use-object-url";
+import { attachmentAdapter, fileProblem, uploadAttachment } from "@/lib/attachments";
 import { useDailyLimitReached } from "@/lib/chat-limits";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
@@ -264,13 +265,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
 }
 
 function DraftFile({ file }: { file: File }) {
-  const [url, setUrl] = useState<string>();
-  useEffect(() => {
-    if (file.type !== "application/pdf") return;
-    const src = URL.createObjectURL(file);
-    setUrl(src);
-    return () => URL.revokeObjectURL(src);
-  }, [file]);
+  const url = useObjectUrl(file.type === "application/pdf" ? file : undefined);
   if (file.type !== "application/pdf") return <ImagePreview compact file={file} name={file.name} />;
   return <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Preview ${file.name}`}>
     <FileTextIcon size={24} /><span className="truncate max-w-full">{file.name}</span>
@@ -299,28 +294,20 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   useEffect(() => { draftStore.set(draftKey, { prompt, files }); }, [draftKey, prompt, files]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [listening, setListening] = useState(false);
-  const [dictationSupported, setDictationSupported] = useState(false);
-  const sessionRef = useRef<DictationAdapter.Session | null>(null);
-  const dictationBaseRef = useRef("");
-  const endCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [dictation, setDictation] = useState<DictationAdapter.Session>();
+  const dictationBase = useRef("");
   useEffect(() => {
-    setDictationSupported(WebSpeechDictationAdapter.isSupported());
-    return () => {
-      if (endCheckRef.current) clearInterval(endCheckRef.current);
-      sessionRef.current?.cancel();
-    };
-  }, []);
+    if (!dictation) return;
+    const timer = setInterval(() => { if (dictation.status.type === "ended") setDictation(undefined); }, 100);
+    return () => { clearInterval(timer); void dictation.stop(); };
+  }, [dictation]);
 
   const hasSelection = selectedIds.length > 0;
   const addFiles = (incoming: File[]) => {
     if (sending) return;
-    if (incoming.some(file => !attachmentAdapter.accept.split(",").includes(file.type))) {
-      setError("Choose a PDF, JPEG, PNG, or WebP file.");
-      return;
-    }
-    if (incoming.some(file => file.size > MAX_FILE_SIZE)) {
-      setError("Attachments must be 4 MiB or smaller.");
+    const problem = incoming.map(fileProblem).find(Boolean);
+    if (problem) {
+      setError(problem);
       return;
     }
     setError(null);
@@ -331,12 +318,7 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
-    if (sessionRef.current) {
-      if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
-      void sessionRef.current.stop();
-      sessionRef.current = null;
-      setListening(false);
-    }
+    setDictation(undefined);
     const abort = new AbortController();
     controller.current = abort;
     setSending(true);
@@ -347,7 +329,6 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
       const pending = selection ? [...files, selection.file] : files;
       for (const file of pending) {
         abort.signal.throwIfAborted();
-        if (aui.threads.getState().mainThreadId !== threadId) return;
         uploaded.push(await uploadAttachment(file, abort.signal));
       }
       if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) return;
@@ -368,7 +349,6 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
     } finally {
       for (const item of uploaded) void attachmentAdapter.remove(item).catch(() => {});
       if (!abort.signal.aborted) setSending(false);
-      if (controller.current === abort) controller.current = null;
     }
   };
 
@@ -390,7 +370,7 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
           event.target.value = "";
         }} />
         <div className="whiteboard-ask-row">
-        <div className="whiteboard-ask-controls whiteboard-ask-controls-left">
+        <div className="whiteboard-ask-controls">
           <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
             <img src={attachmentIcon} alt="" width={24} height={24} />
           </button>
@@ -407,7 +387,7 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
               addFiles(Array.from(event.clipboardData.files));
             }}
             value={prompt}
-            onChange={(event) => { if (listening) dictationBaseRef.current = event.target.value; setPrompt(event.target.value); }}
+            onChange={(event) => { if (dictation) dictationBase.current = event.target.value; setPrompt(event.target.value); }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -419,42 +399,19 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
           />
         </div>
         <div className="whiteboard-ask-controls">
-        {dictationSupported && !isRunning && !sending && (
-          <button type="button" className="board-chat-toggle" aria-label={listening ? "Stop listening" : "Dictate"} aria-pressed={listening} onClick={() => {
-            if (listening) {
-              if (sessionRef.current) {
-                if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
-                void sessionRef.current.stop();
-                sessionRef.current = null;
-                setListening(false);
-              }
-              return;
-            }
-            try {
-              dictationBaseRef.current = prompt;
-              const session = new WebSpeechDictationAdapter().listen();
-              sessionRef.current = session;
-              setListening(true);
-              session.onSpeech((result) => {
-                if (result.isFinal === false) {
-                  const base = dictationBaseRef.current;
-                  setPrompt(base ? `${base} ${result.transcript}` : result.transcript);
-                } else {
-                  const base = dictationBaseRef.current;
-                  dictationBaseRef.current = base ? `${base} ${result.transcript}` : result.transcript;
-                  setPrompt(dictationBaseRef.current);
-                }
-              });
-              endCheckRef.current = setInterval(() => {
-                if (!sessionRef.current || sessionRef.current.status.type === "ended") {
-                  if (endCheckRef.current) { clearInterval(endCheckRef.current); endCheckRef.current = null; }
-                  sessionRef.current = null;
-                  setListening(false);
-                }
-              }, 100);
-            } catch { setListening(false); }
+        {WebSpeechDictationAdapter.isSupported() && !isRunning && !sending && (
+          <button type="button" className="board-chat-toggle" aria-label={dictation ? "Stop listening" : "Dictate"} aria-pressed={!!dictation} onClick={() => {
+            if (dictation) { setDictation(undefined); return; }
+            dictationBase.current = prompt;
+            const session = new WebSpeechDictationAdapter().listen();
+            session.onSpeech(({ transcript, isFinal }) => {
+              const text = dictationBase.current ? `${dictationBase.current} ${transcript}` : transcript;
+              if (isFinal !== false) dictationBase.current = text;
+              setPrompt(text);
+            });
+            setDictation(session);
           }}>
-            {listening ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
+            {dictation ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
           </button>
         )}
         {asked && (
@@ -472,11 +429,11 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
         >
           <ArrowUpIcon size={21} aria-hidden="true" />
         </button>}
-        {sending && <button type="button" className="min-h-10 px-3" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+        {sending && <button type="button" className="min-h-10 px-3" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
         </div>
         </div>
         {error && (
-          <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />
+          <ErrorState title="Could not send." detail={error} />
         )}
       </form>
     </div>

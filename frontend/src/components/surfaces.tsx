@@ -1,5 +1,3 @@
-"use client";
-
 import type { ComponentProps } from "react";
 import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -9,14 +7,6 @@ export const paper = "bg-background border border-border/60 dark:bg-popover";
 
 export const field =
   "bg-foreground/[0.04] forced-colors:border dark:bg-foreground/[0.06]";
-
-export const labelSwap =
-  "col-start-1 row-start-1 flex w-max items-center gap-1.5 leading-none transition-[opacity,filter] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none";
-
-export const labelSwapIn = "opacity-100 blur-none";
-
-export const labelSwapOut =
-  "pointer-events-none select-none opacity-0 blur-[2px]";
 
 export const collapsePanel =
   "h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] data-[ending-style]:h-0 data-[starting-style]:h-0 motion-reduce:transition-none";
@@ -71,8 +61,8 @@ export function SwapLabel({
           ref={layers[index]}
           aria-hidden={active !== index}
           className={cn(
-            labelSwap,
-            active === index ? labelSwapIn : labelSwapOut,
+            "col-start-1 row-start-1 flex w-max items-center gap-1.5 leading-none transition-[opacity,filter] duration-250 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            active !== index && "pointer-events-none select-none opacity-0 blur-[2px]",
           )}
         >
           {layer}

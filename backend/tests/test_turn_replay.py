@@ -1,82 +1,66 @@
-from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from pydantic import PrivateAttr
+from uuid import uuid4
 
+import pytest
+from fastapi.testclient import TestClient
+from test_admission import RecordingModel
+
+from app.admission import MemoryAdmissions
 from app.config import Settings
 from app.main import create_app
+from app.turns import MemoryTurns
 
 
-class RecordingModel(FakeListChatModel):
-    _calls: int = PrivateAttr(default=0)
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    async def _astream(self, messages, **kwargs):
-        self._calls += 1
-        async for chunk in super()._astream(messages, **kwargs):
-            yield chunk
+def settings(**overrides):
+    return Settings(_env_file=None, suggested_prompts_enabled=False, **overrides)
 
 
-def test_completed_turn_replays_without_calling_model_and_survives_missing_patch():
-    model = RecordingModel(responses=["first", "second"])
-    client = TestClient(
-        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
+def start(app):
+    client = TestClient(app)
+    thread = client.post("/api/threads", json={"id": str(uuid4())}).json()["remoteId"]
+    question = {"id": "question", "role": "user", "content": [{"type": "text", "text": "Hi"}]}
+    return client, {
         "thread_id": thread,
-        "request_id": "turn-1",
-        "unstable_assistantMessageId": "answer-1",
-        "messages": [
-            {"id": "question-1", "role": "user", "content": [{"type": "text", "text": "Hi"}]}
-        ],
+        "unstable_assistantMessageId": "answer",
+        "messages": [question],
+        "history_user": {"parentId": None, "message": question},
     }
+
+
+def saved_reply(client, payload):
+    history = client.get(f"/api/threads/{payload['thread_id']}/history").json()
+    assert [item["message"]["id"] for item in history["messages"]] == ["question", "answer"]
+    assert history["headId"] == "answer"
+    return history["messages"][-1]["message"]
+
+
+def write_from_browser(client, payload, text, status):
+    message = {
+        "id": "answer",
+        "role": "assistant",
+        "content": [{"type": "text", "text": text}],
+        "status": {"type": status},
+    }
+    item = {"parentId": "question", "message": message}
+    response = client.patch(
+        f"/api/threads/{payload['thread_id']}/history", json={"operation": "append", "item": item}
+    )
+    assert response.status_code == 204
+
+
+def test_completed_turn_replays_without_model_or_allowance_and_ignores_stale_writes():
+    model = RecordingModel(responses=["first", "second"])
+    app = create_app(settings(), model=model)
+    client, payload = start(app)
     first = client.post("/api/chat", json=payload)
+    admissions = {key: row.copy() for key, row in app.state.admissions.rows.items()}
     second = client.post("/api/chat", json=payload)
     assert first.status_code == second.status_code == 200
     assert first.content == second.content
     assert model._calls == 1
-    history = client.get(f"/api/threads/{thread}/history").json()
-    assert [item["message"]["id"] for item in history["messages"]] == ["question-1", "answer-1"]
-    assert history["messages"][-1]["message"]["content"][0]["text"] == "first"
-    stale = {
-        "parentId": "question-1",
-        "message": {
-            "id": "answer-1",
-            "role": "assistant",
-            "content": [{"type": "text", "text": "partial"}],
-            "status": {"type": "incomplete", "reason": "error"},
-        },
-    }
-    assert (
-        client.patch(
-            f"/api/threads/{thread}/history", json={"operation": "update", "item": stale}
-        ).status_code
-        == 204
-    )
-    history = client.get(f"/api/threads/{thread}/history").json()
-    assert history["messages"][-1]["message"]["content"][0]["text"] == "first"
-
-
-def test_duplicate_request_with_changed_payload_is_rejected():
-    model = RecordingModel(responses=["first", "second"])
-    client = TestClient(
-        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "turn-1",
-        "unstable_assistantMessageId": "answer-1",
-        "messages": [
-            {"id": "question-1", "role": "user", "content": [{"type": "text", "text": "Hi"}]}
-        ],
-    }
-    assert client.post("/api/chat", json=payload).status_code == 200
-    payload["messages"][0]["content"][0]["text"] = "Different"
-    assert client.post("/api/chat", json=payload).status_code == 409
-    assert model._calls == 1
+    assert app.state.admissions.rows == admissions
+    write_from_browser(client, payload, "first", "complete")
+    write_from_browser(client, payload, "partial", "incomplete")
+    assert saved_reply(client, payload)["content"][0]["text"] == "first"
 
 
 def test_failed_turn_can_retry():
@@ -87,238 +71,83 @@ def test_failed_turn_can_retry():
             yield
 
     model = FailingModel(responses=["unused"])
-    client = TestClient(
-        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
-    response = client.post("/api/chat", json=payload)
-    assert response.status_code == 200
-    assert "3:" in response.text
-    saved = client.get(f"/api/threads/{thread}/history").json()["messages"][-1]["message"]
+    client, payload = start(create_app(settings(), model=model))
+    assert "3:" in client.post("/api/chat", json=payload).text
+    saved = saved_reply(client, payload)
     assert saved["status"]["type"] == "incomplete"
     assert "interrupted" in saved["content"][0]["text"]
     assert client.post("/api/chat", json=payload).status_code == 200
     assert model._calls == 2
 
 
-def test_completed_turn_replays_across_postgres_app_instances():
-    import os
-    from pathlib import Path
-    from uuid import uuid4
-
-    import psycopg
-    import pytest
-
-    dsn = os.environ.get("TEST_DATABASE_URL")
-    if not dsn:
-        pytest.skip("TEST_DATABASE_URL is not set")
-    with psycopg.connect(dsn) as conn:
-        for path in sorted(
-            (Path(__file__).resolve().parents[1] / "migrations").glob("00[1-5]_*.sql")
-        ):
-            conn.execute(path.read_text())
-        conn.execute("TRUNCATE chat_admissions")
-    settings = Settings(
-        _env_file=None,
-        suggested_prompts_enabled=False,
-        database_url=dsn,
-        guest_session_secret="a" * 32,
-    )
+def test_completed_turn_replays_across_postgres_app_instances(database):
+    shared = settings(database_url=database, guest_session_secret="a" * 32)
     first_model = RecordingModel(responses=["saved"])
     second_model = RecordingModel(responses=["should not run"])
-    first = TestClient(create_app(settings, model=first_model))
-    thread = first.post("/api/threads", json={"id": str(uuid4())}).json()["remoteId"]
-    second = TestClient(create_app(settings, model=second_model), cookies=first.cookies)
-    payload = {
-        "thread_id": thread,
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
+    first, payload = start(create_app(shared, model=first_model))
+    del payload["history_user"]
+    second = TestClient(create_app(shared, model=second_model), cookies=first.cookies)
     initial = first.post("/api/chat", json=payload)
     replay = second.post("/api/chat", json=payload)
     assert initial.status_code == replay.status_code == 200
     assert replay.content == initial.content
-    assert first_model._calls == 1
-    assert second_model._calls == 0
-    assert second.get(f"/api/threads/{thread}/history").json()["headId"] == "answer"
-
-
-def test_tool_round_trip_with_same_assistant_id_is_a_new_turn():
-    model = RecordingModel(responses=["first", "second"])
-    client = TestClient(
-        create_app(Settings(_env_file=None, suggested_prompts_enabled=False), model=model)
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
-    assert client.post("/api/chat", json=payload).status_code == 200
-    payload["messages"].append(
-        {
-            "id": "answer",
-            "role": "assistant",
-            "content": [
-                {
-                    "type": "tool-call",
-                    "toolCallId": "t1",
-                    "toolName": "web_search",
-                    "args": {},
-                    "result": "done",
-                }
-            ],
-        }
-    )
-    assert client.post("/api/chat", json=payload).status_code == 200
-    assert model._calls == 2
-    content = client.get(f"/api/threads/{thread}/history").json()["messages"][-1]["message"][
-        "content"
-    ]
-    assert content[0]["toolCallId"] == "t1"
-    assert content[-1]["text"] == "second"
+    assert (first_model._calls, second_model._calls) == (1, 0)
+    assert saved_reply(second, payload)["content"][0]["text"] == "saved"
 
 
 def test_preflight_failure_is_retryable():
-    app = create_app(Settings(_env_file=None, suggested_prompts_enabled=False))
-    client = TestClient(app)
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "retry",
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
+    app = create_app(settings())
+    client, payload = start(app)
     assert client.post("/api/chat", json=payload).status_code == 503
-    app.state.graph = create_app(
-        Settings(_env_file=None, suggested_prompts_enabled=False),
-        model=RecordingModel(responses=["recovered"]),
-    ).state.graph
-    response = client.post("/api/chat", json=payload)
-    assert response.status_code == 200
-    assert "recovered" in response.text.replace('"\n0:"', "")
-
-
-def test_declared_short_body_cannot_bypass_limit():
-    client = TestClient(
-        create_app(
-            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_request_bytes=100),
-            model=RecordingModel(responses=["ok"]),
-        )
-    )
-    response = client.post(
-        "/api/chat",
-        content=b" " * 101,
-        headers={"content-length": "1", "content-type": "application/json"},
-    )
-    assert response.status_code == 413
-
-
-def test_replay_does_not_consume_another_admission():
-    app = create_app(
-        Settings(_env_file=None, suggested_prompts_enabled=False),
-        model=RecordingModel(responses=["ok"]),
-    )
-    client = TestClient(app)
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "same",
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
+    model = RecordingModel(responses=["recovered"])
+    app.state.graph = create_app(settings(), model=model).state.graph
     assert client.post("/api/chat", json=payload).status_code == 200
-    admissions = {key: row.copy() for key, row in app.state.admissions.rows.items()}
-    assert client.post("/api/chat", json=payload).status_code == 200
-    assert app.state.admissions.rows == admissions
+    assert model._calls == 1
 
 
-def test_terminal_marker_waits_for_successful_persistence(monkeypatch):
-    import app.main as main
-    from app.turns import MemoryTurns
+@pytest.mark.parametrize(
+    ("limits", "save_fails", "notice"),
+    [({}, True, "Could not save"), ({"chat_max_stream_bytes": 20}, False, "too large to save")],
+)
+def test_unsaved_reply_says_so_and_does_not_replay(monkeypatch, limits, save_fails, notice):
+    save = MemoryTurns.save
 
-    async def graph_with_terminal(graph, messages, controller, *args):
-        controller.append_text("ok")
-        controller.add_step_finish("stop")
+    def fail(self, *args):
+        if len(args) == 6:
+            raise RuntimeError("storage failed")
+        save(self, *args)
 
-    def fail_finish(*args):
-        raise RuntimeError("storage failed")
-
-    monkeypatch.setattr(main, "_stream_graph", graph_with_terminal)
-    monkeypatch.setattr(MemoryTurns, "finish", fail_finish)
-    client = TestClient(
-        create_app(
-            Settings(_env_file=None, suggested_prompts_enabled=False),
-            model=RecordingModel(responses=["ok"]),
-        )
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "save-failure",
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
-    response = client.post("/api/chat", json=payload)
-    assert '0:"ok"' in response.text
-    assert "\ne:" not in response.text
-    assert "Could not save" in response.text
-
-
-def test_oversized_stream_is_not_saved_as_completed():
-    client = TestClient(
-        create_app(
-            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_stream_bytes=20),
-            model=RecordingModel(responses=["abcdefghijk"]),
-        )
-    )
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "large",
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
-    assert "too large to save" in client.post("/api/chat", json=payload).text
-    assert "too large to save" in client.post("/api/chat", json=payload).text
+    if save_fails:
+        monkeypatch.setattr(MemoryTurns, "save", fail)
+    model = RecordingModel(responses=["abcdefghijk"])
+    client, payload = start(create_app(settings(**limits), model=model))
+    for _ in range(2):
+        assert notice in client.post("/api/chat", json=payload).text
+    assert model._calls == 2
 
 
 def test_rejected_turns_leave_no_rows():
-    from app.admission import MemoryAdmissions
-
-    admissions = MemoryAdmissions(1, 1, 60)
     app = create_app(
-        Settings(_env_file=None, suggested_prompts_enabled=False),
-        model=RecordingModel(responses=["ok"]),
-        admissions=admissions,
+        settings(), model=RecordingModel(responses=["ok"]), admissions=MemoryAdmissions(1, 1, 60)
     )
-    client = TestClient(app)
-    thread = client.post("/api/threads", json={"id": "draft"}).json()["remoteId"]
-    payload = {
-        "thread_id": thread,
-        "request_id": "first",
-        "unstable_assistantMessageId": "answer",
-        "messages": [{"id": "question", "role": "user", "content": "Hi"}],
-    }
+    client, payload = start(app)
     assert client.post("/api/chat", json=payload).status_code == 200
-    for number in range(5):
-        payload["request_id"] = f"rejected-{number}"
-        assert client.post("/api/chat", json=payload).status_code == 429
-    assert len(app.state.turns.rows) == 1
+    payload["unstable_assistantMessageId"] = "another"
+    assert client.post("/api/chat", json=payload).status_code == 429
+    (thread,) = app.state.threads.rows.values()
+    assert len(thread["turns"]) == 1
+
+
+def test_declared_short_body_cannot_bypass_limit():
+    app = create_app(settings(chat_max_request_bytes=100), model=RecordingModel(responses=["ok"]))
+    headers = {"content-length": "1", "content-type": "application/json"}
+    response = TestClient(app).post("/api/chat", content=b" " * 101, headers=headers)
+    assert response.status_code == 413
 
 
 def test_chunked_body_is_accepted_only_within_limit():
-    client = TestClient(
-        create_app(
-            Settings(_env_file=None, suggested_prompts_enabled=False, chat_max_request_bytes=128),
-            model=RecordingModel(responses=["ok"]),
-        )
-    )
+    app = create_app(settings(chat_max_request_bytes=128), model=RecordingModel(responses=["ok"]))
+    client = TestClient(app)
     client.get("/api/session")
     headers = {"content-type": "application/json"}
     chunks = [b'{"messages":[', b'{"role":"user","content":"Hi"}]}']

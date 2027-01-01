@@ -1,5 +1,3 @@
-"use client";
-
 import type { ComponentProps, CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import { ShimmerLabel } from "@/components/surfaces";

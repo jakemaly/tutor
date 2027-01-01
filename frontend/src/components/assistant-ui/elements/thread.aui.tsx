@@ -10,7 +10,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { ImagePreview } from "./image-preview";
-import type { ImageMessagePartProps } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
@@ -34,6 +33,7 @@ import {
   useAuiEvent,
   useAui,
   useAuiState,
+  WebSpeechDictationAdapter,
 } from "@assistant-ui/react";
 import {
   ArrowDownIcon,
@@ -60,7 +60,6 @@ import {
   type FC,
   type KeyboardEvent,
   type MouseEvent,
-  type Ref,
 } from "react";
 
 const loadMarkdown = () => import("./markdown-text").then(({ MarkdownText }) => ({ default: MarkdownText }));
@@ -150,7 +149,6 @@ const ThreadHistorySkeleton: FC = () => (
 
 export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
   const isEmpty = useAuiState(isNewChatView);
-  const composerInput = useRef<HTMLTextAreaElement>(null);
 
   return (
     <ThreadPrimitive.Root
@@ -184,12 +182,11 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
           {!board && <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer",
-              isEmpty && "aui-empty-composer",
               !isEmpty && "aui-thread-viewport-footer-docked",
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
-            <Composer isEmpty={isEmpty} inputRef={composerInput} />
+            <Composer isEmpty={isEmpty} />
             {!isEmpty && (
               <p className="aui-disclaimer">
                 Tutor can make mistakes. Check important work with your course materials.
@@ -225,19 +222,11 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
-const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
-  isEmpty,
-  inputRef,
-}) => {
+const Composer: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
-  const [dictationSupported, setDictationSupported] = useState(false);
   const aui = useAui();
-  useEffect(() => {
-    const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
-    setDictationSupported(Boolean(win.SpeechRecognition ?? win.webkitSpeechRecognition));
-  }, []);
   useEffect(() => () => {
     try { aui.composer.stopDictation(); } catch { /* no active dictation */ }
   }, [aui]);
@@ -289,31 +278,24 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
         <div className="aui-composer-stack">
-          <div className="aui-composer-controls aui-composer-controls-left">
-            <ComposerPrimitive.AddAttachment asChild>
-              <TooltipIconButton
-                tooltip="Attach a PDF or image"
-                aria-label="Attach a PDF or image"
-                className="aui-composer-attachment"
-                side="top"
-              >
-                <img src={attachmentIcon} alt="" width={24} height={24} />
-              </TooltipIconButton>
-            </ComposerPrimitive.AddAttachment>
-          </div>
-          <div className="aui-composer-input-row">
-            <ComposerPrimitive.Input
-              ref={inputRef}
-              placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
-              className="aui-composer-input"
-              rows={1}
-              aria-label="Message Tutor"
-              onKeyDown={onInputKeyDown}
-            />
-          </div>
-          <div className="aui-composer-controls">
-            <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} dictationSupported={dictationSupported} />
-          </div>
+          <ComposerPrimitive.AddAttachment asChild>
+            <TooltipIconButton
+              tooltip="Attach a PDF or image"
+              aria-label="Attach a PDF or image"
+              className="aui-composer-attachment"
+              side="top"
+            >
+              <img src={attachmentIcon} alt="" width={24} height={24} />
+            </TooltipIconButton>
+          </ComposerPrimitive.AddAttachment>
+          <ComposerPrimitive.Input
+            placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
+            className="aui-composer-input"
+            rows={1}
+            aria-label="Message Tutor"
+            onKeyDown={onInputKeyDown}
+          />
+          <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
         </div>
       </div>
     </ComposerPrimitive.Root>
@@ -368,10 +350,9 @@ const ComposerLimitNotice: FC = () => {
   );
 };
 
-const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard; dictationSupported: boolean }> = ({
+const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
   dailyLimited,
   sendGuard,
-  dictationSupported,
 }) => {
   // Submission may be pending before the model run starts.
   const isSending = useAuiState(
@@ -383,19 +364,18 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard; dictatio
 
   return (
     <div className="aui-composer-actions">
-      {dictationSupported && !isDictating && (
-        <ComposerPrimitive.Dictate asChild>
-          <TooltipIconButton tooltip="Dictate" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Dictate">
-            <MicIcon aria-hidden="true" className="size-4" />
-          </TooltipIconButton>
-        </ComposerPrimitive.Dictate>
-      )}
-      {dictationSupported && isDictating && (
+      {isDictating ? (
         <ComposerPrimitive.StopDictation asChild>
-          <TooltipIconButton tooltip="Stop listening" side="top" type="button" variant="ghost" size="icon" className="aui-composer-mic" aria-label="Stop listening">
+          <TooltipIconButton tooltip="Stop listening" side="top" className="aui-composer-mic" aria-label="Stop listening">
             <SquareIcon aria-hidden="true" className="size-4" />
           </TooltipIconButton>
         </ComposerPrimitive.StopDictation>
+      ) : WebSpeechDictationAdapter.isSupported() && (
+        <ComposerPrimitive.Dictate asChild>
+          <TooltipIconButton tooltip="Dictate" side="top" className="aui-composer-mic" aria-label="Dictate">
+            <MicIcon aria-hidden="true" className="size-4" />
+          </TooltipIconButton>
+        </ComposerPrimitive.Dictate>
       )}
       <div className="aui-composer-submit">
         <AuiIf
@@ -472,7 +452,6 @@ const AssistantMessage: FC = () => {
           groupingFunction={groupAdjacentTools}
           components={{
             Text: DeferredMarkdown,
-            Image: MessageImage,
             Group: ActivityGroup,
             tools: {
               by_name: {
@@ -598,12 +577,6 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-const MessageImage: FC<ImageMessagePartProps> = ({ image, filename }) => {
-  const duplicate = useAuiState((s) => s.message.attachments?.some((attachment) => attachment.type === "image" && (image === `/api/attachments/${attachment.id}` || image === attachment.id)));
-  if (duplicate) return null;
-  return <ImagePreview src={image} name={filename || "Image"} />;
-};
-
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -614,7 +587,7 @@ const UserMessage: FC = () => {
       <MessageDaySeparator />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts components={{ Image: MessageImage }} />
+          <MessagePrimitive.Parts />
         </div>
         <MessageTimestamp align="end" />
         <MessagePrimitive.Attachments>
@@ -667,7 +640,7 @@ const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
     >
-      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color]">
+      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--radius-composer) border bg-background shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color]">
         <ComposerPrimitive.Input
           aria-label="Edit message"
           name="edited-message"

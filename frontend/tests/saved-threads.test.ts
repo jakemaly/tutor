@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SavedThreadHistoryAdapter } from "../src/lib/saved-threads";
 
-
 describe("saved thread history", () => {
   it("persists recorded tool interactions as message updates", async () => {
     const adapter = new SavedThreadHistoryAdapter(

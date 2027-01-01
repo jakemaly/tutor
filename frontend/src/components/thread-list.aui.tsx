@@ -1,11 +1,7 @@
-"use client";
-
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
 import {
-  AuiIf,
   ThreadListItemMorePrimitive,
   ThreadListItemPrimitive,
   ThreadListPrimitive,
@@ -22,34 +18,48 @@ import {
   TrashIcon,
 } from "lucide-react";
 import { threadDateGroupLabel } from "./thread-date";
-import { setIncognito } from "@/lib/ui-state";
+import { leaveChat } from "@/lib/ui-state";
 import { deleteWhiteboardDraft } from "@/lib/whiteboard-draft";
 import {
-  forwardRef,
   Fragment,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentPropsWithoutRef,
   type FC,
 } from "react";
 
 export const ThreadList: FC = () => {
+  const aui = useAui();
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
+  const isLoading = useAuiState((s) => s.threads.isLoading);
 
   return (
-    <>
-    <ThreadListRoot>
-      <ThreadListNew />
+    <ThreadListPrimitive.Root data-slot="aui_thread-list-root" className="flex flex-col gap-0.5">
+      <ThreadListPrimitive.New render={<Button variant="ghost" data-slot="aui_thread-list-new" className="hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal" onClick={() => leaveChat(() => aui.composer.stopDictation())} />}>
+        <PlusIcon className="size-4 shrink-0" />
+        New chat
+      </ThreadListPrimitive.New>
       {hasThreads && (
-        <ThreadListSearch value={search} onValueChange={setSearch} />
+        <div data-slot="aui_thread-list-search" className="relative px-0.5 py-1">
+          <SearchIcon className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" />
+          <Input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            aria-label="Search chats"
+            placeholder="Search chats"
+            className="h-8 border-0 bg-muted/50 ps-8 text-sm shadow-none focus-visible:ring-0 hover:bg-muted"
+          />
+        </div>
       )}
-      <ThreadListItems searchQuery={hasThreads ? search : ""} />
+      <div data-slot="aui_thread-list-items" className="flex flex-col gap-0.5">
+        {isLoading ? <ThreadListSkeleton /> : <ThreadListItemGroups searchQuery={hasThreads ? search : ""} />}
+      </div>
       <Button
         variant="ghost"
         className="h-8 justify-start gap-2 rounded-md px-2.5 text-xs text-muted-foreground font-normal hover:text-foreground"
@@ -69,229 +79,57 @@ export const ThreadList: FC = () => {
           )}
         </div>
       )}
-    </ThreadListRoot>
-    </>
+    </ThreadListPrimitive.Root>
   );
 };
-
-export const ThreadListSearch = forwardRef<
-  HTMLInputElement,
-  Omit<ComponentPropsWithoutRef<typeof Input>, "value" | "onChange"> & {
-    value: string;
-    onValueChange: (value: string) => void;
-  }
->(({ className, value, onValueChange, ...props }, ref) => {
-  return (
-    <div data-slot="aui_thread-list-search" className="relative px-0.5 py-1">
-      <SearchIcon
-        data-slot="aui_thread-list-search-icon"
-        className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2"
-      />
-      <Input
-        ref={ref}
-        type="search"
-        value={value}
-        onChange={(event) => onValueChange(event.target.value)}
-        aria-label="Search chats"
-        placeholder="Search chats"
-        className={cn("h-8 border-0 bg-muted/50 ps-8 text-sm shadow-none focus-visible:ring-0 hover:bg-muted", className)}
-        {...props}
-      />
-    </div>
-  );
-});
-
-ThreadListSearch.displayName = "ThreadListSearch";
-
-export const ThreadListRoot: FC<
-  ComponentPropsWithoutRef<typeof ThreadListPrimitive.Root>
-> = ({ className, ...props }) => {
-  return (
-    <ThreadListPrimitive.Root
-      data-slot="aui_thread-list-root"
-      className={cn("flex flex-col gap-0.5", className)}
-      {...props}
-    />
-  );
-};
-
-export const ThreadListItems: FC<
-  ComponentPropsWithoutRef<"div"> & { searchQuery?: string }
-> = ({ className, searchQuery = "", ...props }) => {
-  return (
-    <div
-      data-slot="aui_thread-list-items"
-      className={cn("flex flex-col gap-0.5", className)}
-      {...props}
-    >
-      <AuiIf condition={(s) => s.threads.isLoading}>
-        <ThreadListSkeleton />
-      </AuiIf>
-      <AuiIf condition={(s) => !s.threads.isLoading}>
-        <ThreadListItemGroups searchQuery={searchQuery} />
-      </AuiIf>
-    </div>
-  );
-};
-
-const startOfLocalDay = (date: Date) =>
-  new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 
 const subscribeToNextDay = (onDayChange: () => void) => {
   let timeout: number;
   const scheduleNextDay = () => {
-    const now = new Date();
-    const startOfTomorrow = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + 1,
-    ).getTime();
     timeout = window.setTimeout(() => {
       onDayChange();
       scheduleNextDay();
-    }, startOfTomorrow - now.getTime());
+    }, new Date().setHours(24, 0, 0, 0) - Date.now());
   };
   scheduleNextDay();
   return () => window.clearTimeout(timeout);
 };
 
-const getStartOfToday = () => startOfLocalDay(new Date());
+const getStartOfToday = () => new Date().setHours(0, 0, 0, 0);
 
-// A server render and hydration see no day start, so a prerender never reads
-// the clock; a client-only mount groups on its first render.
-const getServerStartOfToday = () => undefined;
-
-const useStartOfToday = () =>
-  useSyncExternalStore<number | undefined>(
-    subscribeToNextDay,
-    getStartOfToday,
-    getServerStartOfToday,
-  );
-
-export type ThreadListGroup = { label: string; indices: number[] };
-
-/**
- * Filters the thread list by title and buckets the matches by last activity
- * (Today, Yesterday, Previous 7 days, Older). `groups` is null while the local day start
- * is unknown during server render and hydration, in which case `filteredIndices`
- * keeps the runtime order.
- */
-const useThreadListGroups = (searchQuery = "") => {
+const ThreadListItemGroups: FC<{ searchQuery: string }> = ({ searchQuery }) => {
   const threadIds = useAuiState((s) => s.threads.threadIds);
   const threadItems = useAuiState((s) => s.threads.threadItems);
-
+  const startOfToday = useSyncExternalStore(subscribeToNextDay, getStartOfToday);
   const query = searchQuery.trim().toLowerCase();
-  const startOfToday = useStartOfToday();
 
-  return useMemo(() => {
+  const groups = useMemo(() => {
     const itemsById = new Map(threadItems.map((item) => [item.id, item]));
-    const dates = threadIds.map((id) => itemsById.get(id)?.lastMessageAt);
-    const filteredIndices = threadIds
-      .map((id, index) => ({ id, index }))
-      .filter(
-        ({ id }) =>
-          !query ||
-          (itemsById.get(id)?.title || "New chat")
-            .toLowerCase()
-            .includes(query),
-      )
-      .map(({ index }) => index);
-    if (startOfToday === undefined) {
-      return { threadIds, filteredIndices, groups: null };
+    const time = (date?: Date) => date?.getTime() ?? Number.MAX_SAFE_INTEGER;
+    const matches = threadIds
+      .map((id, index) => ({ id, index, item: itemsById.get(id) }))
+      .filter(({ item }) => (item?.title || "New chat").toLowerCase().includes(query))
+      .sort((a, b) => time(b.item?.lastMessageAt) - time(a.item?.lastMessageAt));
+    const byLabel = new Map<string, typeof matches>();
+    for (const match of matches) {
+      const label = threadDateGroupLabel(match.item?.lastMessageAt, new Date(startOfToday));
+      const group = byLabel.get(label);
+      if (group) group.push(match);
+      else byLabel.set(label, [match]);
     }
-
-    const time = (index: number) =>
-      dates[index]?.getTime() ?? Number.MAX_SAFE_INTEGER;
-    const sorted = [...filteredIndices].sort((a, b) => time(b) - time(a));
-
-    const result: ThreadListGroup[] = [];
-    for (const index of sorted) {
-      const label = threadDateGroupLabel(dates[index], new Date());
-      const lastGroup = result[result.length - 1];
-      if (lastGroup?.label === label) {
-        lastGroup.indices.push(index);
-      } else {
-        result.push({ label, indices: [index] });
-      }
-    }
-    return { threadIds, filteredIndices, groups: result };
+    return byLabel;
   }, [threadIds, threadItems, query, startOfToday]);
-};
 
-const ThreadListItemGroups: FC<{ searchQuery?: string }> = ({
-  searchQuery = "",
-}) => {
-  const { threadIds, filteredIndices, groups } =
-    useThreadListGroups(searchQuery);
-  const query = searchQuery.trim();
-
-  if (query && filteredIndices.length === 0) {
-    return (
-      <div
-        data-slot="aui_thread-list-empty"
-        className="text-muted-foreground px-2.5 py-4 text-sm"
-      >
-        No chats found
-      </div>
-    );
+  if (query && groups.size === 0) {
+    return <div data-slot="aui_thread-list-empty" className="text-muted-foreground px-2.5 py-4 text-sm">No chats found</div>;
   }
-
-  if (!groups) {
-    return filteredIndices.map((index) => (
-      <ThreadListPrimitive.ItemByIndex
-        key={threadIds[index]}
-        index={index}
-        components={{ ThreadListItem }}
-      />
-    ));
-  }
-
-  return groups.map((group) => (
-    <Fragment key={group.label}>
-      <div
-        data-slot="aui_thread-list-group-label"
-        className="text-muted-foreground px-2.5 pt-3 pb-1 text-xs font-normal"
-      >
-        {group.label}
-      </div>
-      {group.indices.map((index) => (
-        <ThreadListPrimitive.ItemByIndex
-          key={threadIds[index]}
-          index={index}
-          components={{ ThreadListItem }}
-        />
-      ))}
+  return [...groups].map(([label, matches]) => (
+    <Fragment key={label}>
+      <div data-slot="aui_thread-list-group-label" className="text-muted-foreground px-2.5 pt-3 pb-1 text-xs font-normal">{label}</div>
+      {matches.map(({ id, index }) => <ThreadListPrimitive.ItemByIndex key={id} index={index} components={{ ThreadListItem }} />)}
     </Fragment>
   ));
 };
-
-export const ThreadListNew = forwardRef<
-  HTMLButtonElement,
-  ComponentPropsWithoutRef<typeof Button> & { labelClassName?: string }
->(({ className, labelClassName, children, onClick, ...props }, ref) => {
-  const aui = useAui();
-  return (
-    <ThreadListPrimitive.New render={<Button ref={ref} variant="ghost" data-slot="aui_thread-list-new" className={cn(
-                "hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal",
-                className,
-              )} onClick={(event) => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } onClick?.(event); }} {...props} />}>{children ?? (
-                <>
-                  <PlusIcon
-                    data-slot="aui_thread-list-new-icon"
-                    className="size-4 shrink-0"
-                  />
-                  <span
-                    data-slot="aui_thread-list-new-label"
-                    className={cn("whitespace-nowrap", labelClassName)}
-                  >
-                    New chat
-                  </span>
-                </>
-              )}</ThreadListPrimitive.New>
-  );
-});
-
-ThreadListNew.displayName = "ThreadListNew";
 
 const ThreadListSkeleton: FC = () => {
   return (
@@ -317,7 +155,7 @@ const ThreadListSkeleton: FC = () => {
   );
 };
 
-export const ThreadListItem: FC = () => {
+const ThreadListItem: FC = () => {
   const aui = useAui();
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const [isRenaming, setIsRenaming] = useState(false);
@@ -345,7 +183,7 @@ export const ThreadListItem: FC = () => {
       ) : (
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
-          onClick={() => { setIncognito(false); try { aui.composer.stopDictation(); } catch { /* no active dictation */ } }}
+          onClick={() => leaveChat(() => aui.composer.stopDictation())}
           data-slot="aui_thread-list-item-trigger"
           className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none group-hover:pe-9 group-has-focus-visible:pe-9 group-has-data-[state=open]:pe-9 group-data-active:pe-9 focus-visible:ring-1"
         >

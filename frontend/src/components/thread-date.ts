@@ -1,10 +1,6 @@
 export const threadDateGroupLabel = (date: Date | undefined, now: Date): string => {
-  if (!date) return "Today";
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (date.getTime() >= startOfToday) return "Today";
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (date.getTime() >= yesterday.getTime()) return "Yesterday";
-  const sevenDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-  if (date.getTime() >= sevenDaysAgo.getTime()) return "Previous 7 days";
-  return "Older";
+  const daysAgo = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+  if (!date || date >= daysAgo(0)) return "Today";
+  if (date >= daysAgo(1)) return "Yesterday";
+  return date >= daysAgo(7) ? "Previous 7 days" : "Older";
 };
