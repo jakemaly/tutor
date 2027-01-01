@@ -9,6 +9,7 @@ from app.main import create_app
     ("override", "ready"),
     [
         ({}, True),
+        ({"llm_model": "other", "llm_base_url": "https://openrouter.ai/api/v1"}, True),
         ({"database_url": None}, False),
         ({"guest_session_secret": "too-short"}, False),
         ({"llm_model": "socratic-tutor-base"}, False),

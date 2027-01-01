@@ -1,6 +1,8 @@
 """Small, provider-independent LangGraph chat graph."""
 
 # LangChain supplies the provider-neutral model and messages; LangGraph defines the workflow.
+import logging
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
@@ -12,6 +14,7 @@ from openai import APIError
 from app.artifacts import ArtifactBackend, ArtifactStore
 from app.config import Settings
 from app.observability.langfuse import first_model_token, generation, generation_usage
+from app.search_limits import make_search_limits
 from app.skills import build_system_prompt, discover_skills, make_load_skill
 from app.study_document import make_create_study_document
 from app.study_elements import (
@@ -22,6 +25,8 @@ from app.study_elements import (
 from app.tools import make_web_search
 from app.tutor_prompt import END_TOKEN
 from app.tutor_prompt import SYSTEM_PROMPT as TUTOR_SYSTEM_PROMPT
+
+logger = logging.getLogger(__name__)
 
 SKILLS = discover_skills()
 SYSTEM_PROMPT = (
@@ -64,9 +69,7 @@ WEB_SEARCH_PROMPT = """
 You have a web_search tool. When the student's math question depends on recent or current
 information, call web_search before answering. Do not add years to your queries, because your
 memory of the current date may be out of date; use the dates in the results instead.
-Search once. If the results look old, lack dates, or do not clearly answer the
-question, search again with a different query (for example add "site:" with the
-official website), up to three searches in total, then write your answer. When
+Search only once. Do not search a second or third time. When
 sources disagree, prefer the newest dated official source. Cite each web-derived
 sentence with the exact marker [[web:ID]] at the end of the sentence, using only ids
 returned by the tool. Never invent ids or URLs. Do not write a "Sources" section or
@@ -92,14 +95,11 @@ def create_graph(
         make_present_html_preview(),
     ]
     system_prompt = BASE_SYSTEM_PROMPT
-    if settings is not None and settings.searxng_url:
+    if settings is not None and settings.parallel_api_key:
         tools.insert(
             0,
             make_web_search(
-                settings.searxng_url,
-                timeout=settings.web_tool_timeout_s,
-                max_results=settings.web_search_max_results,
-                max_calls=settings.web_max_calls_per_answer,
+                settings.parallel_api_key.get_secret_value(), make_search_limits(settings)
             ),
         )
         system_prompt += WEB_SEARCH_PROMPT
@@ -126,6 +126,7 @@ def create_graph(
             # Stream the chain so the API can forward tokens before the full reply is ready.
             response = None
             seen_token = False
+            finish_reasons = []
             try:
                 # One Langfuse generation per model call, so each retry is traced separately.
                 with generation(settings.llm_model if settings else None) as observation:
@@ -133,14 +134,20 @@ def create_graph(
                         if not seen_token and chunk.content:
                             first_model_token(observation)
                             seen_token = True
+                        if reason := chunk.response_metadata.get("finish_reason"):
+                            finish_reasons.append(reason)
                         # LangGraph stores one final assistant message; merge each delta into it.
                         response = chunk if response is None else response + chunk
-                    if isinstance(model, ChatOpenAI):
-                        reason = (
-                            response.response_metadata.get("finish_reason") if response else None
+                    if isinstance(model, ChatOpenAI) and (
+                        not finish_reasons
+                        or set(finish_reasons) - {"stop", "tool_calls", "function_call"}
+                    ):
+                        logger.warning(
+                            "Unexpected finish_reason %s for model %s",
+                            finish_reasons,
+                            model.model_name,
                         )
-                        if reason not in {"stop", "tool_calls", "function_call"}:
-                            raise IncompleteModelStream(reason)
+                        raise IncompleteModelStream(finish_reasons)
                     if response is not None:
                         generation_usage(observation, response.usage_metadata)
             except APIError as error:

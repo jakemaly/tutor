@@ -13,5 +13,5 @@ def database():
     with psycopg.connect(dsn, autocommit=True) as conn:
         for path in sorted((Path(__file__).parents[1] / "migrations").glob("*.sql")):
             conn.execute(path.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions")
+        conn.execute("TRUNCATE chat_admissions, web_search_counts")
     return dsn

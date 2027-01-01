@@ -65,7 +65,7 @@ from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
 from app.guest import GuestSessions, VerifiedOwner, current_owner
 from app.model_status import get_model_service_stats, get_model_status
-from app.models import create_chat_model
+from app.models import create_chat_model, is_vercel_model_allowed
 from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
@@ -919,9 +919,7 @@ def create_app(
         if os.environ.get("VERCEL"):
             configured = bool(
                 configured
-                and app_settings.llm_model == "socratic-tutor"
-                and app_settings.llm_api_key
-                and app_settings.llm_api_key.get_secret_value().strip()
+                and is_vercel_model_allowed(app_settings)
                 and app_settings.llm_base_url.startswith(("http://", "https://"))
                 and app_settings.database_url
                 and guest_secret

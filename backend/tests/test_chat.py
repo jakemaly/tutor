@@ -663,12 +663,43 @@ def test_local_model_without_key_does_not_inherit_openai_key(monkeypatch):
     [
         {"llm_model": "socratic-tutor", "llm_api_key": ""},
         {"llm_model": "other", "llm_api_key": "key"},
+        {"llm_base_url": "https://openrouter.ai/api/v1", "llm_api_key": " "},
     ],
 )
 def test_vercel_rejects_invalid_model_configuration(monkeypatch, override):
     monkeypatch.setenv("VERCEL", "1")
     with pytest.raises(ValueError):
         create_chat_model(configured_settings(**override))
+
+
+@pytest.mark.parametrize(
+    "llm_base_url",
+    ["https://openrouter.ai/api/v1", "https://openrouter.ai"],
+)
+def test_vercel_accepts_openrouter_model(monkeypatch, llm_base_url):
+    monkeypatch.setenv("VERCEL", "1")
+    create_chat_model(
+        configured_settings(llm_base_url=llm_base_url, llm_model="some-model", llm_api_key="key")
+    )
+
+
+@pytest.mark.parametrize(
+    "llm_base_url",
+    [
+        "https://openrouter.ai.example.com/v1",
+        "https://example.com/openrouter.ai",
+        "http://openrouter.ai/api/v1",
+        "https://www.openrouter.ai/api/v1",
+    ],
+)
+def test_vercel_rejects_lookalike_openrouter_url(monkeypatch, llm_base_url):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValueError):
+        create_chat_model(
+            configured_settings(
+                llm_base_url=llm_base_url, llm_model="some-model", llm_api_key="key"
+            )
+        )
 
 
 def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
@@ -851,7 +882,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
             events = [sse_event({"content": answer}), sse_event({}, "stop")]
         return sse_response([*events, "data: [DONE]\n\n"])
 
-    client = openai_client(respond, searxng_url="https://example.invalid")
+    client = openai_client(respond, parallel_api_key="test-key")
     response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
     assert len(requests) == 2
@@ -1079,6 +1110,7 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
                     }
                 ),
                 sse_event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
             ]
         else:
             events = [sse_event({"content": "Choose an answer."}), sse_event({}, "stop")]
@@ -1115,9 +1147,20 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
 
 @pytest.mark.parametrize(
     "reasons,has_error",
-    [(["stop"], False), ([], True), (["length"], True), (["content_filter"], True)],
+    [
+        (["stop"], False),
+        (["stop", "stop"], False),
+        (["tool_calls", "tool_calls"], False),
+        (["function_call"], False),
+        ([], True),
+        (["length"], True),
+        (["content_filter"], True),
+        (["error"], True),
+        (["stop", "length"], True),
+        (["length", "stop"], True),
+    ],
 )
-def test_finish_reasons_decide_whether_a_reply_is_complete(reasons, has_error):
+def test_finish_reasons_decide_whether_a_reply_is_complete(reasons, has_error, caplog):
     events = [sse_event({"content": "Partial answer."}), *(sse_event({}, r) for r in reasons)]
     if reasons:
         events.append("data: [DONE]\n\n")
@@ -1133,6 +1176,9 @@ def test_finish_reasons_decide_whether_a_reply_is_complete(reasons, has_error):
 
     assert "Partial answer." in response.text
     assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
+    logged = f"Unexpected finish_reason {reasons} for model test-model" in caplog.text
+    assert logged is has_error
+    assert "Partial answer." not in caplog.text
     assert len(requests) == 1
 
 
