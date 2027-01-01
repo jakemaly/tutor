@@ -40,19 +40,21 @@ Scope the model follows is defined in `backend/app/skills/study-document/SKILL.m
 
 ## Limits to know about
 
-- **The store is per process.** With several backend instances or serverless functions (see
-  `vercel.json`), a download can land on an instance that never saw the file and return 404.
-  The app logs a warning at startup when it runs on Vercel with the default in-memory store.
-  To fix it, implement `ArtifactBackend` (`put`/`get`, in `app/artifacts.py`) on shared storage
-  with signed URLs and pass it as `create_app(artifacts=...)`. No other code changes.
+- With Azure Blob settings configured, exports are stored under `exports/` in the existing
+  container and are available across instances for 30 minutes. Configure a Blob lifecycle rule
+  to delete blobs under `exports/` after one day; expiry is enforced on download even before
+  physical deletion. Local development without Blob storage uses an in-memory store.
+- Attachments use raw blobs at `<guest>/<attachment-id>` for compatibility during rolling
+  deployments. Thread deletion does not delete attachment blobs because concurrent history edits
+  may still reference them. Set a separate lifecycle rule appropriate to your retention policy;
+  deleting those blobs also makes attachments in retained histories unavailable. Composer removals
+  delete their unsent attachments immediately.
 - Both formats use a LaTeX-style font: Latin Modern Roman with Latin Modern Math's Greek letters
   and symbols merged in, bundled as renamed "Tutor Serif" files in `backend/app/study_documents/fonts`
   (renamed because the Latin Modern license requires it for modified copies; see
   `LICENSE-LatinModern.txt`). PDFs embed it, Word files carry it as an embedded font, and DejaVu
   Sans covers the odd character left. Math is plain Unicode; there is no LaTeX typesetting.
-- There is no per-user quota or rate limit. All users share one store (50 files, 64 MB), so
-  heavy use evicts older files early. Rate-limit `/api/chat` at your proxy or edge if the app
-  is public.
+- Local exports share an in-memory limit of 50 files and 64 MiB; heavy use may evict older files early.
 
 ## When the model gets the call wrong
 

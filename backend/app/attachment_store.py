@@ -82,16 +82,26 @@ class MemoryAttachments:
             self.items.pop((owner, source_id), None)
 
 
+def blob_container(settings: Settings) -> ContainerClient | None:
+    if not (
+        settings.azure_storage_account_url
+        and settings.azure_storage_container
+        and settings.azure_storage_sas
+    ):
+        return None
+    return ContainerClient(
+        account_url=settings.azure_storage_account_url,
+        container_name=settings.azure_storage_container,
+        credential=AzureSasCredential(settings.azure_storage_sas.get_secret_value()),
+        retry_total=1,
+        connection_timeout=5,
+        read_timeout=15,
+    )
+
+
 class BlobAttachments:
-    def __init__(self, settings: Settings):
-        self.container = ContainerClient(
-            account_url=settings.azure_storage_account_url,
-            container_name=settings.azure_storage_container,
-            credential=AzureSasCredential(settings.azure_storage_sas.get_secret_value()),
-            retry_total=1,
-            connection_timeout=5,
-            read_timeout=15,
-        )
+    def __init__(self, container: ContainerClient):
+        self.container = container
 
     def put(self, owner: str, source: UploadedSource) -> None:
         self.container.upload_blob(

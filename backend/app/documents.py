@@ -2,15 +2,18 @@
 
 import io
 import re
+import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePosixPath
 from uuid import UUID
 
-from pypdf import PdfReader
+from pypdf import PdfReader, apply_configuration
 
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_PDF_CHARACTERS = 200_000
+MAX_PDF_SECONDS = 15
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
@@ -25,6 +28,51 @@ class UploadedSource:
     @property
     def page_count(self) -> int:
         return len(self.pages)
+
+
+@lru_cache(maxsize=16)
+def _pdf_pages(data: bytes) -> tuple[str, ...]:
+    deadline = time.monotonic() + MAX_PDF_SECONDS
+
+    def check_time(*_) -> None:
+        if time.monotonic() > deadline:
+            raise ValueError("This PDF takes too long to read. Save it again as a simpler PDF.")
+
+    try:
+        with apply_configuration(
+            zlib_maximum_output_length=8 * 1024 * 1024,
+            lzw_maximum_output_length=8 * 1024 * 1024,
+            run_length_maximum_output_length=8 * 1024 * 1024,
+            array_based_stream_maximum_output_length=8 * 1024 * 1024,
+            stream_decoding_work_maximum_length=16 * 1024 * 1024,
+            stream_parsing_work_maximum_count=200_000,
+            page_tree_maximum_entries=1000,
+            page_tree_maximum_page_entries=20_000,
+            xform_maximum_invocations_per_extraction=1000,
+        ):
+            reader = PdfReader(io.BytesIO(data), strict=True)
+            if reader.is_encrypted:
+                raise ValueError("Password-protected PDFs are not supported.")
+            if not reader.pages or len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError("PDFs must contain between 1 and 100 pages.")
+            pages_list = []
+            characters = 0
+            for page in reader.pages:
+                content = page.get_contents()
+                if content is not None and len(content.get_data()) > 8 * 1024 * 1024:
+                    raise ValueError("PDF content is too large.")
+                text = page.extract_text(visitor_operand_before=check_time) or ""
+                # pypdf hides errors raised inside an embedded form.
+                check_time()
+                characters += len(text)
+                if characters > MAX_PDF_CHARACTERS:
+                    raise ValueError("PDF text must be 200,000 characters or fewer.")
+                pages_list.append(text)
+            return tuple(pages_list)
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError("The PDF could not be read.") from error
 
 
 def create_source(source_id: str, filename: str, media_type: str, data: bytes) -> UploadedSource:
@@ -47,19 +95,7 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
     if media_type == "application/pdf":
         if not data.startswith(b"%PDF-"):
             raise ValueError("The file does not appear to be a valid PDF.")
-        try:
-            reader = PdfReader(io.BytesIO(data), strict=True)
-            if reader.is_encrypted:
-                raise ValueError("Password-protected PDFs are not supported.")
-            if not reader.pages or len(reader.pages) > MAX_PDF_PAGES:
-                raise ValueError("PDFs must contain between 1 and 100 pages.")
-            pages = tuple(page.extract_text() or "" for page in reader.pages)
-            if sum(len(page) for page in pages) > MAX_PDF_CHARACTERS:
-                raise ValueError("PDF text must be 200,000 characters or fewer.")
-        except ValueError:
-            raise
-        except Exception as error:
-            raise ValueError("The PDF could not be read.") from error
+        pages = _pdf_pages(data)
     elif media_type in ALLOWED_IMAGE_TYPES:
         valid_signature = (
             (media_type == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))

@@ -5,12 +5,15 @@ import re
 import secrets
 import time
 from base64 import urlsafe_b64encode
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Annotated
 
 import psycopg
 from fastapi import Depends, HTTPException, Request, Response
+
+current_owner: ContextVar[str | None] = ContextVar("current_owner", default=None)
 
 COOKIE = "tutor_guest"
 # The browser keeps the cookie longer than the credential is valid, so /api/session can renew an

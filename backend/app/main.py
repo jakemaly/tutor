@@ -45,18 +45,23 @@ from app.admission import (
     PostgresAdmissions,
     UnavailableAdmissions,
 )
-from app.artifacts import ArtifactBackend, ArtifactStore
+from app.artifacts import (
+    ArtifactStore,
+    BlobArtifacts,
+    UnavailableArtifacts,
+)
 from app.attachment_store import (
     AttachmentStore,
     BlobAttachments,
     MemoryAttachments,
     UnavailableAttachments,
+    blob_container,
 )
 from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
 from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
-from app.guest import GuestSessions, VerifiedOwner
+from app.guest import GuestSessions, VerifiedOwner, current_owner
 from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
 from app.observability.errors import configure_errors, report_error
@@ -198,6 +203,19 @@ def _messages_for_graph(
         ):
             continue
         if role == "user":
+            if message is not relevant[-1] and isinstance(content, list):
+                content = [
+                    part
+                    for part in content
+                    if not (
+                        isinstance(part, dict)
+                        and part.get("type") == "file"
+                        and part.get("data") not in sources
+                    )
+                ]
+                if not content:
+                    continue
+                message = {**message, "content": content}
             result.extend(_user_message_for_graph(message, sources, citation_labels))
         elif role == "assistant":
             text = _message_text(message)
@@ -677,20 +695,16 @@ async def _add_suggestions(
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
-    artifacts: ArtifactBackend | None = None,
     attachment_store: AttachmentStore | None = None,
     admissions: AdmissionStore | None = None,
 ) -> FastAPI:
     """Create an app, allowing tests and other integrations to inject a chat model."""
     app_settings = settings or Settings()
-    if artifacts is None:
-        artifacts = ArtifactStore()
-        if os.environ.get("VERCEL"):
-            logger.warning(
-                "Generated documents are kept in this instance's memory, but this deployment "
-                "may run several instances, so downloads can 404. Pass a shared store to "
-                "create_app(artifacts=...); see docs/study-documents.md."
-            )
+    container = blob_container(app_settings)
+    if container is not None:
+        artifacts = BlobArtifacts(container)
+    else:
+        artifacts = UnavailableArtifacts() if os.environ.get("VERCEL") else ArtifactStore()
     # Tests can inject a fake model; normal startup waits until the first configured chat request.
     graph = create_graph(model, app_settings, artifacts) if model is not None else None
 
@@ -706,12 +720,8 @@ def create_app(
     )
     if attachment_store is not None:
         attachments = attachment_store
-    elif (
-        app_settings.azure_storage_account_url
-        and app_settings.azure_storage_container
-        and app_settings.azure_storage_sas
-    ):
-        attachments = BlobAttachments(app_settings)
+    elif container is not None:
+        attachments = BlobAttachments(container)
     elif os.environ.get("VERCEL"):
         attachments = UnavailableAttachments()
     else:
@@ -832,9 +842,9 @@ def create_app(
         )
 
     @app.get("/api/artifacts/{artifact_id}")
-    async def artifact(artifact_id: str, inline: bool = False) -> Response:
+    async def artifact(artifact_id: str, owner: Owner, inline: bool = False) -> Response:
         """Serve a generated file by its unguessable id until it expires."""
-        found = artifacts.get(artifact_id)
+        found = await run_in_threadpool(artifacts.get, owner, artifact_id)
         if found is None:
             raise HTTPException(status_code=404, detail="This file has expired. Ask for it again.")
         # Only PDFs are safe to display in the page; Word files always download.
@@ -1011,15 +1021,19 @@ def create_app(
                         compacted_messages = await compact_messages(
                             app.state.model, input_messages, app_settings
                         )
-                        reply = await _stream_graph(
-                            selected_graph,
-                            compacted_messages,
-                            controller,
-                            sources,
-                            allowed_source_ids,
-                            saw_text,
-                            app_settings.chat_idle_timeout_s,
-                        )
+                        owner_token = current_owner.set(owner)
+                        try:
+                            reply = await _stream_graph(
+                                selected_graph,
+                                compacted_messages,
+                                controller,
+                                sources,
+                                allowed_source_ids,
+                                saw_text,
+                                app_settings.chat_idle_timeout_s,
+                            )
+                        finally:
+                            current_owner.reset(owner_token)
                         if controller.is_cancelled:
                             outcome = "cancelled"
                         elif app_settings.suggested_prompts_enabled:
