@@ -1,8 +1,8 @@
 import { ErrorState } from "@/components/error-state";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { SafeContentFrame } from "safe-content-frame";
-import { useEffect, useId, useRef, useState, type FC } from "react";
-import { normalizeGeneratedOutput, type GeneratedOutput, type GeneratedTool, type StudyElement } from "./generated-output";
+import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
+import { isDocument, isHtmlPreview, isObject, isStudyDeck, isStudyElement, type StudyElement } from "./generated-output";
 import { DocumentContent } from "./elements/document-content";
 
 const htmlFrame = new SafeContentFrame("socratic-ai-tutor");
@@ -17,30 +17,25 @@ const StudyItem: FC<{
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [flipped, setFlipped] = useState(false);
   const [graded, setGraded] = useState<boolean | null>(null);
-  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [savingAnswer, setSavingAnswer] = useState(false);
   const isMultiSelect = element.kind === "multi_select";
   const correctIds = element.correct_option_ids ?? [];
 
   const toggleOption = (optionId: string) => {
     setSelectedIds((selected) => {
-      if (isMultiSelect) {
-        return selected.includes(optionId)
-          ? selected.filter((item) => item !== optionId)
-          : [...selected, optionId];
-      }
-      return selected.includes(optionId) ? [] : [optionId];
+      if (!isMultiSelect) return [optionId];
+      return selected.includes(optionId)
+        ? selected.filter((item) => item !== optionId)
+        : [...selected, optionId];
     });
   };
 
   const submitAnswer = async () => {
-    if (!selectedIds.length || graded !== null) return;
     setSavingAnswer(true);
-    setSubmissionError(null);
+    setSaveFailed(false);
     try {
-      if (!recordInteraction) {
-        throw new Error("Your answer could not be saved to this conversation.");
-      }
+      if (!recordInteraction) throw new Error();
       await recordInteraction({
         type: "action",
         payload: {
@@ -49,15 +44,14 @@ const StudyItem: FC<{
         },
       });
     } catch {
-      setSubmissionError("Check your connection and try again.");
+      setSaveFailed(true);
       return;
     } finally {
       setSavingAnswer(false);
     }
-    const selected = new Set(selectedIds);
     setGraded(
-      selected.size === correctIds.length &&
-        correctIds.every((optionId) => selected.has(optionId)),
+      selectedIds.length === correctIds.length &&
+        correctIds.every((optionId) => selectedIds.includes(optionId)),
     );
   };
 
@@ -139,7 +133,7 @@ const StudyItem: FC<{
           {element.explanation && <p>{element.explanation}</p>}
         </div>
       )}
-      {submissionError && <ErrorState title="Could not save your answer." detail={submissionError} />}
+      {saveFailed && <ErrorState title="Could not save your answer." detail="Check your connection and try again." />}
     </div>
   );
 };
@@ -165,16 +159,15 @@ const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
     const container = containerRef.current;
     if (!container) return;
     const controller = new AbortController();
-    let activeFrame: Awaited<ReturnType<typeof htmlFrame.renderHtml>> | undefined;
-    let active = true;
+    const { signal } = controller;
     setError(false);
-    htmlFrame.renderHtml(html, container, { signal: controller.signal }).then(async (frame) => {
-      if (!active) { frame.dispose(); return; }
-      activeFrame = frame;
+    htmlFrame.renderHtml(html, container, { signal }).then(async (frame) => {
+      if (signal.aborted) { frame.dispose(); return; }
+      signal.addEventListener("abort", frame.dispose);
       frame.iframe.title = title;
       await frame.fullyLoadedPromiseWithTimeout(10_000);
-    }).catch(() => { if (active && !controller.signal.aborted) setError(true); });
-    return () => { active = false; controller.abort(); activeFrame?.dispose(); };
+    }).catch(() => { if (!signal.aborted) setError(true); });
+    return () => controller.abort();
   }, [html, title]);
   return <>
     <header className="generated-output-header"><h3>{title}</h3></header>
@@ -183,28 +176,18 @@ const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
   </>;
 };
 
-const OutputContent: FC<{ output: GeneratedOutput; recordInteraction?: RecordInteraction }> = ({ output, recordInteraction }) => {
-  switch (output.kind) {
-    case "question": return <StudyItem element={output.element} recordInteraction={recordInteraction} elementIndex={0} />;
-    case "deck": return <StudyDeck title={output.title} elements={output.elements} recordInteraction={recordInteraction} />;
-    case "html": return <HtmlPreview title={output.title} html={output.html} />;
-    case "document": return <DocumentContent result={output.document} />;
-  }
-};
-
-export const GeneratedToolView: FC<{ tool: GeneratedTool; args: unknown; result: unknown; status: { type: string; reason?: string }; recordInteraction?: RecordInteraction }> = ({ tool, args, result, status, recordInteraction }) => {
-  const normalized = normalizeGeneratedOutput(tool, args, result, status);
-  return <section className="generated-output">
-    {normalized.state === "loading" ? <p className="study-tool-status" role="status">Preparing…</p> :
-      normalized.state === "error" ? <ErrorState title="Could not display this content." detail="Ask the tutor to recreate it." /> :
-      <OutputContent output={normalized.output} recordInteraction={recordInteraction} />}
-  </section>;
-};
-
-function toolRenderer(tool: GeneratedTool): ToolCallMessagePartComponent {
-  return ({ args, result, status, isError, unstable_recordInteraction }) => <GeneratedToolView tool={tool} args={args} result={result} status={isError ? { type: "incomplete" } : status} recordInteraction={unstable_recordInteraction} />;
+function generatedTool(render: (args: unknown, result: unknown, record?: RecordInteraction) => ReactNode): ToolCallMessagePartComponent {
+  return ({ args, result, status, isError, unstable_recordInteraction }) => {
+    const failed = isError || status.type === "incomplete" || (isObject(result) && (result.error || result.presented === false));
+    const loading = !failed && status.type === "running";
+    const content = !failed && !loading && render(args, result, unstable_recordInteraction);
+    return <section className="generated-output">
+      {loading ? <p className="study-tool-status" role="status">Preparing…</p> :
+        content || <ErrorState title="Could not display this content." detail="Ask the tutor to recreate it." />}
+    </section>;
+  };
 }
-export const StudyElementTool = toolRenderer("present_study_element");
-export const StudySetTool = toolRenderer("present_study_elements");
-export const HtmlPreviewTool = toolRenderer("present_html_preview");
-export const DocumentCard = toolRenderer("create_study_document");
+export const StudyElementTool = generatedTool((args, _result, record) => isStudyElement(args) && <StudyItem element={args} recordInteraction={record} elementIndex={0} />);
+export const StudySetTool = generatedTool((args, _result, record) => isStudyDeck(args) && <StudyDeck title={args.title} elements={args.elements} recordInteraction={record} />);
+export const HtmlPreviewTool = generatedTool((args) => isHtmlPreview(args) && <HtmlPreview title={args.title} html={args.html} />);
+export const DocumentCard = generatedTool((_args, result) => isDocument(result) && <DocumentContent result={result} />);

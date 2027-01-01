@@ -27,7 +27,6 @@
 
   --color-surface-base: #ffffff;
   --color-surface-student: #f2f5f4;
-  --color-surface-code: #f5f7f6;
   --color-surface-hover: #f5f8f7;
   --color-surface-accent-hover: #f2f7f6;
   --color-text-primary: #182b29;
@@ -38,10 +37,7 @@
   --color-border-accent-hover: #aecbc5;
   --color-action-accent: #1c5b54;
   --color-action-neutral: #d4dfdc;
-  --color-action-neutral-hover: #c3d2ce;
   --color-focus: #1c5b54;
-  --color-brand-teal: #1c5b54;
-  --color-brand-coral: #ff5a3c;
   --color-feedback-error-surface: #fff7f4;
   --color-feedback-error-border: #ead2cc;
   --color-feedback-error-text: #783d31;
@@ -71,12 +67,7 @@
 
   --radius-prompt: 12px;
   --radius-control: 12px;
-  --radius-new-chat: 12px;
-  --radius-student: 16px;
   --radius-composer: 16px;
-  --radius-full: 999px;
-  --radius-code: 10px;
-  --radius-error: 12px;
 
   --layout-content-width: 760px;
   --layout-composer-height: 96px;
