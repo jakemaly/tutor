@@ -117,12 +117,13 @@ class BlobAttachments:
             download = self.container.download_blob(f"{owner}/{source_id}")
         except ResourceNotFoundError:
             return None
-        return create_source(
-            source_id,
-            unquote(download.properties.metadata["filename"]),
-            download.properties.content_settings.content_type,
-            download.readall(),
-        )
+        filename = unquote(download.properties.metadata["filename"])
+        media_type = download.properties.content_settings.content_type
+        data = download.readall()
+        if media_type == "application/pdf":
+            return create_source(source_id, filename, media_type, data)
+        # Images were checked on upload. Rechecking would break chats saved under older limits.
+        return UploadedSource(source_id, filename, media_type, data, ("",))
 
     def delete(self, owner: str, source_id: str) -> None:
         try:
