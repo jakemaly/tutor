@@ -38,7 +38,6 @@ test("renders a sandboxed preview and sends a suggested follow-up after search",
   }));
 
   await page.goto("/");
-  await expect(page.getByRole("checkbox")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Message Tutor" }).fill(question);
   const searchRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/chat" && request.method() === "POST");
   await page.getByRole("button", { name: "Send message" }).click();

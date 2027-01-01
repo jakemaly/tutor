@@ -1,16 +1,13 @@
 import { PlusIcon } from "lucide-react";
 import {
-  Component,
   lazy,
   Suspense,
   useEffect,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 import {
   AuiConfig,
@@ -22,8 +19,8 @@ import {
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
-import { ErrorState } from "@/components/error-state";
-import { clearAppError, getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
+import { ErrorBoundary, ErrorState } from "@/components/error-state";
+import { clearAppError, reportAppError, useAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -52,7 +49,7 @@ const MIN_CHAT_SIZE = 20;
 const MAX_CHAT_SIZE = 45;
 
 export default function App() {
-  const error = useSyncExternalStore(subscribeAppError, getAppError);
+  const error = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
@@ -84,12 +81,10 @@ export default function App() {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
-          const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
-          const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
-          const user = messages[userIndex];
+          const user = [...messages].reverse().find((message) => message.role === "user");
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: user?.role !== "user" ? undefined : {
+            history_user: user && {
               parentId: user.parentId,
               message: {
                 id: user.id,
@@ -288,26 +283,19 @@ function WhiteboardHost() {
 
   if (board?.threadId === threadId && board.error) {
     return <div className="whiteboard-panel whiteboard-loading">
-      <ErrorState title="Could not open the whiteboard." detail="Try opening it again." retrying={false} onRetry={() => { setBoard(undefined); setAttempt((value) => value + 1); }} />
+      <ErrorState title="Could not open the whiteboard." detail="Try opening it again." onRetry={() => { setBoard(undefined); setAttempt((value) => value + 1); }} />
     </div>;
   }
   if (board?.threadId !== threadId || !board.remoteId) {
     return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
   }
-  return <WhiteboardErrorBoundary key={`${threadId}-${attempt}`}>
+  return <ErrorBoundary key={`${threadId}-${attempt}`} fallback={boardCrashed}>
     <Suspense fallback={<div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>}>
       <WhiteboardPanel key={threadId} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
     </Suspense>
-  </WhiteboardErrorBoundary>;
+  </ErrorBoundary>;
 }
 
-class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading">
-      <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." retrying={false} actionLabel="Reload page" onRetry={() => window.location.reload()} />
-    </div>;
-    return this.props.children;
-  }
-}
+const boardCrashed = <div className="whiteboard-panel whiteboard-loading">
+  <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." actionLabel="Reload page" onRetry={() => window.location.reload()} />
+</div>;
