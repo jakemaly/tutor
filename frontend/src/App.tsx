@@ -13,6 +13,7 @@ import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
   AssistantRuntimeProvider,
   useAui,
+  useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
