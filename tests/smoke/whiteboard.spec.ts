@@ -71,6 +71,8 @@ test("drawings stay with their conversations across switching and reload", async
   expect(await canvas!.evaluate((element) => element.isConnected && element.getBoundingClientRect().width > 0)).toBe(true);
   await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
   await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
+  // tldraw saves up to 350 ms after the last change.
+  await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
