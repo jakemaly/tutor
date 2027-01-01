@@ -207,6 +207,9 @@ def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim(
 
     app.state.threads.claim_legacy = claim
     forged = GuestSessions(b"other-secret-01234567890123456789", 60).issue(token)
+    for path in ("/api/attachments/6f1b8c47-3a8e-4c41-9b0b-3c1f1f2a7e10", "/api/threads"):
+        assert browser(app, token).get(path).status_code == 401
+        assert owner in eligible
     attacker = browser(app, forged)
     assert open_app(attacker).split(".")[1] != token
     assert owner in eligible
