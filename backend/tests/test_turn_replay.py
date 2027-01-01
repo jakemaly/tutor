@@ -1,3 +1,4 @@
+import asyncio
 from uuid import uuid4
 
 import pytest
@@ -76,8 +77,26 @@ def test_failed_turn_can_retry():
     saved = saved_reply(client, payload)
     assert saved["status"]["type"] == "incomplete"
     assert "interrupted" in saved["content"][0]["text"]
+    write_from_browser(client, payload, "partial", "incomplete")
+    assert saved_reply(client, payload)["content"][0]["text"] == "partial"
     assert client.post("/api/chat", json=payload).status_code == 200
     assert model._calls == 2
+
+
+def test_stalled_suggestions_do_not_lose_the_reply(monkeypatch):
+    async def stall(*args):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr("app.main.suggest_next_prompts", stall)
+    app = create_app(
+        Settings(_env_file=None, chat_idle_timeout_s=0.2, chat_max_runtime_s=1),
+        model=RecordingModel(responses=["answer"]),
+    )
+    client, payload = start(app)
+    assert "3:" not in client.post("/api/chat", json=payload).text
+    saved = saved_reply(client, payload)
+    assert saved["content"][0]["text"] == "answer"
+    assert saved["status"]["type"] == "complete"
 
 
 def test_completed_turn_replays_across_postgres_app_instances(database):
