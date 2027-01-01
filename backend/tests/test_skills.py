@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from langchain_core.tools import ToolException
 
-from app.graph import SYSTEM_PROMPT
+from app.graph import BASE_SYSTEM_PROMPT, CORE_SKILLS
 from app.skills import SKILLS_DIR, build_system_prompt, discover_skills, make_load_skill
 
 
@@ -23,8 +23,8 @@ def test_default_skill_is_preloaded_but_second_skill_is_catalog_only() -> None:
 def test_study_elements_skill_is_available_without_preloading_its_instructions() -> None:
     skills = discover_skills()
 
-    assert "study-elements (invocation only):" in SYSTEM_PROMPT
-    assert skills["study-elements"].instructions not in SYSTEM_PROMPT
+    assert "study-elements (invocation only):" in BASE_SYSTEM_PROMPT
+    assert skills["study-elements"].instructions not in BASE_SYSTEM_PROMPT
     assert "present_study_element" in make_load_skill(skills).invoke({"name": "study-elements"})
 
 
@@ -77,3 +77,8 @@ def test_malformed_skill_identifies_the_file(tmp_path: Path) -> None:
 def test_tool_only_loads_catalog_names(name: str) -> None:
     with pytest.raises(ToolException, match="Unknown skill.*Available skills"):
         make_load_skill(discover_skills()).invoke({"name": name})
+
+
+def test_web_search_skill_is_not_offered_without_the_search_tool() -> None:
+    assert "web-search" not in BASE_SYSTEM_PROMPT
+    assert "web-search" not in CORE_SKILLS

@@ -42,6 +42,18 @@ it("previews a PDF through its owner-scoped URL and releases the blob", async ()
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
 });
 
+it("does not create a preview for a file that arrives after the card is gone", async () => {
+  let arrive!: (value: unknown) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { arrive = resolve; })));
+  vi.stubGlobal("URL", { createObjectURL: vi.fn(), revokeObjectURL: vi.fn() });
+  const { unmount } = show("create_study_document", { format: "pdf" }, document);
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  unmount();
+  arrive({ ok: true, blob: async () => new Blob(["pdf"]) });
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
 it("shows expiry after a missing file and hides document actions", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ status: 404, ok: false }));
   show("create_study_document", { format: "pdf" }, document);

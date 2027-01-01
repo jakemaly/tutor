@@ -183,3 +183,32 @@ test("keyboard shortcuts work after the whiteboard is closed and reopened", asyn
   await page.keyboard.press("d");
   await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");
 });
+
+test("keys pressed after clicking a reply do not change the drawing", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
+  const question = page.getByRole("textbox", { name: "Ask about the whiteboard" });
+  await question.fill("How can I visualize one half?");
+  await question.press("Enter");
+  const reply = page.getByText("Try drawing a fraction bar.", { exact: true });
+  await expect(reply).toBeVisible();
+  await page.locator(".tl-canvas").click({ position: { x: 150, y: 150 } });
+  await page.keyboard.press("r");
+  await page.locator(".tl-canvas").click({ position: { x: 150, y: 150 } });
+  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await reply.click();
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".tl-shape")).toHaveCount(1);
+});
+
+test("the phone chat list covers the whiteboard tools", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
+  const tools = (await page.getByRole("button", { name: "Tools", exact: true }).boundingBox())!;
+  await page.getByRole("button", { name: "Toggle conversation list" }).click();
+  await expect.poll(() => page.evaluate(
+    ([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(".whiteboard-panel")),
+    [tools.x + tools.width / 2, tools.y + tools.height / 2],
+  )).toBe(false);
+});

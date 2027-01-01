@@ -322,6 +322,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 .board-slot:not([hidden]) { display: contents; }
 .whiteboard-panel {
   position: relative;
+  /* Keep tldraw's high z-indexes below the app's menus and drawer. */
+  isolation: isolate;
   display: flex;
   min-width: 0;
   min-height: 0;

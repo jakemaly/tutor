@@ -653,10 +653,11 @@ async def _stream_graph(
     cited_links: list[str] = []
     ids_by_label = {label: source_id for source_id, label in _citation_labels(sources).items()}
     web_sources: dict[str, dict[str, str]] = {}
+    searched = False
 
     def append_text(text: str, final: bool = False) -> None:
         nonlocal pending
-        if not allowed_ids and not web_sources:
+        if not allowed_ids and not searched:
             if text and on_text:
                 on_text()
             controller.append_text(text)
@@ -693,6 +694,7 @@ async def _stream_graph(
                         for message in update.get("messages", []):
                             if isinstance(message, AIMessage):
                                 for call in message.tool_calls:
+                                    searched = searched or call["name"] == "web_search"
                                     if call["name"] in UI_ONLY_TOOLS:
                                         tool = await controller.add_tool_call(
                                             call["name"], call["id"]

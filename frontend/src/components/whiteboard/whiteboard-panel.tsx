@@ -360,7 +360,7 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
 
   return (
     <div className="whiteboard-dock">
-      {expanded && <section aria-label="Chat">{children}</section>}
+      {expanded && <section aria-label="Chat" onPointerDownCapture={() => editor.blur()}>{children}</section>}
       <form className="whiteboard-ask" onSubmit={submit}>
         {files.length > 0 && <div className="board-files">
           {files.map((file, index) => <div className="board-file" key={index}>
