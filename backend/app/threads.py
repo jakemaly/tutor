@@ -6,12 +6,12 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.guest import guest_owner, start_guest
+from app.guest import guest_owner
 
 Owner = Annotated[str, Depends(guest_owner)]
 
@@ -50,6 +50,9 @@ class MemoryThreads:
     def __init__(self):
         self.rows = {}
         self.lock = Lock()
+
+    def claim_legacy(self, owner):
+        return "unlisted"
 
     def list(self, owner):
         with self.lock:
@@ -98,6 +101,17 @@ class PostgresThreads:
 
     def connect(self):
         return psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5)
+
+    def claim_legacy(self, owner):
+        with self.connect() as conn:
+            row = conn.execute(
+                "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
+                "WHERE owner = %s RETURNING claimed_at > now() - interval '2 minutes' AS open",
+                (owner,),
+            ).fetchone()
+        if row is None:
+            return "unlisted"
+        return "claimed" if row["open"] else "expired"
 
     def list(self, owner):
         with self.connect() as conn:
@@ -165,9 +179,8 @@ def thread_routes(store: MemoryThreads | PostgresThreads) -> APIRouter:
         return result
 
     @router.get("/session", status_code=204)
-    def session(request: Request, response: Response):
-        # Issue or renew the signed credential chat requires, keeping an existing guest's owner.
-        start_guest(request, response, renew=True)
+    def session(owner: Owner):
+        return None
 
     @router.get("/threads")
     def list_threads(owner: Owner):

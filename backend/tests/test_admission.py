@@ -2,13 +2,11 @@
 
 import asyncio
 import json
-import os
 import secrets
 import threading
 import time
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -60,13 +58,10 @@ def settings(**overrides) -> Settings:
 
 
 def guest_client(app) -> tuple[TestClient, str]:
-    token = secrets.token_urlsafe(32)
     client = TestClient(app)
-    client.cookies.set("tutor_guest", token)
-    # /api/session signs the browser's existing token, so the owner key is unchanged.
-    signed = client.get("/api/session").cookies["tutor_guest"]
-    client.cookies.clear()
-    client.cookies.set("tutor_guest", signed)
+    response = client.get("/api/session")
+    assert response.status_code == 204
+    token = app.state.guests.read(response.cookies["tutor_guest"]).token
     return client, sha256(token.encode()).hexdigest()
 
 
@@ -205,7 +200,9 @@ def test_unreachable_postgres_raises_admission_unavailable() -> None:
 
 def test_vercel_without_database_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    client, _ = guest_client(create_app(settings(), model=RecordingModel(responses=["ok"])))
+    client, _ = guest_client(
+        create_app(settings(guest_session_secret="a" * 32), model=RecordingModel(responses=["ok"]))
+    )
 
     assert client.post("/api/chat", json=chat_body()).status_code == 503
 
@@ -282,21 +279,6 @@ def test_expired_reservation_is_recovered() -> None:
     assert admissions.admit("guest", "next").admitted
 
 
-# Postgres checks run when TEST_DATABASE_URL points at a disposable database with superuser rights.
-TEST_DSN = os.environ.get("TEST_DATABASE_URL")
-MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
-needs_postgres = pytest.mark.skipif(not TEST_DSN, reason="TEST_DATABASE_URL is not set")
-
-
-@pytest.fixture
-def database():
-    with psycopg.connect(TEST_DSN, autocommit=True) as conn:
-        for migration in sorted(MIGRATIONS.glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions")
-    return TEST_DSN
-
-
 def race(stores: list[PostgresAdmissions], calls: list[tuple[str, str]]) -> list[bool]:
     barrier = threading.Barrier(len(calls))
     results: list[bool] = [False] * len(calls)
@@ -314,14 +296,12 @@ def race(stores: list[PostgresAdmissions], calls: list[tuple[str, str]]) -> list
     return results
 
 
-@needs_postgres
 def test_two_instances_competing_for_the_last_concurrent_slot_admit_one(database) -> None:
     instances = [PostgresAdmissions(database, 250, 1, 60) for _ in range(2)]
 
     assert sorted(race(instances, [("guest-a", "a"), ("guest-b", "b")])) == [False, True]
 
 
-@needs_postgres
 def test_two_instances_competing_for_the_last_daily_reply_admit_one(database) -> None:
     instances = [PostgresAdmissions(database, 2, 20, 60) for _ in range(2)]
     instances[0].admit("guest", "first")
@@ -330,7 +310,6 @@ def test_two_instances_competing_for_the_last_daily_reply_admit_one(database) ->
     assert sorted(race(instances, [("guest", "a"), ("guest", "b")])) == [False, True]
 
 
-@needs_postgres
 def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     admissions = PostgresAdmissions(database, 250, 20, 60)
     assert admissions.admit("guest", "same").admitted
@@ -351,7 +330,6 @@ def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     assert rows == {"same": 1, "dead-worker": 1, "after-death": 1}
 
 
-@needs_postgres
 def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
     password = secrets.token_urlsafe(16)
     with psycopg.connect(database, autocommit=True) as conn:

@@ -26,14 +26,11 @@ Send a fresh `request_id` (`[A-Za-z0-9_-]{1,128}`, e.g. a UUID) with each Send/R
 
 ## Guest sessions (#78)
 
-Guests stay anonymous and same-browser; the limits above are the only gate. `GET /api/session` sets the `tutor_guest` cookie (HttpOnly, SameSite=Lax) to a signed credential `v1.<token>.<expires>.<HMAC-SHA256>`:
+Guests stay anonymous and same-browser. `GET /api/session` sets the `tutor_guest` cookie (HttpOnly, SameSite=Lax) to a signed credential `v1.<token>.<expires>.<HMAC-SHA256>`. The owner key for saved chats, files and admissions is `sha256(token)`.
 
-- The owner key for saved chats, files and admissions is still `sha256(token)`, so existing guests keep everything. A legacy bare-token cookie, an expired credential, or one signed with an older secret is re-signed for the **same** token; only a missing or malformed cookie starts a new guest.
-- Each `/api/session` call renews the credential for `GUEST_SESSION_TTL_S` (default 30 days), and saved-chat routes renew it once half its lifetime has passed; the cookie itself lives a year so an expired credential can still be renewed.
-- `POST /api/chat` requires a current credential signed with `GUEST_SESSION_SECRET` and never issues one. Anything else gets `401` before admission, so it uses no allowance and never reaches the model.
-- Saved-chat and attachment routes accept any credential for the guest's token, so saved work stays reachable during a limit or after expiry.
+A valid signature, including an expired signed credential, preserves the owner and can be renewed. Credentials are renewed once half their lifetime has passed (`GUEST_SESSION_TTL_S`, default 30 days); the cookie itself lives a year. Malformed, incorrectly signed and unlisted unsigned cookies receive a new owner and cannot access the old owner's history. Eligible legacy unsigned credentials can be upgraded as described below.
 
-Set `GUEST_SESSION_SECRET` (32+ random characters, e.g. `openssl rand -base64 48`) and share it across instances. Without it, Vercel deployments fail chat closed with `503`; locally a random per-process secret is used and the browser re-signs automatically after a restart.
+`POST /api/chat` requires a current signed credential and never issues one. Saved-chat and attachment routes remain available during generation limits. Set `GUEST_SESSION_SECRET` to at least 32 random characters and share it across instances. Preserve it across deployments and rollbacks: changing it loses access to existing signed history. A missing or short secret on Vercel makes session and history access fail closed with `503`. Locally, an unset secret is random per process, so restarting loses access to signed history.
 
 ### Composer behaviour
 
@@ -54,6 +51,19 @@ GRANT tutor_runtime TO tutor_app;
 ```
 
 Use that user in the app's `DATABASE_URL`; keep the owner credentials for migrations only.
+
+## Legacy session rollout
+
+For the production rollout from old main `2279bbb`, migration `008` creates an empty legacy eligibility table. To retain old saved chats, the database owner may explicitly take a one-time snapshot **before any signed-identity version has served this database**. Stop writes during the snapshot and cutover, apply migrations, then run this separate command once against the production database:
+
+```sql
+INSERT INTO legacy_guest_owners (owner) SELECT DISTINCT owner FROM tutor_threads;
+```
+
+Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. Only `/api/session` can claim it: other requests carrying a legacy token receive 401 without changing the cookie. If the browser still holds only the old token after the window, `/api/session` starts a new guest and that history cannot be recovered. The runtime role can mark claims but cannot add eligible owners.
+
+Never repeat the snapshot or populate it from mixed or already-upgraded data. The old token alone would then grant access to signed accounts. A restored backup can also reopen claims. If provenance is uncertain, leave the eligibility table empty.
+
 
 ## Tests
 

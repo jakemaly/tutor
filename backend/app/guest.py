@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Annotated
 
+import psycopg
 from fastapi import Depends, HTTPException, Request, Response
 
 COOKIE = "tutor_guest"
@@ -17,7 +18,7 @@ COOKIE = "tutor_guest"
 COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60
 VERSION = "v1"
 _TOKEN = r"[A-Za-z0-9_-]{43}"
-LEGACY_PATTERN = re.compile(_TOKEN)
+LEGACY_PATTERN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 SIGNED_PATTERN = re.compile(rf"{VERSION}\.({_TOKEN})\.(\d{{1,12}})\.([A-Za-z0-9_-]{{43}})")
 
 SESSION_REQUIRED_MESSAGE = (
@@ -44,8 +45,6 @@ class GuestSessions:
     """Issue and verify guest credentials: `v1.<token>.<expires>.<HMAC signature>`."""
 
     def __init__(self, secret: bytes | None, ttl_s: int):
-        # Without a secret (a multi-instance deployment missing GUEST_SESSION_SECRET) nothing
-        # verifies, so chat fails closed while saved chats stay readable.
         self.secret = secret
         self.ttl_s = ttl_s
 
@@ -59,8 +58,6 @@ class GuestSessions:
         return urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
     def issue(self, token: str, now: float | None = None) -> str:
-        if self.secret is None:
-            return token
         expires_at = int(now if now is not None else time.time()) + self.ttl_s
         return f"{VERSION}.{token}.{expires_at}.{self._signature(token, expires_at)}"
 
@@ -77,19 +74,12 @@ class GuestSessions:
         )
         return Credential(token=token, expires_at=expires_at, signed=signed)
 
-    def is_current(self, credential: Credential | None, now: float | None = None) -> bool:
+    def is_current(self, credential: Credential | None) -> bool:
         """A verified credential: signed by this server and not yet expired."""
-        if credential is None or not credential.signed or credential.expires_at is None:
-            return False
-        return credential.expires_at > (now if now is not None else time.time())
+        return credential is not None and credential.signed and credential.expires_at > time.time()
 
-    def needs_refresh(self, credential: Credential, now: float | None = None) -> bool:
-        if not self.available:
-            return False
-        if not self.is_current(credential, now):
-            return True
-        remaining = credential.expires_at - (now if now is not None else time.time())
-        return remaining < self.ttl_s / 2
+    def needs_refresh(self, credential: Credential) -> bool:
+        return not credential.signed or credential.expires_at - time.time() < self.ttl_s / 2
 
 
 def _sessions(request: Request) -> GuestSessions:
@@ -107,25 +97,26 @@ def _set_cookie(request: Request, response: Response, value: str) -> None:
     )
 
 
-def start_guest(request: Request, response: Response, *, renew: bool) -> str:
-    """Keep the browser's existing guest (legacy, expired or re-keyed) or start a new one.
-
-    Possessing the 256-bit token is what proves the guest, exactly as before signing; the
-    signature only proves the credential is current, which chat requires.
-    """
+def guest_owner(request: Request, response: Response) -> str:
     guests = _sessions(request)
+    if not guests.available:
+        raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE)
     credential = guests.read(request.cookies.get(COOKIE, ""))
-    if credential is None:
+    legacy = credential if credential is not None and credential.expires_at is None else None
+    if credential is None or not credential.signed:
         credential = Credential(token=secrets.token_urlsafe(32), expires_at=None, signed=False)
-        renew = True
-    if renew or guests.needs_refresh(credential) or (guests.available and not credential.signed):
+    if guests.needs_refresh(credential):
+        if legacy is not None:
+            # File and error responses drop the new cookie, which would waste the one claim.
+            if request.url.path != "/api/session":
+                raise HTTPException(status_code=401, detail=SESSION_REQUIRED_MESSAGE)
+            try:
+                if request.app.state.threads.claim_legacy(legacy.owner) == "claimed":
+                    credential = legacy
+            except psycopg.Error:
+                raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
         _set_cookie(request, response, guests.issue(credential.token))
     return credential.owner
-
-
-def guest_owner(request: Request, response: Response) -> str:
-    """Saved chats and files: never lock a guest out of their own work."""
-    return start_guest(request, response, renew=False)
 
 
 def verified_guest_owner(request: Request) -> str:

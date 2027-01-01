@@ -738,6 +738,8 @@ def create_app(
         guest_secret = app_settings.guest_session_secret.get_secret_value().encode()
         if len(guest_secret) < 32:
             logger.warning("GUEST_SESSION_SECRET should be at least 32 characters long.")
+            if os.environ.get("VERCEL"):
+                guest_secret = None
     elif os.environ.get("VERCEL"):
         # Instances would reject each other's credentials, so chat fails closed until it is set.
         logger.error("GUEST_SESSION_SECRET is not set; chat is unavailable on this deployment.")
@@ -745,6 +747,7 @@ def create_app(
     else:
         guest_secret = secrets.token_bytes(32)
     app.state.guests = GuestSessions(guest_secret, app_settings.guest_session_ttl_s)
+    app.state.threads = threads
     app.include_router(thread_routes(threads))
     app.state.attachments = attachments
     tracer = create_tracer(app_settings)
@@ -821,7 +824,6 @@ def create_app(
                 and app_settings.llm_base_url.startswith(("http://", "https://"))
                 and app_settings.database_url
                 and guest_secret
-                and len(guest_secret) >= 32
             )
         return JSONResponse(
             {"ready": configured},

@@ -5,8 +5,7 @@ import time
 from hashlib import sha256
 
 from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeListChatModel as BaseFakeChatModel
-from pydantic import PrivateAttr
+from test_admission import RecordingModel
 
 from app.admission import MemoryAdmissions
 from app.config import Settings
@@ -14,18 +13,6 @@ from app.guest import COOKIE, GuestSessions
 from app.main import create_app
 
 SECRET = "test-guest-session-secret-0123456789abcdef"
-
-
-class RecordingModel(BaseFakeChatModel):
-    _calls: int = PrivateAttr(default=0)
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    async def _astream(self, messages, **kwargs):
-        self._calls += 1
-        async for chunk in super()._astream(messages, **kwargs):
-            yield chunk
 
 
 def settings(**overrides) -> Settings:
@@ -111,6 +98,7 @@ def test_missing_invalid_legacy_or_expired_credentials_cannot_start_a_generation
         response = chat(browser(app, cookie))
         assert response.status_code == 401, cookie
         assert "session" in response.json()["detail"]
+        assert COOKIE not in response.cookies
 
     # Rejected before admission: no allowance used and the model was never called.
     assert model._calls == 0
@@ -118,28 +106,14 @@ def test_missing_invalid_legacy_or_expired_credentials_cannot_start_a_generation
     assert chat(browser(app, valid)).status_code == 200
 
 
-def test_chat_never_mints_a_credential() -> None:
-    app = create_app(settings(), model=RecordingModel(responses=["ok"]))
-
-    response = chat(browser(app))
-
-    assert response.status_code == 401
-    assert COOKIE not in response.cookies
-
-
-def test_existing_legacy_guest_reloads_and_reopens_saved_chats() -> None:
+def test_unsigned_legacy_cookie_cannot_reopen_saved_chats() -> None:
     app = create_app(settings(), model=RecordingModel(responses=["ok"]))
     token = secrets.token_urlsafe(32)
-    # Saved before credentials were signed, under the bare-token cookie.
-    thread = save_thread(browser(app, token), "legacy-draft")
-
+    thread = save_thread(browser(app, app.state.guests.issue(token)), "legacy-draft")
     reloaded = browser(app, token)
     credential = open_app(reloaded)
-
-    assert credential.split(".")[1] == token
-    assert [t["remoteId"] for t in reloaded.get("/api/threads").json()["threads"]] == [thread]
-    history = reloaded.get(f"/api/threads/{thread}/history").json()
-    assert history["headId"] == "legacy-draft-m1"
+    assert credential.split(".")[1] != token
+    assert reloaded.get(f"/api/threads/{thread}/history").status_code == 404
     assert chat(reloaded).status_code == 200
 
 
@@ -154,38 +128,34 @@ def test_expired_credential_keeps_saved_chats_and_renews_for_the_same_guest() ->
     stale = browser(app, expired)
     assert stale.get(f"/api/threads/{thread}/history").status_code == 200
 
-    renewed = open_app(stale)
+    renewed = open_app(browser(app, expired))
 
     assert renewed.split(".")[1] == token
     assert app.state.guests.is_current(app.state.guests.read(renewed))
     assert chat(stale).status_code == 200
 
 
-def test_restart_with_a_new_secret_keeps_the_same_guest() -> None:
+def test_restart_with_a_new_secret_creates_a_new_guest() -> None:
     token = secrets.token_urlsafe(32)
     before = create_app(settings(guest_session_secret=None))
     old_credential = before.state.guests.issue(token)
 
-    # A second app shares no secret with the first (as after a local restart without
-    # GUEST_SESSION_SECRET); /api/session re-signs the same token, so the owner is unchanged.
     after = create_app(settings(guest_session_secret=None), model=RecordingModel(responses=["ok"]))
     client = browser(after, old_credential)
     assert chat(client).status_code == 401
-    assert open_app(client).split(".")[1] == token
+    assert open_app(client).split(".")[1] != token
     assert chat(client).status_code == 200
 
 
-def test_vercel_without_a_guest_secret_fails_chat_closed_but_keeps_saved_work(monkeypatch) -> None:
+def test_vercel_without_a_guest_secret_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
     admissions = MemoryAdmissions(250, 20, 60)
     model = RecordingModel(responses=["ok"])
     app = create_app(settings(guest_session_secret=None), model=model, admissions=admissions)
     client = browser(app)
-    open_app(client)
-    thread = save_thread(client, "draft")
-
+    assert client.get("/api/session").status_code == 503
+    assert client.get("/api/threads").status_code == 503
     assert chat(client).status_code == 503
-    assert client.get(f"/api/threads/{thread}/history").status_code == 200
     assert model._calls == 0
 
 
@@ -219,3 +189,96 @@ def test_saved_chats_and_files_stay_open_during_either_limit() -> None:
     assert concurrent.status_code == 429 and concurrent.json()["reason"] == "concurrent_limit"
     assert busy_client.get(f"/api/threads/{busy_thread}/history").status_code == 200
     assert busy_client.get("/api/threads").status_code == 200
+
+
+def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim() -> None:
+    app = create_app(settings())
+    token = secrets.token_urlsafe(32)
+    owner = owner_of(token)
+    thread = save_thread(browser(app, app.state.guests.issue(token)), "saved")
+    eligible = {owner}
+
+    def claim(candidate):
+        if candidate not in eligible:
+            return "expired" if candidate == owner else "unlisted"
+        eligible.remove(candidate)
+        return "claimed"
+
+    app.state.threads.claim_legacy = claim
+    forged = GuestSessions(b"other-secret-01234567890123456789", 60).issue(token)
+    for path in ("/api/attachments/6f1b8c47-3a8e-4c41-9b0b-3c1f1f2a7e10", "/api/threads"):
+        assert browser(app, token).get(path).status_code == 401
+        assert owner in eligible
+    attacker = browser(app, forged)
+    assert open_app(attacker).split(".")[1] != token
+    assert owner in eligible
+    legacy = browser(app, token)
+    assert open_app(legacy).split(".")[1] == token
+    assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
+    late = browser(app, token)
+    assert open_app(late).split(".")[1] != token
+    assert late.get(f"/api/threads/{thread}/history").status_code == 404
+    assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
+
+
+def test_legacy_claim_storage_failure_fails_closed() -> None:
+    import psycopg
+
+    app = create_app(settings())
+
+    def fail(owner):
+        raise psycopg.OperationalError("unavailable")
+
+    app.state.threads.claim_legacy = fail
+    response = browser(app, secrets.token_urlsafe(32)).get("/api/session")
+    assert response.status_code == 503
+    assert COOKIE not in response.cookies
+
+
+def test_postgres_snapshot_upgrades_existing_history(database):
+    import psycopg
+
+    from app.threads import PostgresThreads
+
+    token = secrets.token_urlsafe(32)
+    owner = owner_of(token)
+    with psycopg.connect(database, autocommit=True) as conn:
+        assert not conn.execute(
+            "SELECT has_table_privilege('tutor_runtime', 'legacy_guest_owners', 'INSERT')"
+        ).fetchone()[0]
+    store = PostgresThreads(database)
+    thread = store.create(owner, "legacy")
+    try:
+        assert store.claim_legacy(owner) == "unlisted"
+        with psycopg.connect(database) as conn:
+            conn.execute(
+                "INSERT INTO legacy_guest_owners (owner) "
+                "SELECT DISTINCT owner FROM tutor_threads WHERE owner = %s",
+                (owner,),
+            )
+        app = create_app(settings(database_url=database), admissions=MemoryAdmissions(250, 20, 60))
+        from concurrent.futures import ThreadPoolExecutor
+
+        clients = [browser(app, token) for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            credentials = list(pool.map(open_app, clients))
+        assert all(value.split(".")[1] == token for value in credentials)
+        for client in clients:
+            assert client.get(f"/api/threads/{thread}/history").status_code == 200
+        with psycopg.connect(database) as conn:
+            conn.execute(
+                "UPDATE legacy_guest_owners SET claimed_at = now() - interval '3 minutes' "
+                "WHERE owner = %s",
+                (owner,),
+            )
+        replay = browser(app, token)
+        for path in ("/api/threads", f"/api/threads/{thread}/history"):
+            response = replay.get(path)
+            assert response.status_code == 401
+            assert "set-cookie" not in response.headers
+        assert open_app(replay).split(".")[1] != token
+        assert clients[0].get(f"/api/threads/{thread}/history").status_code == 200
+    finally:
+        with psycopg.connect(database) as conn:
+            conn.execute("DELETE FROM legacy_guest_owners WHERE owner = %s", (owner,))
+            conn.execute("DELETE FROM tutor_threads WHERE owner = %s", (owner,))
