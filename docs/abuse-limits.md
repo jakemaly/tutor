@@ -61,7 +61,7 @@ For the production rollout from old main `2279bbb`, migration `008` creates an e
 INSERT INTO legacy_guest_owners (owner) SELECT DISTINCT owner FROM tutor_threads;
 ```
 
-Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. Requests carrying an expired claimed legacy token receive 401 without changing the cookie; reload to use any recovered signed cookie. If the browser still holds only the old token, it cannot recover that history. The runtime role can mark claims but cannot add eligible owners.
+Start the signed deployment only after the snapshot commits. A matching legacy cookie can recover the original owner for two minutes from its first claim. This fixed window lets parallel tabs and lost responses retry without issuing conflicting identities. After it closes, only a signed credential retains access. Only `/api/session` can claim it: other requests carrying a legacy token receive 401 without changing the cookie. If the browser still holds only the old token after the window, `/api/session` starts a new guest and that history cannot be recovered. The runtime role can mark claims but cannot add eligible owners.
 
 Never repeat the snapshot or populate it from mixed or already-upgraded data. The old token alone would then grant access to signed accounts. A restored backup can also reopen claims. If provenance is uncertain, leave the eligibility table empty.
 

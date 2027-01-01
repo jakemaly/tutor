@@ -31,6 +31,7 @@ import {
 export const ThreadList: FC = () => {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const loadFailed = useAuiState((s) => Boolean(s.threads.loadError));
   const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
   const isLoading = useAuiState((s) => s.threads.isLoading);
@@ -69,7 +70,7 @@ export const ThreadList: FC = () => {
       </Button>
       {showArchived && (
         <div id="archived-chats" className="flex flex-col gap-0.5">
-          {archivedCount === 0 ? (
+          {archivedCount === 0 ? !loadFailed && (
             <p className="text-muted-foreground px-2.5 py-2 text-sm">No archived chats</p>
           ) : (
             <ThreadListPrimitive.Items archived components={{ ThreadListItem: ArchivedThreadListItem }} />

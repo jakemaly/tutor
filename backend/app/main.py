@@ -19,6 +19,7 @@ from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, uuid4
 
 # These libraries adapt the browser stream, define HTTP routes, and represent model messages.
+from anyio import CancelScope
 from anyio.to_thread import run_sync
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
@@ -80,6 +81,8 @@ BACKEND_TOOL_NAMES = {
     "present_html_preview",
 }
 CITATION_PREFIX = "[[cite:"
+# The model server rejects request bodies over 32 MiB.
+MAX_HISTORY_IMAGE_CHARS = 24 * 1024 * 1024
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
@@ -311,7 +314,26 @@ def _messages_for_graph(
             raise HTTPException(
                 status_code=422, detail="Only user and assistant messages are supported."
             )
+    _drop_older_images(result)
     return result
+
+
+def _drop_older_images(messages: list[BaseMessage]) -> None:
+    """Keep the newest images so a long chat stays under the model server's body limit."""
+    budget = MAX_HISTORY_IMAGE_CHARS
+    for message in reversed(messages):
+        if not isinstance(message.content, list):
+            continue
+        for index in reversed(range(len(message.content))):
+            part = message.content[index]
+            if part["type"] != "image_url":
+                continue
+            budget -= len(part["image_url"]["url"])
+            if budget < 0:
+                message.content[index] = {
+                    "type": "text",
+                    "text": "(This older image is no longer included. Ask for it again if needed.)",
+                }
 
 
 def _source_ids_from_messages(messages: list[dict[str, Any]]) -> set[str]:
@@ -741,6 +763,17 @@ async def _add_suggestions(
     tool.set_response({"shown": True})
 
 
+class ChatResponse(DataStreamResponse):
+    """Close the stream on disconnect, so Stop ends the model call and frees the guest's slot."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
@@ -887,6 +920,7 @@ def create_app(
             configured = bool(
                 configured
                 and is_vercel_model_allowed(app_settings)
+                and app_settings.llm_base_url.startswith(("http://", "https://"))
                 and app_settings.database_url
                 and guest_secret
             )
@@ -1169,7 +1203,7 @@ def create_app(
                         )
 
         run_stream = create_run(run)
-        response = DataStreamResponse(run_stream, heartbeat=True)
+        response = ChatResponse(run_stream, heartbeat=True)
         encoded_stream = response.body_iterator
 
         async def body():
@@ -1178,7 +1212,7 @@ def create_app(
             chunks = []
             size = 0
             try:
-                async with aclosing(run_stream), aclosing(encoded_stream):
+                try:
                     async for chunk in encoded_stream:
                         if durable:
                             chunks.append(chunk)
@@ -1187,6 +1221,10 @@ def create_app(
                                 yield '3:"This reply is too large to save. Please try again."\n'
                                 return
                         yield chunk
+                finally:
+                    with CancelScope(shield=True):
+                        await encoded_stream.aclose()
+                        await run_stream.aclose()
                 if durable and outcome == "completed":
                     stream = "".join(chunks)
                     try:
@@ -1204,7 +1242,8 @@ def create_app(
                         yield '3:"Could not save this reply. Please try again."\n'
             finally:
                 if outcome != "saved":
-                    await end_turn()
+                    with CancelScope(shield=True):
+                        await end_turn()
 
         response.body_iterator = body()
         if tracer or error_client:

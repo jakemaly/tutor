@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   AuiConfig,
@@ -39,7 +40,7 @@ const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
 type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
 export default function App() {
-  const error = useAppError();
+  const appError = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const config = useMemo(
@@ -91,6 +92,13 @@ export default function App() {
       });
     },
   });
+
+  const listFailed = useSyncExternalStore(
+    runtime.threads.subscribe,
+    () => Boolean(runtime.threads.getState().loadError),
+  );
+  // Another action can replace the saved-chats error while the list is still missing.
+  const error = appError ?? (listFailed ? "list" : null);
 
   const startNewChat = () => {
     clearAppError("new-chat");
