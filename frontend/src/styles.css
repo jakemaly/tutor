@@ -123,6 +123,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   .chat-controls { padding-inline: 8px; }
   .chat-controls-actions .new-chat-button { gap: 4px; padding-inline: 7px; font-size: var(--type-size-meta); }
   .chat-controls-actions .new-chat-button svg { display: none; }
+  .chat-controls-actions .header-whiteboard-button { gap: 4px; padding-inline: 7px; font-size: var(--type-size-meta); }
 }
 
 .incognito-banner {
@@ -152,11 +153,26 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   font-weight: 500;
 }
 .new-chat-button:hover { background: var(--color-surface-hover); }
-.new-chat-button:focus-visible,
+.header-whiteboard-button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-new-chat);
+  font-size: var(--type-size-control);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.header-whiteboard-button:hover { background: var(--color-surface-hover); }
+.header-whiteboard-button:focus-visible,
 .aui-followup-suggestions button:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
+.header-whiteboard-button[aria-pressed="true"] { background: var(--color-surface-hover); box-shadow: inset 0 0 0 2px var(--color-focus); }
 
 .aui-thread-root {
   min-height: 0;
@@ -263,20 +279,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   width: 40px;
   height: 40px;
 }
-.aui-composer-whiteboard {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 10px;
-  border-radius: var(--radius-control);
-  color: var(--muted-foreground);
-  font-size: var(--type-size-control);
-  white-space: nowrap;
-}
-.aui-composer-whiteboard:hover { background: var(--color-surface-hover); color: var(--foreground); }
-.aui-composer-whiteboard[aria-pressed="true"] { background: var(--color-surface-hover); color: var(--foreground); box-shadow: inset 0 0 0 2px var(--color-focus); }
 .aui-composer-mic {
   width: 40px;
   height: 40px;
@@ -351,36 +353,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   line-height: var(--type-line-control);
 }
 
-.aui-prompt-suggestions {
-  display: flex;
-  width: 100%;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.aui-prompt-suggestions button {
-  max-width: 100%;
-  min-height: 32px;
-  padding: 5px 10px;
-  overflow-wrap: anywhere;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-control);
-  background: var(--background);
-  color: var(--muted-foreground);
-  font-size: var(--type-size-meta);
-  line-height: var(--type-line-meta);
-  text-align: center;
-}
-.aui-prompt-suggestions button:hover {
-  border-color: var(--color-border-default);
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
-}
-.aui-prompt-suggestions button:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
-}
 .aui-thread-viewport-footer { display: flex; flex-direction: column; align-items: center; }
 .aui-thread-viewport-footer-docked {
   position: sticky;
@@ -445,20 +417,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   color: var(--color-text-secondary);
 }
 .board-chat-toggle:hover { background: var(--color-surface-hover); }
-.board-whiteboard-toggle {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 10px;
-  border-radius: var(--radius-control);
-  color: var(--color-text-secondary);
-  font-size: var(--type-size-control);
-  white-space: nowrap;
-}
-.board-whiteboard-toggle:hover { background: var(--color-surface-hover); color: var(--foreground); }
-.board-whiteboard-toggle[aria-pressed="true"] { background: var(--color-surface-hover); color: var(--foreground); box-shadow: inset 0 0 0 2px var(--color-focus); }
 .whiteboard-dock {
   position: absolute;
   z-index: 1;
@@ -706,7 +664,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   .aui-composer-input-row { flex: 1 1 160px; min-width: 160px; }
   .whiteboard-ask-row { flex-wrap: wrap; }
   .whiteboard-ask-input-row { flex: 1 1 160px; min-width: 160px; }
-  .aui-composer-whiteboard { padding-inline: 6px; }
   .chat-controls { padding-inline: 16px; }
   .aui-thread-content { width: calc(100% - 32px); padding-top: 36px; }
   .aui-thread-content-home { gap: 16px; padding-block: 24px; }
@@ -723,7 +680,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   .aui-composer-attachment,
   .aui-composer-send,
   .aui-composer-cancel { width: 44px; height: 44px; }
-  .workspace-control button, .new-chat-button { min-height: 44px; }
+  .workspace-control button, .new-chat-button, .header-whiteboard-button { min-height: 44px; }
   [data-slot="aui_thread-list-item"] { min-height: 40px; }
   [data-slot="aui_thread-list-item-more"] { width: 40px; height: 40px; }
   .aui-followup-suggestions button { min-height: 44px; }

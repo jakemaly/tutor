@@ -1,7 +1,8 @@
-import { GhostIcon, PlusIcon } from "lucide-react";
+import { GhostIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import {
   setIncognito,
+  setWhiteboardOpen,
   useIncognito,
   useWhiteboardOpen,
 } from "@/lib/ui-state";
@@ -228,6 +229,7 @@ function IncognitoWhiteboard({ draftKey }: { draftKey: string }) {
 
 function ChatControls({ onNewChat, onIncognito }: { onNewChat: () => void; onIncognito: () => void }) {
   const { open, openMobile, isMobile } = useSidebar();
+  const whiteboardOpen = useWhiteboardOpen();
   return (
     <header className="chat-controls">
       <SidebarTrigger
@@ -236,6 +238,14 @@ function ChatControls({ onNewChat, onIncognito }: { onNewChat: () => void; onInc
       />
       <span className="chat-controls-spacer" />
       <div className="chat-controls-actions">
+        <button
+          type="button"
+          className="header-whiteboard-button"
+          aria-pressed={whiteboardOpen}
+          onClick={() => setWhiteboardOpen(!whiteboardOpen)}
+        >
+          <PencilIcon aria-hidden="true" className="size-4" /> Whiteboard mode
+        </button>
         <TooltipIconButton tooltip="Incognito" aria-label="Incognito" onClick={onIncognito}>
           <GhostIcon aria-hidden="true" className="size-4" />
         </TooltipIconButton>

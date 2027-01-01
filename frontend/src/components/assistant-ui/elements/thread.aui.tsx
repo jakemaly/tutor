@@ -51,7 +51,6 @@ import {
   SquareIcon,
   XIcon,
 } from "lucide-react";
-import { useWhiteboardOpen, setWhiteboardOpen } from "@/lib/ui-state";
 import {
   useCallback,
   useEffect,
@@ -190,7 +189,6 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
-            {isEmpty && <PromptSuggestions onSelect={() => composerInput.current?.focus()} />}
             <Composer isEmpty={isEmpty} inputRef={composerInput} />
             {!isEmpty && (
               <p className="aui-disclaimer">
@@ -227,23 +225,6 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
-const promptSuggestions = [
-  "Check my reasoning on a problem",
-  "Help me make a study plan",
-  "Explain a concept step by step",
-  "Quiz me on a topic",
-];
-
-const PromptSuggestions: FC<{ onSelect: () => void }> = ({ onSelect }) => (
-  <div className="aui-prompt-suggestions" role="group" aria-label="Suggested starting points">
-    {promptSuggestions.map((prompt) => (
-      <ThreadPrimitive.Suggestion key={prompt} prompt={prompt} send={false} onClick={onSelect}>
-        {prompt}
-      </ThreadPrimitive.Suggestion>
-    ))}
-  </div>
-);
-
 const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
   isEmpty,
   inputRef,
@@ -251,7 +232,6 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
-  const whiteboardOpen = useWhiteboardOpen();
   const [dictationSupported, setDictationSupported] = useState(false);
   const aui = useAui();
   useEffect(() => {
@@ -320,17 +300,6 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
                 <img src={attachmentIcon} alt="" width={24} height={24} />
               </TooltipIconButton>
             </ComposerPrimitive.AddAttachment>
-            <button
-              type="button"
-              aria-pressed={whiteboardOpen}
-              aria-label="Whiteboard mode"
-              title="Whiteboard mode"
-              className="aui-composer-whiteboard"
-              onClick={() => setWhiteboardOpen(true)}
-            >
-              <PencilIcon aria-hidden="true" className="size-4" />
-              <span className="aui-composer-whiteboard-label">Whiteboard mode</span>
-            </button>
           </div>
           <div className="aui-composer-input-row">
             <ComposerPrimitive.Input

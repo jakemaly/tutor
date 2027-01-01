@@ -1,8 +1,7 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState, type DictationAdapter, WebSpeechDictationAdapter } from "@assistant-ui/react";
-import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, PencilIcon, MicIcon } from "lucide-react";
-import { useWhiteboardOpen, setWhiteboardOpen } from "@/lib/ui-state";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, MicIcon } from "lucide-react";
 import attachmentIcon from "@/assets/attachment.svg";
 import {
   ArrowDownToolbarItem,
@@ -300,7 +299,6 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   useEffect(() => { draftStore.set(draftKey, { prompt, files }); }, [draftKey, prompt, files]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const whiteboardOpen = useWhiteboardOpen();
   const [listening, setListening] = useState(false);
   const [dictationSupported, setDictationSupported] = useState(false);
   const sessionRef = useRef<DictationAdapter.Session | null>(null);
@@ -395,10 +393,6 @@ function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
         <div className="whiteboard-ask-controls whiteboard-ask-controls-left">
           <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
             <img src={attachmentIcon} alt="" width={24} height={24} />
-          </button>
-          <button type="button" className="board-whiteboard-toggle" aria-pressed={whiteboardOpen} aria-label="Whiteboard mode" title="Whiteboard mode" disabled={sending} onClick={() => setWhiteboardOpen(false)}>
-            <PencilIcon size={20} aria-hidden="true" />
-            <span>Whiteboard mode</span>
           </button>
         </div>
         <div className="whiteboard-ask-input-row">

@@ -22,7 +22,6 @@ test("chat composer centres align in single-row and multi-line layouts", async (
   await expect(input).toBeVisible();
   await expectCentresAligned(page, input, [
     page.getByRole("button", { name: "Attach a PDF or image" }),
-    page.getByRole("button", { name: "Whiteboard mode", exact: true }),
     page.getByRole("button", { name: "Send message" }),
   ]);
   const singleHeight = (await input.boundingBox())!.height;
@@ -33,7 +32,6 @@ test("chat composer centres align in single-row and multi-line layouts", async (
   await expect.poll(async () => (await input.boundingBox())?.height ?? 0).toBeGreaterThan(singleHeight);
   await expectCentresAligned(page, input, [
     page.getByRole("button", { name: "Attach a PDF or image" }),
-    page.getByRole("button", { name: "Whiteboard mode", exact: true }),
     page.getByRole("button", { name: "Send message" }),
   ]);
 });

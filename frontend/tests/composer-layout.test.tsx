@@ -15,13 +15,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("composer layout order", () => {
-  it("puts attach and whiteboard before input and mic/send after", async () => {
+  it("puts attach before input and mic/send after, with whiteboard only in the header", async () => {
     render(<App />);
     const input = await screen.findByLabelText("Message Tutor");
     const attach = screen.getByRole("button", { name: "Attach a PDF or image" });
     const whiteboard = screen.getByRole("button", { name: "Whiteboard mode" });
     const send = screen.getByRole("button", { name: "Send message" });
     expect(attach.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(whiteboard.closest(".chat-controls")).not.toBeNull();
     expect(whiteboard.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(input.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
