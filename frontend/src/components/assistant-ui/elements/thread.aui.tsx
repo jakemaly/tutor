@@ -148,6 +148,12 @@ const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
   const isEmpty = useAuiState(isNewChatView);
 
+  const disclaimer = !isEmpty && (
+    <p className="aui-disclaimer">
+      Tutor can make mistakes. Check important work with your course materials.
+    </p>
+  );
+
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full min-h-0 flex-col"
@@ -185,12 +191,9 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
           >
             {!isEmpty && <ThreadScrollToBottom />}
             <Composer isEmpty={isEmpty} />
-            {!isEmpty && (
-              <p className="aui-disclaimer">
-                Tutor can make mistakes. Check important work with your course materials.
-              </p>
-            )}
+            {disclaimer}
           </ThreadPrimitive.ViewportFooter>}
+          {board && disclaimer}
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
