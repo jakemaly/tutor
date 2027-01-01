@@ -1,5 +1,4 @@
 import {
-  Component,
   lazy,
   Suspense,
   useEffect,
@@ -8,7 +7,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
 import {
@@ -21,6 +19,7 @@ import {
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
+import { ErrorBoundary } from "@/components/error-state";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -80,12 +79,10 @@ export default function App() {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
-          const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
-          const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
-          const user = messages[userIndex];
+          const user = [...messages].reverse().find((message) => message.role === "user");
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: user?.role !== "user" ? undefined : {
+            history_user: user && {
               parentId: user.parentId,
               message: {
                 id: user.id,
@@ -289,21 +286,14 @@ function WhiteboardHost() {
   if (board?.threadId !== threadId || !board.remoteId) {
     return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
   }
-  return <WhiteboardErrorBoundary key={`${threadId}-${attempt}`}>
+  return <ErrorBoundary key={`${threadId}-${attempt}`} fallback={boardCrashed}>
     <Suspense fallback={<div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>}>
       <WhiteboardPanel key={threadId} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
     </Suspense>
-  </WhiteboardErrorBoundary>;
+  </ErrorBoundary>;
 }
 
-class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading" role="alert">
-      <p>Could not open the whiteboard.</p>
-      <button type="button" onClick={() => window.location.reload()}>Reload page</button>
-    </div>;
-    return this.props.children;
-  }
-}
+const boardCrashed = <div className="whiteboard-panel whiteboard-loading" role="alert">
+  <p>Could not open the whiteboard.</p>
+  <button type="button" onClick={() => window.location.reload()}>Reload page</button>
+</div>;
