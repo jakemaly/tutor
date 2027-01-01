@@ -104,18 +104,14 @@ class PostgresThreads:
 
     def claim_legacy(self, owner):
         with self.connect() as conn:
-            claimed = conn.execute(
+            row = conn.execute(
                 "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
-                "WHERE owner = %s AND (claimed_at IS NULL OR "
-                "claimed_at > now() - interval '2 minutes') RETURNING owner",
+                "WHERE owner = %s RETURNING claimed_at > now() - interval '2 minutes' AS open",
                 (owner,),
             ).fetchone()
-            if claimed:
-                return "claimed"
-            exists = conn.execute(
-                "SELECT 1 FROM legacy_guest_owners WHERE owner = %s", (owner,)
-            ).fetchone()
-            return "expired" if exists else "unlisted"
+        if row is None:
+            return "unlisted"
+        return "claimed" if row["open"] else "expired"
 
     def list(self, owner):
         with self.connect() as conn:
