@@ -39,6 +39,7 @@ import {
   useBreakpoint,
   useEditor,
   useTools,
+  useQuickReactor,
   useValue,
   type Editor,
   type TLComponents,
@@ -58,24 +59,31 @@ const DOT_SPACING = 24;
 function IsometricDotBackground() {
   const editor = useEditor();
   const patternId = `whiteboard-dots-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const camera = useValue("camera", () => editor.getCamera(), [editor]);
+  const layer = useRef<SVGSVGElement>(null);
+  const zoom = useValue("zoom", () => editor.getZoomLevel(), [editor]);
 
   // Double or halve the spacing so the dots stay readable at any zoom level.
-  let spacing = DOT_SPACING * camera.z;
+  let spacing = DOT_SPACING * zoom;
   while (spacing < 12) spacing *= 2;
   while (spacing > 48) spacing /= 2;
   const rowPair = spacing * Math.sqrt(3);
+  useQuickReactor("pan whiteboard grid", () => {
+    const { x, y, z } = editor.getCamera();
+    if (!layer.current) return;
+    const dx = ((x * z) % spacing - spacing) % spacing;
+    const dy = ((y * z) % rowPair - rowPair) % rowPair;
+    layer.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+  }, [editor, spacing, rowPair]);
 
   return (
     <div className="tl-background">
-      <svg className="whiteboard-dots" aria-hidden="true">
+      <svg ref={layer} className="whiteboard-dots" aria-hidden="true">
         <defs>
           <pattern
             id={patternId}
             width={spacing}
             height={rowPair}
             patternUnits="userSpaceOnUse"
-            patternTransform={`translate(${camera.x * camera.z} ${camera.y * camera.z})`}
           >
             <circle cx={0} cy={0} r={1.25} />
             <circle cx={spacing} cy={0} r={1.25} />
@@ -190,10 +198,16 @@ const COMPONENTS: TLComponents = {
   Background: IsometricDotBackground,
 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId: string; persistenceKey: string }) {
+const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
+
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true }: { threadId: string; persistenceKey: string; open?: boolean }) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
   const [legacyOpen, setLegacyOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) editor?.blur();
+  }, [editor, open]);
 
   useEffect(() => {
     let active = true;
@@ -217,12 +231,13 @@ export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId
       {hasLegacyBoard && <button type="button" className="new-chat-button" onClick={() => { setEditor(null); setLegacyOpen(!legacyOpen); }}>
         {legacyOpen ? "Return to chat whiteboard" : "Open previous local whiteboard"}
       </button>}
-      <div className="whiteboard-canvas">
+      <div className="whiteboard-canvas" onPointerDownCapture={() => editor?.focus()}>
         <Tldraw
           key={legacyOpen ? "legacy" : persistenceKey}
           persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
           licenseKey={LICENSE_KEY}
           components={COMPONENTS}
+          options={BOARD_OPTIONS}
           onMount={(mounted) => {
             // Fit the saved drawing in view (never zooming past 100%) instead of restoring the
             // last camera offset. Wait a frame so the viewport size has been measured.
@@ -234,7 +249,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey }: { threadId
           }}
         />
       </div>
-      {editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
+      {open && editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
     </div>
   );
 }

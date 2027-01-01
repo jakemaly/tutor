@@ -1,7 +1,5 @@
 import { PlusIcon } from "lucide-react";
 import {
-  lazy,
-  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -41,7 +39,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolkit";
 
 // tldraw is large, so it loads only when the learner opens the whiteboard.
-const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
+const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
+type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
 type SplitAxis = "landscape" | "portrait";
 
@@ -201,9 +200,7 @@ export default function App() {
               ref={workspaceRef}
               className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
             >
-              {whiteboardOpen && (
-                <WhiteboardHost />
-              )}
+              <WhiteboardHost open={whiteboardOpen} />
               {whiteboardOpen && (
                 <div
                   className="workspace-divider"
@@ -274,34 +271,41 @@ function useSavedRuntimeAdapters() {
   return { history };
 }
 
-function WhiteboardHost() {
-  const aui = useAui();
+function WhiteboardHost({ open }: { open: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
-  const [attempt, setAttempt] = useState(0);
-  const [board, setBoard] = useState<{ threadId: string; remoteId?: string; error?: boolean }>();
+  const threadIds = useAuiState((state) => state.threads.threadIds);
+  const [recent, setRecent] = useState<string[]>([]);
+  const previous = open ? recent.find((id) => id !== threadId && threadIds.includes(id)) : undefined;
+  const boards = previous ? [threadId, previous] : [threadId];
+  useEffect(() => setRecent(previous ? [threadId, previous] : [threadId]), [threadId, previous]);
+  return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
+}
 
+function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
+  const aui = useAui();
+  const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
   useEffect(() => {
+    if (!open || board) return;
     let active = true;
-    void aui.threads.item({ id: threadId }).initialize().then(
-      ({ remoteId }) => { if (active) setBoard({ threadId, remoteId }); },
-      () => { if (active) setBoard({ threadId, error: true }); },
+    void Promise.all([loadWhiteboard(), aui.threads.item({ id: threadId }).initialize()]).then(
+      ([module, { remoteId }]) => { if (active) setBoard({ remoteId, Panel: module.default }); },
+      () => { if (active) setBoard("error"); },
     );
     return () => { active = false; };
-  }, [aui, threadId, attempt]);
-
-  if (board?.threadId === threadId && board.error) {
-    return <div className="whiteboard-panel whiteboard-loading">
-      <ErrorState title="Could not open the whiteboard." detail="Try opening it again." onRetry={() => { setBoard(undefined); setAttempt((value) => value + 1); }} />
+  }, [aui, threadId, open, board]);
+  if (!board || board === "error") {
+    if (!open) return null;
+    return <div className="whiteboard-panel whiteboard-loading" role="status">
+      {board === "error"
+        ? <ErrorState title="Could not open the whiteboard." detail="Try opening it again." onRetry={() => setBoard(undefined)} />
+        : "Loading whiteboard…"}
     </div>;
   }
-  if (board?.threadId !== threadId || !board.remoteId) {
-    return <div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>;
-  }
-  return <ErrorBoundary key={`${threadId}-${attempt}`} fallback={boardCrashed}>
-    <Suspense fallback={<div className="whiteboard-panel whiteboard-loading" role="status">Loading whiteboard…</div>}>
-      <WhiteboardPanel key={threadId} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
-    </Suspense>
-  </ErrorBoundary>;
+  return <div className="board-slot" hidden={!open} inert={!open}>
+    <ErrorBoundary fallback={boardCrashed}>
+      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
+    </ErrorBoundary>
+  </div>;
 }
 
 const boardCrashed = <div className="whiteboard-panel whiteboard-loading">

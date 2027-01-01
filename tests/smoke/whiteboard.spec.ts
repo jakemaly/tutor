@@ -20,7 +20,11 @@ test("workspace controls keep chat accessible at phone width", async ({ page }) 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await chat.click();
   await expect(chat).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator(".tl-container")).toHaveCount(0);
+  await expect(page.locator(".tl-container")).toBeHidden();
+  const draft = page.getByRole("textbox", { name: "Message Tutor" });
+  await draft.click();
+  await page.keyboard.type("draw a triangle");
+  await expect(draft).toHaveValue("draw a triangle");
 });
 
 test("drawings stay with their conversations across switching and reload", async ({ page }) => {
@@ -31,7 +35,7 @@ test("drawings stay with their conversations across switching and reload", async
     await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   };
   const draw = async (count = 1) => {
-    const canvas = page.locator(".tl-canvas");
+    const canvas = page.locator(".tl-canvas:visible");
     await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     if (!box) throw new Error("Whiteboard canvas has no bounds");
@@ -40,7 +44,7 @@ test("drawings stay with their conversations across switching and reload", async
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 8 });
     await page.mouse.up();
-    await expect(page.locator(".tl-shape")).toHaveCount(count);
+    await expect(page.locator(".tl-shape:visible")).toHaveCount(count);
   };
   const selectThread = async (index: number) => {
     const toggle = page.getByRole("button", { name: "Toggle conversation list" });
@@ -51,23 +55,80 @@ test("drawings stay with their conversations across switching and reload", async
   await send("How can I visualize one half?");
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
   await draw();
+  const canvas = await page.locator(".tl-canvas:visible").elementHandle();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
+  expect(await canvas!.evaluate((element) => element === document.querySelector(".tl-canvas"))).toBe(true);
 
   await page.getByRole("button", { name: "New chat", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(0);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
   await send("How can I visualize one half?");
   await draw();
   await draw(2);
   await selectThread(1);
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
+  expect(await canvas!.evaluate((element) => element.isConnected && element.getBoundingClientRect().width > 0)).toBe(true);
+  await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
+  await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
   // tldraw saves up to 350 ms after the last change.
   await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
-  await expect(page.locator(".tl-shape")).toHaveCount(1);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
   await selectThread(0);
-  await expect(page.locator(".tl-shape")).toHaveCount(2);
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(2);
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
+  await expect(page.locator(".tl-container")).toHaveCount(2);
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(page.locator(".tl-container")).toHaveCount(1);
+});
+
+test("board code loads while the conversation is being saved", async ({ page }) => {
+  let release!: () => void;
+  const saved = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/threads", async (route) => {
+    if (route.request().method() === "POST") await saved;
+    await route.continue();
+  });
+  await page.goto("/");
+  const loading = page.waitForRequest(/\/whiteboard-panel-.*\.js$/, { timeout: 4000 });
+  try {
+    await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+    await loading;
+    await expect(page.locator(".tl-canvas:visible")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.locator(".tl-canvas:visible")).toBeVisible();
+});
+
+test("panning moves the dot layer without regenerating its pattern", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  const dots = page.locator(".whiteboard-dots");
+  await expect(dots).toBeVisible();
+  const pattern = await dots.innerHTML();
+  const position = () => dots.evaluate((element) => getComputedStyle(element).transform);
+  const before = await position();
+  await page.keyboard.press("h");
+  await page.mouse.move(350, 280);
+  await page.mouse.down();
+  await page.mouse.move(481, 370, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(position).not.toBe(before);
+  expect(await dots.innerHTML()).toBe(pattern);
+});
+
+test("keyboard shortcuts work after the whiteboard is closed and reopened", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await expect(page.locator(".tl-canvas")).toBeVisible();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.locator(".tl-canvas").click();
+  await page.keyboard.press("d");
+  await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");
 });
