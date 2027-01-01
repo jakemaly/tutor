@@ -231,7 +231,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true 
       {hasLegacyBoard && <button type="button" className="new-chat-button" onClick={() => { setEditor(null); setLegacyOpen(!legacyOpen); }}>
         {legacyOpen ? "Return to chat whiteboard" : "Open previous local whiteboard"}
       </button>}
-      <div className="whiteboard-canvas">
+      <div className="whiteboard-canvas" onPointerDownCapture={() => editor?.focus()}>
         <Tldraw
           key={legacyOpen ? "legacy" : persistenceKey}
           persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
