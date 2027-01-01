@@ -78,6 +78,8 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
 
   async delete(id: string) {
     await request(`/${id}`, "DELETE");
+    // tldraw stores each chat's drawing in its own browser database.
+    indexedDB.deleteDatabase(`TLDRAW_DOCUMENT_v2tutor-whiteboard-${id}`);
   }
 
   async generateTitle(id: string, messages: TitleMessages) {

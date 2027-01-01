@@ -2,6 +2,7 @@
 
 import io
 import re
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -13,6 +14,7 @@ from pypdf import PdfReader, apply_configuration
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_PDF_CHARACTERS = 200_000
+MAX_PDF_SECONDS = 15
 IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 MAX_IMAGE_DIMENSION = 10_000
 MAX_IMAGE_PIXELS = 20_000_000
@@ -36,6 +38,12 @@ class UploadedSource:
 
 @lru_cache(maxsize=16)
 def _pdf_pages(data: bytes) -> tuple[str, ...]:
+    deadline = time.monotonic() + MAX_PDF_SECONDS
+
+    def check_time(*_) -> None:
+        if time.monotonic() > deadline:
+            raise ValueError("This PDF takes too long to read. Save it again as a simpler PDF.")
+
     try:
         with apply_configuration(
             zlib_maximum_output_length=8 * 1024 * 1024,
@@ -59,7 +67,9 @@ def _pdf_pages(data: bytes) -> tuple[str, ...]:
                 content = page.get_contents()
                 if content is not None and len(content.get_data()) > 8 * 1024 * 1024:
                     raise ValueError("PDF content is too large.")
-                text = page.extract_text() or ""
+                text = page.extract_text(visitor_operand_before=check_time) or ""
+                # pypdf hides errors raised inside an embedded form.
+                check_time()
                 characters += len(text)
                 if characters > MAX_PDF_CHARACTERS:
                     raise ValueError("PDF text must be 200,000 characters or fewer.")

@@ -27,9 +27,6 @@ SIGNED_PATTERN = re.compile(rf"{VERSION}\.({_TOKEN})\.(\d{{1,12}})\.([A-Za-z0-9_
 SESSION_REQUIRED_MESSAGE = (
     "Your guest session is missing or has expired. Reload the page or press Retry."
 )
-LEGACY_EXPIRED_MESSAGE = (
-    "This legacy guest session can no longer be recovered. Reload to use a recovered session."
-)
 SESSION_UNAVAILABLE_MESSAGE = "Chat is temporarily unavailable. Try again shortly."
 
 
@@ -117,10 +114,7 @@ def guest_owner(request: Request, response: Response) -> str:
             if request.url.path != "/api/session":
                 raise HTTPException(status_code=401, detail=SESSION_REQUIRED_MESSAGE)
             try:
-                claim = request.app.state.threads.claim_legacy(legacy.owner)
-                if claim == "expired":
-                    raise HTTPException(status_code=401, detail=LEGACY_EXPIRED_MESSAGE)
-                if claim == "claimed":
+                if request.app.state.threads.claim_legacy(legacy.owner) == "claimed":
                     credential = legacy
             except psycopg.Error:
                 raise HTTPException(status_code=503, detail=SESSION_UNAVAILABLE_MESSAGE) from None
