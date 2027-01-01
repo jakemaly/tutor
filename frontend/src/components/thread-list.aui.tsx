@@ -18,6 +18,8 @@ import {
   TrashIcon,
 } from "lucide-react";
 import { threadDateGroupLabel } from "./thread-date";
+import { leaveChat } from "@/lib/ui-state";
+import { deleteWhiteboardDraft } from "@/lib/whiteboard-draft";
 import {
   Fragment,
   useEffect,
@@ -29,6 +31,7 @@ import {
 } from "react";
 
 export const ThreadList: FC = () => {
+  const aui = useAui();
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const loadFailed = useAuiState((s) => Boolean(s.threads.loadError));
@@ -38,7 +41,7 @@ export const ThreadList: FC = () => {
 
   return (
     <ThreadListPrimitive.Root data-slot="aui_thread-list-root" className="flex flex-col gap-0.5">
-      <ThreadListPrimitive.New render={<Button variant="ghost" data-slot="aui_thread-list-new" className="hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal" />}>
+      <ThreadListPrimitive.New render={<Button variant="ghost" data-slot="aui_thread-list-new" className="hover:bg-muted data-active:bg-muted h-8 justify-start gap-2 rounded-md px-2.5 text-sm font-normal" onClick={() => leaveChat(() => aui.composer.stopDictation())} />}>
         <PlusIcon className="size-4 shrink-0" />
         New chat
       </ThreadListPrimitive.New>
@@ -154,6 +157,7 @@ const ThreadListSkeleton: FC = () => {
 };
 
 const ThreadListItem: FC = () => {
+  const aui = useAui();
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const [isRenaming, setIsRenaming] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -180,6 +184,7 @@ const ThreadListItem: FC = () => {
       ) : (
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
+          onClick={() => leaveChat(() => aui.composer.stopDictation())}
           data-slot="aui_thread-list-item-trigger"
           className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none group-hover:pe-9 group-has-focus-visible:pe-9 group-has-data-[state=open]:pe-9 group-data-active:pe-9 focus-visible:ring-1"
         >
@@ -285,6 +290,7 @@ const ThreadListItemRename: FC<{
 };
 
 const ThreadListItemMore: FC<{ onRename: () => void }> = ({ onRename }) => {
+  const threadListItemId = useAuiState((s) => s.threadListItem.id);
   return (
     <ThreadListItemMorePrimitive.Root sharedFocusGroup>
       <ThreadListItemMorePrimitive.Trigger render={<Button variant="ghost" size="icon" data-slot="aui_thread-list-item-more" className="data-[state=open]:bg-accent absolute end-1.5 top-1/2 size-6 -translate-y-1/2 p-0 opacity-0 group-hover:opacity-100 group-has-focus-visible:opacity-100 group-data-active:opacity-100 data-[state=open]:opacity-100" />}><MoreHorizontalIcon className="size-3.5" /><span className="sr-only">More options</span></ThreadListItemMorePrimitive.Trigger>
@@ -305,7 +311,7 @@ const ThreadListItemMore: FC<{ onRename: () => void }> = ({ onRename }) => {
         </ThreadListItemMorePrimitive.Item>
         <ThreadListItemPrimitive.Archive render={<ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className="hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><ArchiveIcon className="size-4" />Archive
                         </ThreadListItemPrimitive.Archive>
-        <ThreadListItemPrimitive.Delete render={<ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className="text-destructive hover:bg-destructive/10 hover:text-destructive focus:bg-destructive/10 focus:text-destructive flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><TrashIcon className="size-4" />Delete
+        <ThreadListItemPrimitive.Delete render={<ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className="text-destructive hover:bg-destructive/10 hover:text-destructive focus:bg-destructive/10 focus:text-destructive flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" onSelect={() => deleteWhiteboardDraft(threadListItemId)} />}><TrashIcon className="size-4" />Delete
                         </ThreadListItemPrimitive.Delete>
       </ThreadListItemMorePrimitive.Content>
     </ThreadListItemMorePrimitive.Root>

@@ -33,6 +33,7 @@ import {
   useAuiEvent,
   useAui,
   useAuiState,
+  WebSpeechDictationAdapter,
 } from "@assistant-ui/react";
 import {
   ArrowDownIcon,
@@ -42,6 +43,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  MicIcon,
   MoreHorizontalIcon,
   PencilIcon,
   FileTextIcon,
@@ -227,6 +229,10 @@ const Composer: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
+  const aui = useAui();
+  useEffect(() => () => {
+    try { aui.composer.stopDictation(); } catch { /* no active dictation */ }
+  }, [aui]);
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -357,9 +363,23 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
       s.composer.submission !== undefined &&
       !(s.thread.isRunning && s.thread.capabilities.cancel),
   );
+  const isDictating = useAuiState((s) => s.composer.dictation !== undefined);
 
   return (
     <div className="aui-composer-actions">
+      {isDictating ? (
+        <ComposerPrimitive.StopDictation asChild>
+          <TooltipIconButton tooltip="Stop listening" side="top" className="aui-composer-mic" aria-label="Stop listening">
+            <SquareIcon aria-hidden="true" className="size-4" />
+          </TooltipIconButton>
+        </ComposerPrimitive.StopDictation>
+      ) : WebSpeechDictationAdapter.isSupported() && (
+        <ComposerPrimitive.Dictate asChild>
+          <TooltipIconButton tooltip="Dictate" side="top" className="aui-composer-mic" aria-label="Dictate">
+            <MicIcon aria-hidden="true" className="size-4" />
+          </TooltipIconButton>
+        </ComposerPrimitive.Dictate>
+      )}
       <div className="aui-composer-submit">
         <AuiIf
           condition={(s) =>

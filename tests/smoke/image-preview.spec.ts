@@ -40,7 +40,7 @@ test("image upload remains visible after sending and restoring a thread", async 
 test("whiteboard attachments have room for preview, removal and sending", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Attach a PDF or image" }).click();
   await (await chooser).setFiles(["diagram.png", "second.png"].map(name => ({ name, mimeType: "image/png", buffer: image })));

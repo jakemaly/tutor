@@ -15,7 +15,7 @@ Each new generation in `POST /api/chat` is admitted through a shared Postgres (N
 
 ## Client contract (#78)
 
-The client supplies the saved thread ID and assistant message ID. An exact resend replays the saved response. Requests without both IDs count separately and cannot be replayed. Deleting a thread also deletes its stored replies.
+The client supplies the saved thread ID and assistant message ID. An exact resend replays the saved response. Requests without both IDs, including Incognito, count separately and cannot be replayed. Deleting a thread also deletes its stored replies.
 
 | Case | Status | Body | Headers |
 | --- | --- | --- | --- |
@@ -40,6 +40,7 @@ The frontend calls `/api/session` before chat, supplies the assistant message ID
 - `daily_limit`: the composer shows the configured `limit` and local reset time, and Send, Regenerate, Retry, edits, follow-up prompts and whiteboard questions stay disabled until `reset_at` (remembered across reloads and tabs in this browser).
 - `concurrent_limit`: a separate notice says a reply is already running; Send stays available so the guest can retry once it ends.
 - `401`: the cached session is dropped so Retry renews the credential first.
+- Incognito chats count toward the daily and concurrent limits like other chats, but their message content is not stored in thread history.
 - Repeated clicks or Enter presses while a send is pending are ignored; Stop cancels the request and the composer is usable again.
 
 ## Database roles

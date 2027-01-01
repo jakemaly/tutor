@@ -27,7 +27,7 @@ Keep the basic chatbot hierarchy because students already know how to read it: s
 
 ### 3. Value beyond a general chatbot
 
-The home screen shows only the heading and composer; follow-up suggestions appear under tutor replies.
+The home screen shows the heading and the composer; follow-up suggestions appear under tutor replies.
 
 Useful product-specific controls to explore:
 
@@ -71,5 +71,5 @@ The handoff and generated work artifacts are interaction patterns to prototype n
 
 The home screen centers the heading and composer within the available space. The sidebar starts closed and opens from the toggle at the top left of the chat area; the header shows a New chat button only while the sidebar is closed. On phones, the toggle opens the conversation list in a drawer. Once a student sends a message, the composer moves to the bottom of the conversation.
 
-Whiteboard opens across the workspace with a floating question field. Replies expand above the bottom composer. Attachments have their own preview row, and the canvas stays full width. The browser stores drawings by conversation. The composer’s plus button accepts a PDF or image. Image thumbnails open a larger preview. The send button gives way to a stop button while the tutor is replying.
+Whiteboard opens from a “Whiteboard mode” toggle in the top header bar, beside the incognito button, across the workspace with a floating question field. The same header toggle turns it off. Replies expand above the bottom composer. Attachments have their own preview row, and the canvas stays full width. The browser stores drawings by conversation. The composer’s plus button accepts a PDF or image. Image thumbnails open a larger preview. The send button gives way to a stop button while the tutor is replying. A mic button next to Send uses browser speech recognition; the whiteboard AskBar has its own mic. Incognito chats are temporary, are not saved to history, and show the line “Incognito: not saved to your chat history.”
 

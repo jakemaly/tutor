@@ -1,7 +1,7 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
-import { useAui, useAuiState } from "@assistant-ui/react";
-import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
+import { useAui, useAuiState, type DictationAdapter } from "@assistant-ui/react";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon, MicIcon } from "lucide-react";
 import attachmentIcon from "@/assets/attachment.svg";
 import {
   ArrowDownToolbarItem,
@@ -48,6 +48,8 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
+import { TutorDictationAdapter } from "@/lib/dictation";
+import { draftStore } from "@/lib/whiteboard-draft";
 import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
 import { useObjectUrl } from "@/hooks/use-object-url";
 import { attachmentAdapter, fileProblem, uploadAttachment } from "@/lib/attachments";
@@ -203,7 +205,7 @@ const COMPONENTS: TLComponents = {
 
 const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey, open = true, children }: { children?: ReactNode; threadId: string; persistenceKey: string; open?: boolean }) {
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true, draftKey, children }: { children?: ReactNode; threadId: string; persistenceKey: string | undefined; open?: boolean; draftKey?: string }) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [asked, setAsked] = useState(false);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
@@ -255,7 +257,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
         />
       </div>
       {open && editor && !legacyOpen && (
-        <AskBar editor={editor} threadId={threadId} asked={asked} onSent={() => setAsked(true)}>
+        <AskBar editor={editor} threadId={threadId} draftKey={draftKey ?? threadId} asked={asked} onSent={() => setAsked(true)}>
           {children}
         </AskBar>
       )}
@@ -271,15 +273,16 @@ function DraftFile({ file }: { file: File }) {
   </a>;
 }
 
-function AskBar({ editor, threadId, asked, onSent, children }: {
+function AskBar({ editor, threadId, draftKey, asked, onSent, children }: {
   editor: Editor;
   threadId: string;
+  draftKey: string;
   asked: boolean;
   onSent: () => void;
   children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => draftStore.get(draftKey)?.files ?? []);
   const picker = useRef<HTMLInputElement>(null);
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
@@ -288,9 +291,22 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const selectedIds = useValue("selected shape ids", () => editor.getSelectedShapeIds(), [editor]);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => draftStore.get(draftKey)?.prompt ?? "");
+  useEffect(() => { draftStore.set(draftKey, { prompt, files }); }, [draftKey, prompt, files]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dictation, setDictation] = useState<DictationAdapter.Session>();
+  const dictationBase = useRef("");
+  useEffect(() => {
+    if (!dictation) return;
+    const unsubscribe = dictation.onSpeech(({ transcript, isFinal }) => {
+      const text = dictationBase.current ? `${dictationBase.current} ${transcript}` : transcript;
+      if (isFinal !== false) dictationBase.current = text;
+      setPrompt(text);
+    });
+    const timer = setInterval(() => { if (dictation.status.type === "ended") setDictation(undefined); }, 100);
+    return () => { unsubscribe(); clearInterval(timer); void dictation.stop(); };
+  }, [dictation]);
 
   const hasSelection = selectedIds.length > 0;
   const addFiles = (incoming: File[]) => {
@@ -308,6 +324,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    setDictation(undefined);
     const abort = new AbortController();
     controller.current = abort;
     setSending(true);
@@ -358,30 +375,45 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           addFiles(Array.from(event.target.files ?? []));
           event.target.value = "";
         }} />
-        <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
-          <img src={attachmentIcon} alt="" width={24} height={24} />
-        </button>
-        {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
-        <textarea
-          className="whiteboard-ask-input"
-          rows={1}
-          readOnly={sending}
-          onPaste={event => {
-            if (!event.clipboardData.files.length) return;
-            event.preventDefault();
-            addFiles(Array.from(event.clipboardData.files));
-          }}
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+        <div className="whiteboard-ask-row">
+        <div className="whiteboard-ask-controls">
+          <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
+            <img src={attachmentIcon} alt="" width={24} height={24} />
+          </button>
+        </div>
+        <div className="whiteboard-ask-input-row">
+          {hasSelection && <ScanIcon size={20} aria-hidden="true" className="shrink-0" />}
+          <textarea
+            className="whiteboard-ask-input"
+            rows={1}
+            readOnly={sending}
+            onPaste={event => {
+              if (!event.clipboardData.files.length) return;
               event.preventDefault();
-              event.currentTarget.form?.requestSubmit();
-            }
-          }}
-          placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
-          aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
-        />
+              addFiles(Array.from(event.clipboardData.files));
+            }}
+            value={prompt}
+            onChange={(event) => { if (dictation) dictationBase.current = event.target.value; setPrompt(event.target.value); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
+            aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
+          />
+        </div>
+        <div className="whiteboard-ask-controls">
+        {TutorDictationAdapter.isSupported() && !isRunning && !sending && (
+          <button type="button" className="board-chat-toggle" aria-label={dictation ? "Stop listening" : "Dictate"} aria-pressed={!!dictation} onClick={() => {
+            if (dictation) { setDictation(undefined); return; }
+            dictationBase.current = prompt;
+            setDictation(new TutorDictationAdapter().listen());
+          }}>
+            {dictation ? <SquareIcon size={20} aria-hidden="true" /> : <MicIcon size={20} aria-hidden="true" />}
+          </button>
+        )}
         {asked && (
           <button type="button" aria-label={expanded ? "Hide chat" : "Show chat"} aria-expanded={expanded} className="board-chat-toggle" onClick={() => setExpanded(!expanded)}>
             {expanded ? <ChevronDownIcon size={20} /> : <MessageCircleIcon size={19} />}
@@ -393,13 +425,15 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           type="submit"
           className="whiteboard-ask-send"
           disabled={disabled}
-          aria-label={hasSelection ? "Send selection to tutor" : "Send question"}
+          aria-label="Send message"
         >
           <ArrowUpIcon size={21} aria-hidden="true" />
         </button>}
-        {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
+        {sending && <button type="button" className="min-h-10 px-3" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
+        </div>
+        </div>
         {error && (
-          <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />
+          <ErrorState title="Could not send." detail={error} />
         )}
       </form>
     </div>

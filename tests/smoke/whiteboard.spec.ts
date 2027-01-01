@@ -3,15 +3,8 @@ import { expect, test } from "@playwright/test";
 test("workspace controls keep chat accessible at phone width", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto("/");
-  const chat = page.getByRole("button", { name: "Chat", exact: true });
-  const board = page.getByRole("button", { name: "Whiteboard", exact: true });
-  const controls = page.getByRole("group", { name: "Workspace" });
-  const controlBox = await controls.boundingBox();
-  const newChatBox = await page.getByRole("button", { name: "New chat", exact: true }).boundingBox();
-  expect(controlBox && newChatBox).toBeTruthy();
-  expect(Math.abs(controlBox!.x + controlBox!.width / 2 - 160)).toBeLessThan(1);
-  expect(controlBox!.x + controlBox!.width).toBeLessThanOrEqual(newChatBox!.x);
-  await expect(chat).toHaveAttribute("aria-pressed", "true");
+  const board = page.getByRole("button", { name: "Whiteboard mode", exact: true });
+  await expect(board).toHaveAttribute("aria-pressed", "false");
   await board.focus();
   await page.keyboard.press("Enter");
   await expect(board).toHaveAttribute("aria-pressed", "true");
@@ -27,8 +20,8 @@ test("workspace controls keep chat accessible at phone width", async ({ page }) 
   await expect(question).toBeVisible();
   await page.getByRole("button", { name: "Show chat" }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
-  await chat.click();
-  await expect(chat).toHaveAttribute("aria-pressed", "true");
+  await board.click();
+  await expect(board).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".tl-container")).toBeHidden();
   const draft = page.getByRole("textbox", { name: "Message Tutor" });
   await draft.click();
@@ -62,12 +55,12 @@ test("drawings stay with their conversations across switching and reload", async
   };
 
   await send("How can I visualize one half?");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.getByRole("region", { name: "Chat" })).toBeHidden();
   await draw();
   const canvas = await page.locator(".tl-canvas:visible").elementHandle();
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
   expect(await canvas!.evaluate((element) => element === document.querySelector(".tl-canvas"))).toBe(true);
 
@@ -75,7 +68,7 @@ test("drawings stay with their conversations across switching and reload", async
   await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Chat" })).toBeHidden();
   await page.getByRole("textbox", { name: "Ask about the whiteboard" }).fill("How can I visualize one half?");
-  await page.getByRole("button", { name: "Send question" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Hide chat" }).click();
   await draw();
@@ -90,14 +83,14 @@ test("drawings stay with their conversations across switching and reload", async
   await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-shape:visible")).toHaveCount(1);
   await selectThread(0);
   await expect(page.locator(".tl-shape:visible")).toHaveCount(2);
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.locator(".tl-shape:visible")).toHaveCount(0);
   await expect(page.locator(".tl-container")).toHaveCount(2);
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-container")).toHaveCount(1);
 });
 
@@ -111,7 +104,7 @@ test("board code loads while the conversation is being saved", async ({ page }) 
   await page.goto("/");
   const loading = page.waitForRequest(/\/whiteboard-panel-.*\.js$/, { timeout: 4000 });
   try {
-    await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+    await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
     await loading;
     await expect(page.locator(".tl-canvas:visible")).toHaveCount(0);
   } finally {
@@ -122,7 +115,7 @@ test("board code loads while the conversation is being saved", async ({ page }) 
 
 test("panning moves the dot layer without regenerating its pattern", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   const dots = page.locator(".whiteboard-dots");
   await expect(dots).toBeVisible();
   const pattern = await dots.innerHTML();
@@ -139,7 +132,7 @@ test("panning moves the dot layer without regenerating its pattern", async ({ pa
 
 test("replies float above a reusable bottom composer", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-canvas:visible")).toBeVisible();
   const question = page.getByRole("textbox", { name: "Ask about the whiteboard" });
   await question.fill("How can I visualize one half?");
@@ -160,7 +153,7 @@ test("replies float above a reusable bottom composer", async ({ page }) => {
 
 test("asking about selected work sends its preview and keeps the drawing centered", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   const canvas = page.locator(".tl-canvas");
   await expect(page.locator(".whiteboard-ask")).toBeVisible();
   await page.keyboard.press("r");
@@ -169,7 +162,7 @@ test("asking about selected work sends its preview and keeps the drawing centere
   await page.keyboard.press("Control+a");
   const question = page.getByRole("textbox", { name: "Question about the selected whiteboard area" });
   await question.fill("Explain this diagram");
-  await page.getByRole("button", { name: "Send selection to tutor" }).click();
+  await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Enlarge whiteboard-selection.png" })).toBeVisible();
   const centerOffset = async () => {
@@ -183,10 +176,10 @@ test("asking about selected work sends its preview and keeps the drawing centere
 
 test("keyboard shortcuts work after the whiteboard is closed and reopened", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await expect(page.locator(".tl-canvas")).toBeVisible();
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard mode", exact: true }).click();
   await page.locator(".tl-canvas").click();
   await page.keyboard.press("d");
   await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");
