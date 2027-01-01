@@ -1,8 +1,9 @@
 import threading
 
 import psycopg
+import pytest
 
-from app.search_limits import PostgresSearchLimits
+from app.search_limits import SEARCH_LOCK_KEY, PostgresSearchLimits, SearchUnavailable
 
 
 def test_postgres_limits_and_concurrency(database):
@@ -28,3 +29,10 @@ def test_postgres_limits_and_concurrency(database):
         conn.execute("DELETE FROM web_search_counts WHERE kind = 'global'")
     assert PostgresSearchLimits(database, per_guest=20, global_limit=1).count("x") is True
     assert PostgresSearchLimits(database, per_guest=20, global_limit=1).count("y") is False
+
+
+def test_a_stalled_worker_does_not_block_other_searches(database):
+    with psycopg.connect(database) as stalled:
+        stalled.execute("SELECT pg_advisory_xact_lock(%s)", (SEARCH_LOCK_KEY,))
+        with pytest.raises(SearchUnavailable):
+            PostgresSearchLimits(database, per_guest=2, global_limit=10).count("guest")

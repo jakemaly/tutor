@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   AuiConfig,
@@ -61,7 +62,7 @@ const useChatRuntime = (body: () => Promise<Record<string, unknown>>) =>
 const adapter = Object.assign(new SavedThreadListAdapter(), { unstable_useAdapters: useSavedRuntimeAdapters });
 
 export default function App() {
-  const error = useAppError();
+  const appError = useAppError();
   const [retrying, setRetrying] = useState(false);
   const incognito = useIncognito();
   const [incognitoNonce, setIncognitoNonce] = useState(0);
@@ -93,6 +94,13 @@ export default function App() {
       });
     },
   });
+
+  const listFailed = useSyncExternalStore(
+    runtime.threads.subscribe,
+    () => Boolean(runtime.threads.getState().loadError),
+  );
+  // Another action can replace the saved-chats error while the list is still missing.
+  const error = appError ?? (listFailed ? "list" : null);
 
   const startNewChat = () => {
     leaveChat(() => runtime.thread.composer.stopDictation());

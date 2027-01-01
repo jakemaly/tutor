@@ -47,6 +47,9 @@ class PostgresSearchLimits:
             raise SearchUnavailable
         try:
             with psycopg.connect(self.dsn, connect_timeout=5) as conn:
+                # One stalled worker must not hold up every other search.
+                conn.execute("SET LOCAL statement_timeout = '3s'")
+                conn.execute("SET LOCAL idle_in_transaction_session_timeout = '5s'")
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (SEARCH_LOCK_KEY,))
                 day = datetime.now(UTC).date()
                 rows = dict(
