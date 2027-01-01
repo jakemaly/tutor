@@ -72,7 +72,7 @@ class MemoryThreads:
                 "status": "regular",
                 "history": {"messages": []},
                 "turns": {},
-                "last_message_at": None,
+                "last_message_at": datetime.now(UTC),
             }
             return thread
 
@@ -124,7 +124,8 @@ class PostgresThreads:
     def create(self, owner, draft):
         with self.connect() as conn:
             row = conn.execute(
-                "INSERT INTO tutor_threads (id, owner, draft) VALUES (%s, %s, %s) "
+                "INSERT INTO tutor_threads (id, owner, draft, last_message_at) "
+                "VALUES (%s, %s, %s, now()) "
                 "ON CONFLICT (owner, draft) DO UPDATE SET draft = EXCLUDED.draft RETURNING id",
                 (uuid4(), owner, draft),
             ).fetchone()

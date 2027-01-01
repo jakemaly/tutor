@@ -1,50 +1,28 @@
-import type * as React from "react";
 import tmiLogo from "@/assets/TMI.png";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarRail,
 } from "@/components/ui/sidebar";
 import { ThreadList } from "@/components/thread-list.aui";
 
-export function ThreadListSidebar({
-  ...props
-}: React.ComponentProps<typeof Sidebar>) {
+export function ThreadListSidebar() {
   return (
-    <Sidebar {...props}>
+    <Sidebar>
       <SidebarHeader className="aui-sidebar-header mb-2">
-        <div className="aui-sidebar-header-content flex items-center justify-between">
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                render={<a href="/" aria-label="Tutor home" />}
-              >
-                <img
-                  className="aui-sidebar-header-icon size-6 shrink-0 object-contain"
-                  src={tmiLogo}
-                  alt=""
-                  width={24}
-                  height={24}
-                />
-                <div className="aui-sidebar-header-heading me-6 flex flex-col gap-0.5 leading-none">
-                  <span className="aui-sidebar-header-title font-semibold">
-                    Tutor
-                  </span>
-                </div>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </div>
+        <a
+          href="/"
+          aria-label="Tutor home"
+          className="flex h-8 items-center gap-2 rounded-md p-2 text-sm leading-none font-semibold outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground focus-visible:ring-2"
+        >
+          <img className="size-6 shrink-0 object-contain" src={tmiLogo} alt="" width={24} height={24} />
+          Tutor
+        </a>
       </SidebarHeader>
       <SidebarContent className="aui-sidebar-content px-2">
         <ThreadList />
       </SidebarContent>
-      {props.collapsible !== "none" && <SidebarRail />}
       <SidebarFooter className="aui-sidebar-footer border-t">
         <p className="px-2.5 py-2 text-xs text-muted-foreground">
           Chats are saved on the server and linked to this browser.

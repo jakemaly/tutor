@@ -1,17 +1,14 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <!-- These metadata values set mobile sizing, browser theme color, and the tab title. -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)" />
     <meta name="description" content="Ask a question, work through a concept, or check your reasoning with Tutor." />
-    <link rel="preload" href="/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/Alike-Regular.ttf" as="font" type="font/ttf" crossorigin />
     <title>Tutor</title>
   </head>
   <body>
-    <!-- React mounts the app here; src/main.tsx supplies the rendered interface. -->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

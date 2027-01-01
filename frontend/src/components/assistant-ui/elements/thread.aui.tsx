@@ -58,7 +58,6 @@ import {
   type FC,
   type KeyboardEvent,
   type MouseEvent,
-  type Ref,
 } from "react";
 
 const loadMarkdown = () => import("./markdown-text").then(({ MarkdownText }) => ({ default: MarkdownText }));
@@ -148,7 +147,6 @@ const ThreadHistorySkeleton: FC = () => (
 
 export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
   const isEmpty = useAuiState(isNewChatView);
-  const composerInput = useRef<HTMLTextAreaElement>(null);
 
   const disclaimer = !isEmpty && (
     <p className="aui-disclaimer">
@@ -188,16 +186,14 @@ export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
           {!board && <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer",
-              isEmpty && "aui-empty-composer",
               !isEmpty && "aui-thread-viewport-footer-docked",
             )}
           >
             {!isEmpty && <ThreadScrollToBottom />}
-            <Composer isEmpty={isEmpty} inputRef={composerInput} />
+            <Composer isEmpty={isEmpty} />
             {disclaimer}
           </ThreadPrimitive.ViewportFooter>}
           {board && disclaimer}
-          {!board && isEmpty && <PromptSuggestions onSelect={() => composerInput.current?.focus()} />}
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -219,7 +215,7 @@ const ThreadScrollToBottom: FC = () => {
       <TooltipIconButton
         tooltip="Scroll to bottom"
         variant="outline"
-        className="aui-thread-scroll-to-bottom dark:border-border dark:bg-background dark:hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
+        className="aui-thread-scroll-to-bottom absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
       >
         <ArrowDownIcon />
       </TooltipIconButton>
@@ -227,37 +223,7 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
-const promptRows = [
-  ["Check my reasoning on a problem", "Help me make a study plan"],
-  ["Explain a concept step by step", "Quiz me on a topic"],
-];
-
-const PromptSuggestions: FC<{ onSelect: () => void }> = ({ onSelect }) => {
-  return (
-    <div className="aui-prompt-suggestions" role="group" aria-label="Suggested starting points">
-      {promptRows.map((row, rowIndex) => (
-        <div key={row[0]} className="aui-prompt-row">
-          {row.map((prompt, columnIndex) => (
-            <ThreadPrimitive.Suggestion
-              key={prompt}
-              prompt={prompt}
-              send={false}
-              onClick={onSelect}
-              style={{ animationDelay: `${120 + (rowIndex * 2 + columnIndex) * 70}ms` }}
-            >
-              {prompt}
-            </ThreadPrimitive.Suggestion>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-};
-
-const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = ({
-  isEmpty,
-  inputRef,
-}) => {
+const Composer: FC<{ isEmpty: boolean }> = ({ isEmpty }) => {
   const dailyLimited = useDailyLimitReached();
   const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   const sendGuard = useSendGuard(isComposerBusy);
@@ -308,15 +274,26 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
           )}
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
-        <ComposerPrimitive.Input
-          ref={inputRef}
-          placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
-          className="aui-composer-input"
-          rows={1}
-          aria-label="Message Tutor"
-          onKeyDown={onInputKeyDown}
-        />
-        <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
+        <div className="aui-composer-stack">
+          <ComposerPrimitive.AddAttachment asChild>
+            <TooltipIconButton
+              tooltip="Attach a PDF or image"
+              aria-label="Attach a PDF or image"
+              className="aui-composer-attachment"
+              side="top"
+            >
+              <img src={attachmentIcon} alt="" width={24} height={24} />
+            </TooltipIconButton>
+          </ComposerPrimitive.AddAttachment>
+          <ComposerPrimitive.Input
+            placeholder={isEmpty ? "Share a question or an attempt…" : "Reply to your tutor…"}
+            className="aui-composer-input"
+            rows={1}
+            aria-label="Message Tutor"
+            onKeyDown={onInputKeyDown}
+          />
+          <ComposerAction dailyLimited={dailyLimited} sendGuard={sendGuard} />
+        </div>
       </div>
     </ComposerPrimitive.Root>
   );
@@ -383,16 +360,6 @@ const ComposerAction: FC<{ dailyLimited: boolean; sendGuard: SendGuard }> = ({
 
   return (
     <div className="aui-composer-actions">
-      <ComposerPrimitive.AddAttachment asChild>
-        <TooltipIconButton
-          tooltip="Attach a PDF or image"
-          aria-label="Attach a PDF or image"
-          className="aui-composer-attachment"
-          side="top"
-        >
-          <img src={attachmentIcon} alt="" width={24} height={24} />
-        </TooltipIconButton>
-      </ComposerPrimitive.AddAttachment>
       <div className="aui-composer-submit">
         <AuiIf
           condition={(s) =>
@@ -456,7 +423,7 @@ const AssistantMessage: FC = () => {
     <MessagePrimitive.Root
       data-slot="aui_assistant-message-root"
       data-role="assistant"
-      className="group/message-root fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150"
+      className="group/message-root relative -mb-7.5 pb-7.5"
     >
       <MessageDaySeparator />
       <div
@@ -545,10 +512,10 @@ const AssistantActionBar: FC = () => {
       <ActionBarPrimitive.Copy asChild>
         <TooltipIconButton tooltip="Copy response" className="aui-message-action">
           <AuiIf condition={(s) => s.message.isCopied}>
-            <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out" />
+            <CheckIcon className="animate-in fade-in duration-200 ease-out" />
           </AuiIf>
           <AuiIf condition={(s) => !s.message.isCopied}>
-            <CopyIcon className="animate-in zoom-in-75 fade-in duration-150" />
+            <CopyIcon className="animate-in fade-in duration-150" />
           </AuiIf>
           <span aria-hidden="true">Copy</span>
         </TooltipIconButton>
@@ -579,7 +546,7 @@ const AssistantActionBar: FC = () => {
           side="bottom"
           align="start"
           sideOffset={6}
-          className="aui-action-bar-more-content bg-popover/95 text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-32 overflow-hidden rounded-xl border p-1.5 shadow-lg backdrop-blur-sm"
+          className="aui-action-bar-more-content bg-popover/95 text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:animate-out duration-250 ease-out z-50 min-w-32 overflow-hidden rounded-xl border p-1.5 shadow-lg backdrop-blur-sm"
         >
           <ActionBarPrimitive.ExportMarkdown asChild>
             <ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none">
@@ -597,7 +564,7 @@ const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
-      className="group/message-root fade-in slide-in-from-bottom-1 animate-in grid grid-cols-[minmax(36px,1fr)_auto] content-start duration-150 [&:where(>*)]:col-start-2"
+      className="group/message-root grid grid-cols-[minmax(36px,1fr)_auto] content-start [&:where(>*)]:col-start-2"
       data-role="user"
     >
       <MessageDaySeparator />
@@ -656,7 +623,7 @@ const EditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
     >
-      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color] dark:shadow-none">
+      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--radius-composer) border bg-background shadow-[0_4px_16px_-8px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] transition-[border-color]">
         <ComposerPrimitive.Input
           aria-label="Edit message"
           name="edited-message"

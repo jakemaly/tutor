@@ -64,10 +64,10 @@ export function ToolCall({
             <XIcon
               role="img"
               aria-label="Failed"
-              className="fade-in zoom-in-90 animate-in size-3.5 text-destructive duration-200"
+              className="fade-in animate-in size-3.5 text-destructive duration-200"
             />
           ) : (
-            <CheckIcon className="fade-in zoom-in-90 animate-in size-3.5 text-(--color-focus) duration-200" />
+            <CheckIcon className="fade-in animate-in size-3.5 text-(--color-focus) duration-200" />
           )}
         </span>
       </Collapsible.Trigger>

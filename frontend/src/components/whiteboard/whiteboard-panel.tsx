@@ -1,7 +1,8 @@
 import { ErrorState } from "@/components/error-state";
 import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { ArrowUpIcon, MessageCircleIcon, ScanIcon, PaperclipIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
+import attachmentIcon from "@/assets/attachment.svg";
 import {
   ArrowDownToolbarItem,
   ArrowLeftToolbarItem,
@@ -237,6 +238,7 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true,
       <div className="whiteboard-canvas" onPointerDownCapture={() => editor?.focus()}>
         <Tldraw
           key={legacyOpen ? "legacy" : persistenceKey}
+          colorScheme="system"
           persistenceKey={legacyOpen ? "tutor-whiteboard" : persistenceKey}
           licenseKey={LICENSE_KEY}
           components={COMPONENTS}
@@ -357,7 +359,7 @@ function AskBar({ editor, threadId, asked, onSent, children }: {
           event.target.value = "";
         }} />
         <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
-          <PaperclipIcon size={20} />
+          <img src={attachmentIcon} alt="" width={24} height={24} />
         </button>
         {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
         <textarea

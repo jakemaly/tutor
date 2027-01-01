@@ -8,7 +8,7 @@ import { MessageDaySeparator } from "../../day-separator";
 
 afterEach(cleanup);
 
-it("marks the first message of each day", () => {
+it("marks each new day, and the first message only when it is not from today", () => {
   const separatorAt = (index: number, ...dates: Date[]) => {
     state.thread.messages = dates.map((createdAt) => ({ createdAt }));
     state.message = { index, createdAt: dates[index] };
@@ -19,4 +19,5 @@ it("marks the first message of each day", () => {
   expect(separatorAt(0, first, first)).toContain("2024");
   expect(separatorAt(1, first, first)).toBe("");
   expect(separatorAt(1, first, next)).toContain("2024");
+  expect(separatorAt(0, new Date())).toBe("");
 });

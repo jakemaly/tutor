@@ -18,11 +18,21 @@ export const SyntaxHighlighter = ({ code, language }: SyntaxHighlighterProps) =>
   return <SettledCode code={trimmed} language={language || "text"} />;
 };
 
+import { useEffect, useState } from "react";
+
 const SettledCode = ({ code, language }: { code: string; language: string }) => {
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-color-scheme: dark)");
+    setDark(query.matches);
+    const onChange = (event: MediaQueryListEvent) => setDark(event.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
   const highlighted = useShikiHighlighter(
     code,
     language,
-    "github-dark-default",
+    dark ? "github-dark-default" : "github-light-default",
     { delay: 150 },
   );
 
