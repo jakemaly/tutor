@@ -534,19 +534,6 @@ def _render_web_markers(text: str, web_sources: dict[str, dict[str, str]]) -> st
     return re.sub(r"\[\[web:[^\]]*\]\]", "[source unavailable]", text)
 
 
-async def _deadline_events(stream, idle_timeout: float):
-    timeout = None
-    while True:
-        try:
-            async with asyncio.timeout(timeout):
-                event = await anext(stream)
-        except StopAsyncIteration:
-            return
-        if event[0] == "messages" and isinstance(event[1][0], AIMessageChunk):
-            timeout = idle_timeout
-        yield event
-
-
 async def _stream_graph(
     graph: Any,
     messages: list[BaseMessage],
@@ -586,8 +573,9 @@ async def _stream_graph(
 
     try:
         stream = graph.astream({"messages": messages}, stream_mode=["messages", "updates"])
-        async with aclosing(stream):
-            async for mode, payload in _deadline_events(stream, idle_timeout_s):
+        async with aclosing(stream), asyncio.timeout(None) as idle:
+            async for mode, payload in stream:
+                idle.reschedule(asyncio.get_running_loop().time() + idle_timeout_s)
                 if controller.is_cancelled:
                     break
                 if mode == "messages":

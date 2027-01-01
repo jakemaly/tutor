@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -242,8 +243,10 @@ def test_timeout_releases_capacity_and_keeps_partial_text() -> None:
         )
     )
 
+    started = time.monotonic()
     response = client.post("/api/chat", json=chat_body())
 
+    assert time.monotonic() - started < 15
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "a"
     assert "took too long" in response.text
