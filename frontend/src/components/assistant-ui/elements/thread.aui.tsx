@@ -146,16 +146,22 @@ const ThreadHistorySkeleton: FC = () => (
   </div>
 );
 
-export const Thread: FC = () => {
+export const Thread: FC<{ board?: boolean }> = ({ board = false }) => {
   const isEmpty = useAuiState(isNewChatView);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+
+  const disclaimer = !isEmpty && (
+    <p className="aui-disclaimer">
+      Tutor can make mistakes. Check important work with your course materials.
+    </p>
+  );
 
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full min-h-0 flex-col"
     >
       <ThreadPrimitive.Viewport
-        turnAnchor="top"
+        turnAnchor={board ? "bottom" : "top"}
         data-slot="aui_thread-viewport"
         className="aui-thread-viewport relative flex min-h-0 flex-1 flex-col overflow-auto"
       >
@@ -165,7 +171,7 @@ export const Thread: FC = () => {
             isEmpty && "aui-thread-content-home",
           )}
         >
-          {isEmpty && <h1 className="aui-thread-welcome">What can I help you with?</h1>}
+          {!board && isEmpty && <h1 className="aui-thread-welcome">What can I help you with?</h1>}
           <AuiIf condition={isHistoryLoadingView}>
             <ThreadHistorySkeleton />
           </AuiIf>
@@ -179,7 +185,7 @@ export const Thread: FC = () => {
             </ThreadPrimitive.Messages>
           </div>
 
-          <ThreadPrimitive.ViewportFooter
+          {!board && <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer",
               isEmpty && "aui-empty-composer",
@@ -188,13 +194,10 @@ export const Thread: FC = () => {
           >
             {!isEmpty && <ThreadScrollToBottom />}
             <Composer isEmpty={isEmpty} inputRef={composerInput} />
-            {!isEmpty && (
-              <p className="aui-disclaimer">
-                Tutor can make mistakes. Check important work with your course materials.
-              </p>
-            )}
-          </ThreadPrimitive.ViewportFooter>
-          {isEmpty && <PromptSuggestions onSelect={() => composerInput.current?.focus()} />}
+            {disclaimer}
+          </ThreadPrimitive.ViewportFooter>}
+          {board && disclaimer}
+          {!board && isEmpty && <PromptSuggestions onSelect={() => composerInput.current?.focus()} />}
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>

@@ -1,7 +1,7 @@
 import { ErrorState } from "@/components/error-state";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, type ReactNode, useRef, useState, type FormEvent } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { SendIcon } from "lucide-react";
+import { ArrowUpIcon, MessageCircleIcon, ScanIcon, PaperclipIcon, XIcon, FileTextIcon, ChevronDownIcon, SquareIcon } from "lucide-react";
 import {
   ArrowDownToolbarItem,
   ArrowLeftToolbarItem,
@@ -47,7 +47,9 @@ import {
 } from "tldraw";
 import "tldraw/tldraw.css";
 import { buildWhiteboardPrompt, exportSelection } from "@/lib/whiteboard-snapshot";
-import { attachmentAdapter, uploadAttachment } from "@/lib/attachments";
+import { ImagePreview } from "@/components/assistant-ui/elements/image-preview";
+import { useObjectUrl } from "@/hooks/use-object-url";
+import { attachmentAdapter, fileProblem, uploadAttachment } from "@/lib/attachments";
 import { useDailyLimitReached } from "@/lib/chat-limits";
 
 const LICENSE_KEY = import.meta.env.VITE_TLDRAW_LICENSE_KEY;
@@ -200,8 +202,9 @@ const COMPONENTS: TLComponents = {
 
 const BOARD_OPTIONS = { maxFontsToLoadBeforeRender: 0 };
 
-export default function WhiteboardPanel({ threadId, persistenceKey, open = true }: { threadId: string; persistenceKey: string; open?: boolean }) {
+export default function WhiteboardPanel({ threadId, persistenceKey, open = true, children }: { children?: ReactNode; threadId: string; persistenceKey: string; open?: boolean }) {
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [asked, setAsked] = useState(false);
   const [hasLegacyBoard, setHasLegacyBoard] = useState(false);
   const [legacyOpen, setLegacyOpen] = useState(false);
 
@@ -249,12 +252,33 @@ export default function WhiteboardPanel({ threadId, persistenceKey, open = true 
           }}
         />
       </div>
-      {open && editor && !legacyOpen && <AskBar editor={editor} threadId={threadId} />}
+      {open && editor && !legacyOpen && (
+        <AskBar editor={editor} threadId={threadId} asked={asked} onSent={() => setAsked(true)}>
+          {children}
+        </AskBar>
+      )}
     </div>
   );
 }
 
-function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
+function DraftFile({ file }: { file: File }) {
+  const url = useObjectUrl(file.type === "application/pdf" ? file : undefined);
+  if (file.type !== "application/pdf") return <ImagePreview compact file={file} name={file.name} />;
+  return <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Preview ${file.name}`}>
+    <FileTextIcon size={24} /><span className="truncate max-w-full">{file.name}</span>
+  </a>;
+}
+
+function AskBar({ editor, threadId, asked, onSent, children }: {
+  editor: Editor;
+  threadId: string;
+  asked: boolean;
+  onSent: () => void;
+  children?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
   const aui = useAui();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   // Asking about the board sends a message, so it follows the daily limit like Send.
@@ -267,7 +291,17 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const hasSelection = selectedIds.length > 0;
-  const disabled = !hasSelection || isRunning || sending || dailyLimited;
+  const addFiles = (incoming: File[]) => {
+    if (sending) return;
+    const problem = incoming.map(fileProblem).find(Boolean);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    setFiles(current => [...current, ...incoming]);
+  };
+  const disabled = (!hasSelection && !prompt.trim() && !files.length) || isRunning || sending || dailyLimited;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -276,53 +310,96 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
     controller.current = abort;
     setSending(true);
     setError(null);
+    const uploaded: Awaited<ReturnType<typeof uploadAttachment>>[] = [];
     try {
-      const { file, texts } = await exportSelection(editor, selectedIds);
-      abort.signal.throwIfAborted();
-      const attachment = await uploadAttachment(file, abort.signal);
-      if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) {
-        void attachmentAdapter.remove(attachment).catch(() => {});
-        return;
+      const selection = hasSelection ? await exportSelection(editor, selectedIds) : null;
+      const pending = selection ? [...files, selection.file] : files;
+      for (const file of pending) {
+        abort.signal.throwIfAborted();
+        uploaded.push(await uploadAttachment(file, abort.signal));
       }
+      if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) return;
+      const text = selection ? buildWhiteboardPrompt(prompt, selection.texts) : prompt.trim();
       aui.thread.append({
-        content: [{ type: "text", text: buildWhiteboardPrompt(prompt, texts) }],
-        attachments: [attachment],
+        content: text ? [{ type: "text", text }] : [],
+        attachments: [...uploaded],
       });
+      uploaded.length = 0;
+      if (selection) editor.selectNone();
       setPrompt("");
+      setFiles([]);
+      setExpanded(true);
+      onSent();
     } catch (cause) {
       if (!abort.signal.aborted) setError(cause instanceof Error && cause.message === "The selection is too large to send. Select a smaller area."
         ? cause.message : "Check your connection and try again.");
     } finally {
+      for (const item of uploaded) void attachmentAdapter.remove(item).catch(() => {});
       if (!abort.signal.aborted) setSending(false);
     }
   };
 
   return (
-    <form className="whiteboard-ask" onSubmit={submit}>
-      <input
-        className="whiteboard-ask-input"
-        value={prompt}
-        onChange={(event) => setPrompt(event.target.value)}
-        placeholder={
-          hasSelection
-            ? "Ask the tutor about the selection…"
-            : "Select shapes first"
-        }
-        aria-label="Question about the selected whiteboard area"
-      />
-      <button
-        type="submit"
-        className="whiteboard-ask-send"
-        disabled={disabled}
-        aria-label="Send selection to tutor"
-      >
-        <SendIcon className="size-4" aria-hidden="true" />
-        <span>{sending ? "Sending…" : "Ask tutor"}</span>
-      </button>
-      {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
-      {error && (
-        <ErrorState className="whiteboard-ask-error" title="Could not send selection." detail={error} />
-      )}
-    </form>
+    <div className="whiteboard-dock">
+      {expanded && <section aria-label="Chat">{children}</section>}
+      <form className="whiteboard-ask" onSubmit={submit}>
+        {files.length > 0 && <div className="board-files">
+          {files.map((file, index) => <div className="board-file" key={index}>
+            <DraftFile file={file} />
+            <button type="button" disabled={sending} aria-label={`Remove ${file.name}`} onClick={() => {
+              setFiles(current => current.filter((_, i) => i !== index));
+              setError(null);
+            }}><XIcon size={16} /></button>
+          </div>)}
+        </div>}
+        <input hidden type="file" multiple ref={picker} accept={attachmentAdapter.accept} onChange={event => {
+          addFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }} />
+        <button type="button" className="board-chat-toggle" disabled={sending} aria-label="Attach a PDF or image" onClick={() => picker.current?.click()}>
+          <PaperclipIcon size={20} />
+        </button>
+        {hasSelection && <ScanIcon size={20} aria-hidden="true" />}
+        <textarea
+          className="whiteboard-ask-input"
+          rows={1}
+          readOnly={sending}
+          onPaste={event => {
+            if (!event.clipboardData.files.length) return;
+            event.preventDefault();
+            addFiles(Array.from(event.clipboardData.files));
+          }}
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          placeholder={hasSelection ? "Ask about this selection…" : "Ask about the whiteboard…"}
+          aria-label={hasSelection ? "Question about the selected whiteboard area" : "Ask about the whiteboard"}
+        />
+        {asked && (
+          <button type="button" aria-label={expanded ? "Hide chat" : "Show chat"} aria-expanded={expanded} className="board-chat-toggle" onClick={() => setExpanded(!expanded)}>
+            {expanded ? <ChevronDownIcon size={20} /> : <MessageCircleIcon size={19} />}
+          </button>
+        )}
+        {isRunning ? <button type="button" className="whiteboard-ask-send" aria-label="Stop response" onClick={() => aui.thread.cancelRun()}>
+          <SquareIcon size={16} fill="currentColor" />
+        </button> : <button
+          type="submit"
+          className="whiteboard-ask-send"
+          disabled={disabled}
+          aria-label={hasSelection ? "Send selection to tutor" : "Send question"}
+        >
+          <ArrowUpIcon size={21} aria-hidden="true" />
+        </button>}
+        {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
+        {error && (
+          <ErrorState className="whiteboard-ask-error" title="Could not send." detail={error} />
+        )}
+      </form>
+    </div>
   );
 }

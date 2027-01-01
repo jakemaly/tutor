@@ -2,11 +2,8 @@ import { PlusIcon } from "lucide-react";
 import {
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   AuiConfig,
@@ -42,22 +39,10 @@ import { backendToolToolkit } from "@/components/assistant-ui/backend-tool-toolk
 const loadWhiteboard = () => import("@/components/whiteboard/whiteboard-panel");
 type BoardPanel = Awaited<ReturnType<typeof loadWhiteboard>>["default"];
 
-type SplitAxis = "landscape" | "portrait";
-
-const DEFAULT_CHAT_SIZES: Record<SplitAxis, number> = { landscape: 28, portrait: 30 };
-const MIN_CHAT_SIZE = 20;
-const MAX_CHAT_SIZE = 45;
-
 export default function App() {
   const appError = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
-  const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
-  const [isPortrait, setIsPortrait] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
-  );
-  const workspaceRef = useRef<HTMLDivElement>(null);
-  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -108,64 +93,12 @@ export default function App() {
     },
   });
 
-  useEffect(() => {
-    const orientation = window.matchMedia("(orientation: portrait)");
-    const updateOrientation = () => setIsPortrait(orientation.matches);
-    orientation.addEventListener("change", updateOrientation);
-    return () => orientation.removeEventListener("change", updateOrientation);
-  }, []);
-
   const listFailed = useSyncExternalStore(
     runtime.threads.subscribe,
     () => Boolean(runtime.threads.getState().loadError),
   );
   // Another action can replace the saved-chats error while the list is still missing.
   const error = appError ?? (listFailed ? "list" : null);
-
-  const selectWorkspace = (open: boolean) => {
-    if (open && !whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
-    setWhiteboardOpen(open);
-  };
-
-  const resizeChat = (axis: SplitAxis, size: number) => {
-    setChatSizes((current) => ({
-      ...current,
-      [axis]: Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, size)),
-    }));
-  };
-
-  const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    dividerDrag.current = {
-      pointerId: event.pointerId,
-      axis: isPortrait ? "portrait" : "landscape",
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-
-  const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dividerDrag.current;
-    const bounds = workspaceRef.current?.getBoundingClientRect();
-    if (!drag || drag.pointerId !== event.pointerId || !bounds) return;
-
-    const total = drag.axis === "portrait" ? bounds.height : bounds.width;
-    if (!total) return;
-    const size =
-      drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
-    resizeChat(drag.axis, (size / total) * 100);
-  };
-
-  const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dividerDrag.current?.pointerId === event.pointerId) dividerDrag.current = null;
-  };
-
-  const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const axis: SplitAxis = isPortrait ? "portrait" : "landscape";
-    const growsChat = isPortrait ? event.key === "ArrowUp" : event.key === "ArrowLeft";
-    const shrinksChat = isPortrait ? event.key === "ArrowDown" : event.key === "ArrowRight";
-    if (!growsChat && !shrinksChat) return;
-    event.preventDefault();
-    resizeChat(axis, chatSizes[axis] + (growsChat ? 2 : -2));
-  };
 
   const startNewChat = () => {
     clearAppError("new-chat");
@@ -178,7 +111,7 @@ export default function App() {
         <SidebarProvider defaultOpen={false} className="app-shell">
           <ThreadListSidebar />
           <SidebarInset className="app-main">
-            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={selectWorkspace} />
+            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onSelectWorkspace={setWhiteboardOpen} />
             {error && (
               <ErrorState
                 className="app-error"
@@ -196,40 +129,9 @@ export default function App() {
                 }}
               />
             )}
-            <div
-              ref={workspaceRef}
-              className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
-            >
+            <div className="workspace">
               <WhiteboardHost open={whiteboardOpen} />
-              {whiteboardOpen && (
-                <div
-                  className="workspace-divider"
-                  role="separator"
-                  aria-label={isPortrait ? "Resize chat pane height" : "Resize chat pane width"}
-                  aria-orientation={isPortrait ? "horizontal" : "vertical"}
-                  aria-valuemin={MIN_CHAT_SIZE}
-                  aria-valuemax={MAX_CHAT_SIZE}
-                  aria-valuenow={Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}
-                  aria-valuetext={`${Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}% chat pane`}
-                  tabIndex={0}
-                  onPointerDown={onDividerPointerDown}
-                  onPointerMove={onDividerPointerMove}
-                  onPointerUp={onDividerPointerUp}
-                  onPointerCancel={onDividerPointerUp}
-                  onKeyDown={onDividerKeyDown}
-                />
-              )}
-              <section
-                className="chat-panel"
-                aria-label="Chat"
-                style={
-                  whiteboardOpen
-                    ? { flex: `0 0 ${chatSizes[isPortrait ? "portrait" : "landscape"]}%` }
-                    : undefined
-                }
-              >
-                <Thread />
-              </section>
+              {!whiteboardOpen && <section className="chat-panel" aria-label="Chat"><Thread /></section>}
             </div>
           </SidebarInset>
         </SidebarProvider>
@@ -303,7 +205,9 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
     <ErrorBoundary fallback={boardCrashed}>
-      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
+      <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`}>
+        <Thread board />
+      </board.Panel>
     </ErrorBoundary>
   </div>;
 }

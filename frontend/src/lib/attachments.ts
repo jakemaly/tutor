@@ -10,15 +10,15 @@ import { ensureGuest } from "./saved-threads";
 type UploadAttachment = PendingAttachment & { sourceId?: string };
 
 export const MAX_FILE_SIZE = 4 * 1024 * 1024;
-const ACCEPTED_TYPES = new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-]);
+const ACCEPTED_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
 const activeUploads = new Map<string, XMLHttpRequest>();
 
 class UploadError extends Error {}
+
+export function fileProblem(file: File): string | undefined {
+  if (!ACCEPTED_TYPES.includes(file.type)) return "Choose a PDF, JPEG, PNG, or WebP file.";
+  if (file.size > MAX_FILE_SIZE) return "Attachments must be 4 MiB or smaller.";
+}
 
 async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncGenerator<number> {
   await ensureGuest();
@@ -85,7 +85,7 @@ async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncG
 }
 
 export const attachmentAdapter = {
-  accept: "application/pdf,image/jpeg,image/png,image/webp",
+  accept: ACCEPTED_TYPES.join(","),
 
   async *add({ file }) {
     const id = crypto.randomUUID();
@@ -99,26 +99,9 @@ export const attachmentAdapter = {
       status: { type: "running", reason: "uploading", progress: 0 },
     };
 
-    if (!ACCEPTED_TYPES.has(file.type)) {
-      yield {
-        ...base,
-        status: {
-          type: "incomplete",
-          reason: "error",
-          message: "Choose a PDF, JPEG, PNG, or WebP file.",
-        },
-      };
-      return;
-    }
-    if (file.size > MAX_FILE_SIZE) {
-      yield {
-        ...base,
-        status: {
-          type: "incomplete",
-          reason: "error",
-          message: "Attachments must be 4 MiB or smaller.",
-        },
-      };
+    const problem = fileProblem(file);
+    if (problem) {
+      yield { ...base, status: { type: "incomplete", reason: "error", message: problem } };
       return;
     }
 
