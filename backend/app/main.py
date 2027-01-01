@@ -774,11 +774,30 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, str | bool]:
-        """Report service readiness without returning model URLs, names, or credentials."""
         return {
             "status": "ok",
             "model_configured": app_settings.model_configured or model is not None,
         }
+
+    @app.get("/api/ready")
+    async def ready() -> Response:
+        configured = app_settings.model_configured or model is not None
+        if os.environ.get("VERCEL"):
+            configured = bool(
+                configured
+                and app_settings.llm_model == "socratic-tutor"
+                and app_settings.llm_api_key
+                and app_settings.llm_api_key.get_secret_value().strip()
+                and app_settings.llm_base_url.startswith(("http://", "https://"))
+                and app_settings.database_url
+                and guest_secret
+                and len(guest_secret) >= 32
+            )
+        return JSONResponse(
+            {"ready": configured},
+            status_code=200 if configured else 503,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/artifacts/{artifact_id}")
     async def artifact(artifact_id: str, inline: bool = False) -> Response:

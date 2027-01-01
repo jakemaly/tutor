@@ -6,7 +6,7 @@ const frontend = "http://127.0.0.1:4173";
 
 export default defineConfig({
   testDir: "./tests/smoke",
-  use: { baseURL: frontend, video: "on" },
+  use: { baseURL: frontend, video: "retain-on-failure" },
   webServer: [
     {
       command: "node tests/smoke/model-stub.mjs",
@@ -19,7 +19,7 @@ export default defineConfig({
         LLM_MODEL: "tutor-smoke",
         LLM_API_KEY: "local-fixture-key",
       },
-      url: backend + "/api/health",
+      url: backend + "/api/ready",
     },
     {
       command: "npm exec --workspace frontend -- vite preview --host 127.0.0.1 --port 4173 --strictPort",
