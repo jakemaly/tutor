@@ -65,7 +65,7 @@ it("shows an upload failure and allows retrying the selection", async () => {
   render(<WhiteboardPanel threadId="thread-1" persistenceKey="board-1" />);
   const form = (await screen.findByRole("button", { name: "Send selection to tutor" })).closest("form")!;
   fireEvent.submit(form);
-  expect((await screen.findByRole("alert")).textContent).toBe("Upload failed. Check your connection.");
+  expect((await screen.findByRole("alert")).textContent).toContain("Check your connection and try again.");
   expect((screen.getByRole("button", { name: "Send selection to tutor" }) as HTMLButtonElement).disabled).toBe(false);
   expect(mocks.append).not.toHaveBeenCalled();
 });

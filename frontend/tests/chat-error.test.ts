@@ -39,19 +39,21 @@ describe("chat error popup text", () => {
     expect(display.detail).toContain("Retry");
   });
 
-  it("keeps the generic title for stream errors and unknown failures", () => {
-    expect(describeChatError("The reply took too long and was stopped.")).toEqual({
-      title: "Something went wrong",
-      detail: "The reply took too long and was stopped.",
-    });
-    expect(describeChatError(undefined).title).toBe("Something went wrong");
-    expect(describeChatError(rejected(503, { detail: "Chat is unavailable." }))).toEqual({
-      title: "Something went wrong",
-      detail: "Chat is unavailable.",
-    });
+  it("never displays untrusted errors or response details", () => {
+    for (const error of ["provider secret", rejected(503, { detail: "provider secret" }), rejected(429, { reason: "daily_limit", detail: "provider secret" })]) {
+      expect(JSON.stringify(describeChatError(error))).not.toContain("provider secret");
+    }
+  });
+
+  it("provides actions for timeouts and invalid requests", () => {
+    expect(describeChatError(rejected(504, {})).detail).toContain("shorter");
+    expect(describeChatError(rejected(413, {})).detail).toContain("attachment");
+    expect(describeChatError(rejected(422, {})).detail).toContain("attachments");
   });
 });
 
-it("keeps status-specific guidance when a proxy returns a null body", () => {
+it("keeps status-specific guidance when a proxy returns HTML or an empty body", () => {
+  expect(describeChatError("Status 413: <html>proxy</html>").detail).toContain("attachment");
+  expect(describeChatError("Status 504: ").detail).toContain("shorter");
   expect(describeChatError("Status 401: null").detail).toContain("Retry");
 });

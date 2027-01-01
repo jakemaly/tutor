@@ -18,6 +18,8 @@ const ACCEPTED_TYPES = new Set([
 ]);
 const activeUploads = new Map<string, XMLHttpRequest>();
 
+class UploadError extends Error {}
+
 async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncGenerator<number> {
   await ensureGuest();
   signal?.throwIfAborted();
@@ -44,27 +46,25 @@ async function* uploadFile(file: File, id: string, signal?: AbortSignal): AsyncG
     if (request.status >= 200 && request.status < 300) {
       progress = 100;
     } else {
-      let message = "Upload failed. Please try again.";
-      try {
-        const body: unknown = JSON.parse(request.responseText);
-        if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string" && body.detail.trim()) message = body.detail;
-      } catch {
-        // Keep the generic message when the server does not return JSON.
-      }
-      failure = new Error(message);
+      const message = request.status === 413
+        ? "Attachments must be 4 MiB or smaller."
+        : request.status === 415 || request.status === 422
+          ? "Choose a valid PDF, JPEG, PNG, or WebP file."
+          : "Remove the file and try again.";
+      failure = new UploadError(message);
     }
     finished = true;
     notify();
   };
   request.onerror = () => {
     activeUploads.delete(id);
-    failure = new Error("Upload failed. Check your connection.");
+    failure = new UploadError("Check your connection and try again.");
     finished = true;
     notify();
   };
   request.onabort = () => {
     activeUploads.delete(id);
-    failure = new Error("Upload was cancelled.");
+    failure = new UploadError("Upload was cancelled.");
     finished = true;
     notify();
   };
@@ -137,7 +137,7 @@ export const attachmentAdapter = {
         status: {
           type: "incomplete",
           reason: "error",
-          message: error instanceof Error ? error.message : "Upload failed. Please try again.",
+          message: error instanceof UploadError ? error.message : "Remove the file and try again.",
         },
       };
     }
@@ -184,4 +184,15 @@ export async function uploadAttachment(file: File, signal?: AbortSignal): Promis
     }
     throw error;
   }
+}
+
+export function safeImageSource(src: string | undefined): string | undefined {
+  if (!src) return undefined;
+  if (/^\/api\/attachments\/[a-zA-Z0-9-]+$/.test(src)) return src;
+  if (/^blob:/.test(src)) return src;
+  if (/^https?:\/\//i.test(src) && URL.canParse(src)) {
+    const url = new URL(src);
+    if (!url.username && !url.password) return url.href;
+  }
+  return undefined;
 }

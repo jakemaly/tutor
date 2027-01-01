@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { SafeContentFrame } from "safe-content-frame";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
@@ -132,7 +133,7 @@ const StudyItem: FC<{
           {element.explanation && <p>{element.explanation}</p>}
         </div>
       )}
-      {saveFailed && <p className="study-tool-error" role="alert">Your answer could not be saved. Please try again.</p>}
+      {saveFailed && <ErrorState title="Could not save your answer." detail="Check your connection and try again." />}
     </div>
   );
 };
@@ -154,6 +155,7 @@ const StudyDeck: FC<{ title: string; elements: StudyElement[]; recordInteraction
 const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -167,11 +169,11 @@ const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
       await frame.fullyLoadedPromiseWithTimeout(10_000);
     }).catch(() => { if (!signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [html, title]);
+  }, [html, title, attempt]);
   return <>
     <header className="generated-output-header"><h3>{title}</h3></header>
     <div ref={containerRef} className="html-preview-frame" aria-label={`${title} isolated HTML preview`} />
-    {error && <p className="study-tool-error" role="alert">The preview could not load. Please try again.</p>}
+    {error && <ErrorState title="Could not load the preview." detail="Try again." onRetry={() => setAttempt((current) => current + 1)} />}
   </>;
 };
 
@@ -182,7 +184,7 @@ function generatedTool(render: (args: unknown, result: unknown, record?: RecordI
     const content = !failed && !loading && render(args, result, unstable_recordInteraction);
     return <section className="generated-output">
       {loading ? <p className="study-tool-status" role="status">Preparing…</p> :
-        content || <p className="study-tool-error" role="alert">This content could not be prepared. Please ask again.</p>}
+        content || <ErrorState title="Could not display this content." detail="Ask the tutor to recreate it." />}
     </section>;
   };
 }

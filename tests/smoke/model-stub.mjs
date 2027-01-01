@@ -28,7 +28,10 @@ createServer(async (request, response) => {
 
   const lastMessage = Array.isArray(completion.messages) ? completion.messages.at(-1) : undefined;
   const suggesting = completion.messages?.[0]?.content?.startsWith("You suggest what a learner");
-  if (lastMessage?.role !== "user" || (!suggesting && lastMessage.content !== "How can I visualize one half?")) {
+  const imageQuestion = Array.isArray(lastMessage?.content) &&
+    lastMessage.content.some((part) => part.type === "image_url" && part.image_url?.url?.startsWith("data:image/png;base64,")) &&
+    completion.messages.at(-2)?.content === "Explain this diagram";
+  if (lastMessage?.role !== "user" || (!suggesting && !imageQuestion && lastMessage.content !== "How can I visualize one half?")) {
     response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
       error: { message: "Tutor did not forward the expected smoke-test question." },
     }));

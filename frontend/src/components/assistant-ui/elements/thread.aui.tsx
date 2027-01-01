@@ -9,6 +9,7 @@ import {
 } from "@/components/day-separator";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
+import { ImagePreview } from "./image-preview";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
@@ -44,7 +45,6 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   FileTextIcon,
-  ImageIcon,
   RefreshCwIcon,
   SquareIcon,
   XIcon,
@@ -282,22 +282,26 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
       <div data-slot="aui_composer-shell" className="aui-composer-shell">
         <ComposerPrimitive.Attachments>
           {({ attachment }) => (
-            <AttachmentPrimitive.Root
-              className="flex min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2"
-              key={attachment.id}
-            >
-              {attachment.type === "image" ? (
-                <ImageIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              ) : (
-                <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div key={attachment.id}>
+              <AttachmentPrimitive.Root
+                className="flex min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 py-2"
+              >
+                {attachment.type === "image" ? (
+                  <ImagePreview file={attachment.file} name={attachment.name} compact />
+                ) : (
+                  <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                  <AttachmentPrimitive.Name />
+                </span>
+                <AttachmentPrimitive.Remove aria-label={`Remove ${attachment.name}`}>
+                  <XIcon className="size-4" />
+                </AttachmentPrimitive.Remove>
+              </AttachmentPrimitive.Root>
+              {attachment.status.type === "incomplete" && attachment.status.reason === "error" && (
+                <ErrorState title="Could not upload attachment." detail={attachment.status.message || "Remove the file and try again."} />
               )}
-              <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                <AttachmentPrimitive.Name />
-              </span>
-              <AttachmentPrimitive.Remove aria-label={`Remove ${attachment.name}`}>
-                <XIcon className="size-4" />
-              </AttachmentPrimitive.Remove>
-            </AttachmentPrimitive.Root>
+            </div>
           )}
         </ComposerPrimitive.Attachments>
         <AttachmentAddError />
@@ -317,9 +321,9 @@ const Composer: FC<{ isEmpty: boolean; inputRef: Ref<HTMLTextAreaElement> }> = (
 
 const AttachmentAddError: FC = () => {
   const [error, setError] = useState<string | null>(null);
-  useAuiEvent("composer.attachmentAddError", ({ message }) => setError(message));
+  useAuiEvent("composer.attachmentAddError", () => setError("Choose a PDF, JPEG, PNG, or WebP file up to 4 MiB, then try again."));
   useAuiEvent("composer.attachmentAdd", () => setError(null));
-  return error ? <p className="px-2 text-xs text-destructive" role="alert">{error}</p> : null;
+  return error ? <ErrorState title="Could not add attachment." detail={error} /> : null;
 };
 
 const ComposerLimitNotice: FC = () => {
@@ -601,15 +605,14 @@ const UserMessage: FC = () => {
         <MessageTimestamp align="end" />
         <MessagePrimitive.Attachments>
           {({ attachment }) => (
-            <a
-              href={`/api/attachments/${encodeURIComponent(attachment.id)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 flex max-w-64 items-center gap-2 rounded-lg border bg-background p-2 text-xs hover:bg-muted"
-            >
-              {attachment.type === "image" ? <ImageIcon className="size-4" /> : <FileTextIcon className="size-4" />}
-              <span className="min-w-0 truncate">{attachment.name}</span>
-            </a>
+            attachment.type === "image" ? (
+              <div className="mt-2"><ImagePreview src={`/api/attachments/${encodeURIComponent(attachment.id)}`} name={attachment.name} /></div>
+            ) : (
+              <a href={`/api/attachments/${encodeURIComponent(attachment.id)}`} target="_blank" rel="noreferrer" className="mt-2 flex max-w-64 items-center gap-2 rounded-lg border bg-background p-2 text-xs hover:bg-muted">
+                <FileTextIcon className="size-4" />
+                <span className="min-w-0 truncate">{attachment.name}</span>
+              </a>
+            )
           )}
         </MessagePrimitive.Attachments>
         <div className="aui-user-action-bar-wrapper pointer-events-none absolute inset-s-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 opacity-0 transition-opacity group-focus-within/message-root:pointer-events-auto group-focus-within/message-root:opacity-100 group-hover/message-root:pointer-events-auto group-hover/message-root:opacity-100 peer-empty:hidden rtl:translate-x-full">
