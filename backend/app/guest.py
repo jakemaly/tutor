@@ -110,6 +110,9 @@ def guest_owner(request: Request, response: Response) -> str:
         credential = Credential(token=secrets.token_urlsafe(32), expires_at=None, signed=False)
     if guests.needs_refresh(credential):
         if legacy is not None:
+            # File and error responses drop the new cookie, which would waste the one claim.
+            if request.url.path != "/api/session":
+                raise HTTPException(status_code=401, detail=SESSION_REQUIRED_MESSAGE)
             try:
                 claim = request.app.state.threads.claim_legacy(legacy.owner)
                 if claim == "expired":
