@@ -22,7 +22,6 @@ def create_chat_model(settings: Settings) -> BaseChatModel:
         model=settings.llm_model,
         base_url=settings.llm_base_url,
         api_key=api_key or "no-api-key",
-        max_retries=0,
         # Ask for counts on the final stream chunk when tracing is configured.
         use_responses_api=False,
         stream_usage=bool(settings.langfuse_public_key and settings.langfuse_secret_key),
