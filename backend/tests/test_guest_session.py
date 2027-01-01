@@ -3,6 +3,7 @@
 import secrets
 import time
 from hashlib import sha256
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from test_admission import RecordingModel
@@ -168,7 +169,7 @@ def test_saved_chats_and_files_stay_open_during_either_limit() -> None:
     open_app(client)
     thread = save_thread(client, "draft")
     file_path = "/api/attachments/6f1b8c47-3a8e-4c41-9b0b-3c1f1f2a7e10"
-    png = b"\x89PNG\r\n\x1a\nfixture"
+    png = (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
     headers = {"content-type": "image/png", "x-file-name": "diagram.png"}
     assert client.put(file_path, content=png, headers=headers).status_code == 200
 

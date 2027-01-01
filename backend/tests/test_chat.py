@@ -377,7 +377,7 @@ def test_uploads_serves_and_removes_validated_image_source() -> None:
     """An uploaded source is addressable by ID and removal invalidates its link."""
     client = guest_client(create_app(settings=configured_settings()))
     source_id = str(uuid4())
-    png = b"\x89PNG\r\n\x1a\n" + b"image data"
+    png = (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
 
     upload = client.put(
         f"/api/attachments/{source_id}",
@@ -405,7 +405,7 @@ def test_attachment_is_available_to_apps_using_the_same_store() -> None:
     settings = configured_settings(guest_session_secret="a" * 32)
     first = guest_client(create_app(settings=settings, attachment_store=store))
     source_id = str(uuid4())
-    png = b"\x89PNG\r\n\x1a\nimage data"
+    png = (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
     assert (
         first.put(
             f"/api/attachments/{source_id}",
@@ -427,7 +427,7 @@ def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
     client = guest_client(create_app(settings=configured_settings(guest_session_secret="a" * 32)))
     response = client.put(
         f"/api/attachments/{uuid4()}",
-        content=b"\x89PNG\r\n\x1a\nimage data",
+        content=(Path(__file__).parent / "fixtures/tiny.png").read_bytes(),
         headers={"content-type": "image/png", "x-file-name": "image.png"},
     )
     assert response.status_code == 503
@@ -435,9 +435,9 @@ def test_vercel_rejects_uploads_without_shared_storage(monkeypatch) -> None:
 
 
 def test_upload_rejects_when_aggregate_attachment_storage_is_full() -> None:
-    store = MemoryAttachments(max_bytes=20)
+    png = (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
+    store = MemoryAttachments(max_bytes=len(png) + 1)
     client = guest_client(create_app(settings=configured_settings(), attachment_store=store))
-    png = b"\x89PNG\r\n\x1a\n" + b"image data"
     headers = {"content-type": "image/png", "x-file-name": "image.png"}
     first = client.put(f"/api/attachments/{uuid4()}", content=png, headers=headers)
     second = client.put(f"/api/attachments/{uuid4()}", content=png, headers=headers)
@@ -466,7 +466,7 @@ def test_chat_resolves_uploaded_image_and_validates_citation_pages() -> None:
         responses=["I can see the image [[cite:S1:1]]. Invalid [[cite:S2:1]] and [[cite:S1:2]]."]
     )
     client = guest_client(create_app(settings=configured_settings(), model=model))
-    png = b"\x89PNG\r\n\x1a\n" + b"image data"
+    png = (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
     source = client.put(
         f"/api/attachments/{source_id}",
         content=png,

@@ -22,6 +22,21 @@ def test_pdf_rejects_large_decompressed_content():
         create_source(str(uuid4()), "large.pdf", "application/pdf", output.getvalue())
 
 
+def test_pdf_page_limit_remains_100():
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=100, height=100)
+    output = io.BytesIO()
+    writer.write(output)
+    with pytest.raises(ValueError, match="100 pages"):
+        create_source(str(uuid4()), "document.pdf", "application/pdf", output.getvalue())
+
+
+def test_attachment_byte_limit_remains_4_mib():
+    with pytest.raises(ValueError, match="4 MiB"):
+        create_source(str(uuid4()), "photo.jpg", "image/jpeg", b"x" * (4 * 1024 * 1024 + 1))
+
+
 def slow_pdf(pages, form_calls):
     writer = PdfWriter()
     font = DictionaryObject(

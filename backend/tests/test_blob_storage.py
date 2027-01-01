@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from azure.core.exceptions import ResourceNotFoundError
+from PIL import Image
 from pypdf import PdfWriter
 
 from app import documents
@@ -57,3 +58,13 @@ def test_blob_attachments_are_owner_scoped_and_parse_each_pdf_once():
     store.delete("owner", source_id)
     store.delete("owner", source_id)
     assert store.get("owner", source_id) is None
+
+
+def test_images_saved_under_older_limits_still_open():
+    output = BytesIO()
+    Image.new("RGB", (5000, 5000)).save(output, format="PNG")
+    source_id = str(uuid4())
+    source = documents.UploadedSource(source_id, "old.png", "image/png", output.getvalue(), ("",))
+    store = BlobAttachments(FakeContainer())
+    store.put("owner", source)
+    assert store.get("owner", source_id) == source

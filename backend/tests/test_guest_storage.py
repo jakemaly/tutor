@@ -1,3 +1,4 @@
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -38,12 +39,12 @@ def test_private_attachment_only_opens_for_uploading_browser():
     assert (
         guest.put(
             path,
-            content=b"\x89PNG\r\n\x1a\nfixture",
+            content=(Path(__file__).parent / "fixtures/tiny.png").read_bytes(),
             headers={"content-type": "image/png", "x-file-name": "diagram.png"},
         ).status_code
         == 200
     )
-    assert guest.get(path).content == b"\x89PNG\r\n\x1a\nfixture"
+    assert guest.get(path).content == (Path(__file__).parent / "fixtures/tiny.png").read_bytes()
     stranger = TestClient(app)
     assert stranger.get(path).status_code == 404
     assert stranger.delete(path).status_code == 204
@@ -68,7 +69,7 @@ def test_deleting_one_of_two_threads_preserves_shared_attachment():
     assert (
         guest.put(
             path,
-            content=b"\x89PNG\r\n\x1a\nfixture",
+            content=(Path(__file__).parent / "fixtures/tiny.png").read_bytes(),
             headers={"content-type": "image/png", "x-file-name": "diagram.png"},
         ).status_code
         == 200

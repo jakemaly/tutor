@@ -8,13 +8,19 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from uuid import UUID
 
+from PIL import Image, ImageOps
 from pypdf import PdfReader, apply_configuration
 
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_PDF_PAGES = 100
 MAX_PDF_CHARACTERS = 200_000
 MAX_PDF_SECONDS = 15
-ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
+MAX_IMAGE_DIMENSION = 10_000
+MAX_IMAGE_PIXELS = 20_000_000
+MAX_JPEG_PIXELS = 64_000_000
+# A normal progressive JPEG has about 10 scans. Thousands fit in a small file and decode slowly.
+MAX_JPEG_SCANS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,14 +102,42 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
         if not data.startswith(b"%PDF-"):
             raise ValueError("The file does not appear to be a valid PDF.")
         pages = _pdf_pages(data)
-    elif media_type in ALLOWED_IMAGE_TYPES:
-        valid_signature = (
-            (media_type == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
-            or (media_type == "image/jpeg" and data.startswith(b"\xff\xd8\xff"))
-            or (media_type == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP")
-        )
-        if not valid_signature:
-            raise ValueError("The file contents do not match the selected image type.")
+    elif media_type in IMAGE_FORMATS:
+        if media_type == "image/jpeg" and data.count(b"\xff\xda") > MAX_JPEG_SCANS:
+            raise ValueError("Save the image again as a standard JPEG.")
+        try:
+            with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
+                width, height = image.size
+                if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                    raise ValueError(
+                        "Resize the image so each dimension is 10,000 pixels or smaller."
+                    )
+                if width * height > (
+                    MAX_JPEG_PIXELS if media_type == "image/jpeg" else MAX_IMAGE_PIXELS
+                ):
+                    raise ValueError(
+                        "Image resolution is too large. Resize it or save it as a smaller JPEG."
+                    )
+                # Pillow reports a JPEG with an embedded preview or gain map as animated.
+                if media_type != "image/jpeg" and getattr(image, "is_animated", False):
+                    raise ValueError("Animated images are not supported. Upload a still image.")
+                image.verify()
+            with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
+                if image.width * image.height > MAX_IMAGE_PIXELS:
+                    image.draft("RGB", (image.width // 2, image.height // 2))
+                    image.load()
+                    normalized = ImageOps.exif_transpose(image).convert("RGB")
+                    output = io.BytesIO()
+                    normalized.save(output, format="JPEG", quality=85)
+                    data = output.getvalue()
+                    if len(data) > MAX_ATTACHMENT_BYTES:
+                        raise ValueError("Resize or compress the image to 4 MiB or smaller.")
+                else:
+                    image.load()
+        except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+            raise ValueError(
+                "The file contents do not match the selected image type or are invalid."
+            ) from error
         pages = ("",)
     else:
         raise ValueError("Only PDF, JPEG, PNG, and WebP files are supported.")
