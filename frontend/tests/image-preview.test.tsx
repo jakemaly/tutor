@@ -20,8 +20,9 @@ it("shows an unavailable state when loading fails", () => {
   expect(screen.getByText("Image unavailable: diagram.png")).toBeTruthy();
 });
 
-it("supports HTTPS images without credentials and rejects unsafe URLs", () => {
+it("supports web images without credentials and rejects unsafe URLs", () => {
   expect(safeImageSource("https://example.com/diagram.png")).toBe("https://example.com/diagram.png");
+  expect(safeImageSource("http://example.com/diagram.png")).toBe("http://example.com/diagram.png");
   expect(safeImageSource("https://user:pass@example.com/diagram.png")).toBeUndefined();
   expect(safeImageSource("https://")).toBeUndefined();
   expect(safeImageSource("//example.com/image.png")).toBeUndefined();
