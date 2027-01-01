@@ -81,3 +81,17 @@ def test_truncated_phone_jpeg_is_rejected():
     data = image_bytes("JPEG", (6000, 4000))
     with pytest.raises(ValueError, match="invalid"):
         create_source(str(uuid4()), "photo.jpg", "image/jpeg", data[: len(data) // 2])
+
+
+def test_jpeg_with_an_embedded_second_picture_is_accepted():
+    data = image_bytes("MPO", (4000, 3000), animated=True)
+    assert create_source(str(uuid4()), "phone.jpg", "image/jpeg", data).data == data
+
+
+def test_jpeg_with_excessive_scans_is_rejected_before_decoding():
+    output = io.BytesIO()
+    Image.new("RGB", (100, 100), "red").save(output, format="JPEG", progressive=True)
+    data = output.getvalue()
+    scan = data[data.rindex(b"\xff\xda") : -2]
+    with pytest.raises(ValueError, match="standard JPEG"):
+        create_source(str(uuid4()), "scans.jpg", "image/jpeg", data[:-2] + scan * 100 + data[-2:])
