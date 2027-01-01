@@ -17,6 +17,8 @@ IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 MAX_IMAGE_DIMENSION = 10_000
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_JPEG_PIXELS = 64_000_000
+# A normal progressive JPEG has about 10 scans. Thousands fit in a small file and decode slowly.
+MAX_JPEG_SCANS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +93,8 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
             raise ValueError("The file does not appear to be a valid PDF.")
         pages = _pdf_pages(data)
     elif media_type in IMAGE_FORMATS:
+        if media_type == "image/jpeg" and data.count(b"\xff\xda") > MAX_JPEG_SCANS:
+            raise ValueError("Save the image again as a standard JPEG.")
         try:
             with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
                 width, height = image.size
@@ -104,7 +108,8 @@ def create_source(source_id: str, filename: str, media_type: str, data: bytes) -
                     raise ValueError(
                         "Image resolution is too large. Resize it or save it as a smaller JPEG."
                     )
-                if getattr(image, "is_animated", False):
+                # Pillow reports a JPEG with an embedded preview or gain map as animated.
+                if media_type != "image/jpeg" and getattr(image, "is_animated", False):
                     raise ValueError("Animated images are not supported. Upload a still image.")
                 image.verify()
             with Image.open(io.BytesIO(data), formats=[IMAGE_FORMATS[media_type]]) as image:
