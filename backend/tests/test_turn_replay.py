@@ -1,8 +1,11 @@
 import asyncio
+import json
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
 from test_admission import RecordingModel
 
 from app.admission import MemoryAdmissions
@@ -81,6 +84,58 @@ def test_failed_turn_can_retry():
     assert saved_reply(client, payload)["content"][0]["text"] == "partial"
     assert client.post("/api/chat", json=payload).status_code == 200
     assert model._calls == 2
+
+
+def test_stop_during_a_write_frees_the_slot_and_the_turn():
+    class StallingModel(RecordingModel):
+        async def _astream(self, messages, **kwargs):
+            for word in "Let us work it out step by step".split():
+                yield ChatGenerationChunk(message=AIMessageChunk(content=word + " "))
+            await asyncio.sleep(3600)
+
+    app = create_app(settings(), model=StallingModel(responses=["unused"]))
+    client, payload = start(app)
+    cookie = f"tutor_guest={client.cookies['tutor_guest']}"
+
+    async def stop():
+        gone = asyncio.Event()
+        sent = []
+
+        async def receive():
+            if not sent:
+                sent.append(True)
+                return {"type": "http.request", "body": json.dumps(payload).encode()}
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message.get("body"):
+                gone.set()
+                await asyncio.sleep(0.05)
+
+        headers = [(b"content-type", b"application/json"), (b"cookie", cookie.encode())]
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/chat",
+            "raw_path": b"/api/chat",
+            "query_string": b"",
+            "root_path": "",
+            "headers": headers,
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        await asyncio.sleep(0.2)
+        (admission,) = app.state.admissions.rows.values()
+        (thread,) = app.state.threads.rows.values()
+        (turn,) = thread["turns"].values()
+        return admission["status"], turn["status"]
+
+    assert asyncio.run(stop()) == ("finished", "interrupted")
 
 
 def test_stalled_suggestions_do_not_lose_the_reply(monkeypatch):

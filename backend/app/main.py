@@ -19,6 +19,7 @@ from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, uuid4
 
 # These libraries adapt the browser stream, define HTTP routes, and represent model messages.
+from anyio import CancelScope
 from anyio.to_thread import run_sync
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
@@ -762,6 +763,17 @@ async def _add_suggestions(
     tool.set_response({"shown": True})
 
 
+class ChatResponse(DataStreamResponse):
+    """Close the stream on disconnect, so Stop ends the model call and frees the guest's slot."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
@@ -1193,7 +1205,7 @@ def create_app(
                         )
 
         run_stream = create_run(run)
-        response = DataStreamResponse(run_stream, heartbeat=True)
+        response = ChatResponse(run_stream, heartbeat=True)
         encoded_stream = response.body_iterator
 
         async def body():
@@ -1202,7 +1214,7 @@ def create_app(
             chunks = []
             size = 0
             try:
-                async with aclosing(run_stream), aclosing(encoded_stream):
+                try:
                     async for chunk in encoded_stream:
                         if durable:
                             chunks.append(chunk)
@@ -1211,6 +1223,10 @@ def create_app(
                                 yield '3:"This reply is too large to save. Please try again."\n'
                                 return
                         yield chunk
+                finally:
+                    with CancelScope(shield=True):
+                        await encoded_stream.aclose()
+                        await run_stream.aclose()
                 if durable and outcome == "completed":
                     stream = "".join(chunks)
                     try:
@@ -1228,7 +1244,8 @@ def create_app(
                         yield '3:"Could not save this reply. Please try again."\n'
             finally:
                 if outcome != "saved":
-                    await end_turn()
+                    with CancelScope(shield=True):
+                        await end_turn()
 
         response.body_iterator = body()
         if tracer or error_client:
