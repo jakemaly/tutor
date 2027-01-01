@@ -19,6 +19,20 @@ class Settings(BaseSettings):
     llm_model: str | None = None  # Provider's model or deployment name.
     llm_api_key: SecretStr | None = None  # Optional when the endpoint needs no auth.
 
+    searxng_url: str = ""  #
+    web_search_max_results: int = 5  #
+    web_tool_timeout_s: float = 10.0
+    web_max_calls_per_answer: int = 3
+
+    database_url: SecretStr | None = None
+    azure_storage_account_url: str | None = None
+    azure_storage_container: str | None = None
+    azure_storage_sas: SecretStr | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str | None = None
+    sentry_dsn: SecretStr | None = None
+
     @property
     def model_configured(self) -> bool:
         """A URL and model are required before the backend can create a client."""

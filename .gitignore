@@ -18,6 +18,14 @@ node_modules/
 frontend/dist/
 /test-results/
 
+# Training runs: checkpoints, adapters, and prepared data stay out of git
+training/outputs/
+outputs/
+
 # Build output
 build/
 dist/
+
+# Browser verification artifacts
+/test-results/
+/playwright-report/

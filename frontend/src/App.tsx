@@ -1,6 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AssistantRuntimeProvider, useAui, useAuiState } from "@assistant-ui/react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { ArrowLeftIcon, PenLineIcon } from "lucide-react";
+import {
+  AssistantRuntimeProvider,
+  useAui,
+  useRemoteThreadListRuntime,
+} from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
+import { attachmentAdapter } from "@/lib/attachments";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import {
   friendlyError,
@@ -9,80 +25,212 @@ import {
   stalledMessageIds,
   type ServerRejection,
 } from "@/lib/chat-errors";
+import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
+import {
+  SavedThreadHistoryAdapter,
+  SavedThreadListAdapter,
+} from "@/lib/saved-threads";
+import {
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+// tldraw is large, so it loads only when the learner opens the whiteboard.
+const WhiteboardPanel = lazy(() => import("@/components/whiteboard/whiteboard-panel"));
+
+type SplitAxis = "landscape" | "portrait";
+
+const DEFAULT_CHAT_SIZES: Record<SplitAxis, number> = { landscape: 28, portrait: 30 };
+const MIN_CHAT_SIZE = 20;
+const MAX_CHAT_SIZE = 45;
 
 export default function App() {
-  // Remounting gives New chat a fresh runtime; saved threads are a later workstream.
-  const [session, setSession] = useState(0);
-
-  return (
-    <main className="app-shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="Tutor home">Tutor</a>
-        <button className="new-chat-button" onClick={() => setSession((value) => value + 1)}>
-          <span aria-hidden="true">＋</span> New chat
-        </button>
-      </header>
-      <ChatSession key={session} />
-    </main>
-  );
-}
-
-function ChatSession() {
   const [error, setError] = useState<string | null>(null);
-  // Remembers why the server rejected the latest request, so onError can explain it clearly.
   const rejection = useRef<ServerRejection | null>(null);
-  const runtime = useDataStreamRuntime({
-    api: "/api/chat",
-    protocol: "data-stream",
-    // Successful responses clear old errors; rejected ones are read so the learner sees why.
-    onResponse: async (response) => {
-      if (response.ok) {
-        rejection.current = null;
-        setError(null);
-        return;
-      }
-      const info: ServerRejection = {
-        status: response.status,
-        requestId: response.headers.get("x-request-id") ?? undefined,
-      };
-      try {
-        const body = await response.clone().json();
-        if (typeof body?.detail === "string") info.detail = body.detail;
-        if (typeof body?.code === "string") info.code = body.code;
-        if (typeof body?.request_id === "string") info.requestId = body.request_id;
-      } catch {
-        // Non-JSON error body (e.g. a proxy page); the status code is still enough.
-      }
-      rejection.current = info;
-    },
-    onError: (cause) => {
-      // Developers get the technical cause in the browser console; learners get the sentence.
-      console.error("[chat] request failed", {
-        status: rejection.current?.status,
-        code: rejection.current?.code,
-        requestId: rejection.current?.requestId,
-        cause: cause instanceof Error ? cause.message : String(cause),
+  const handleStall = useCallback(() => setError(STALLED_MESSAGE), []);
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
+  const [isPortrait, setIsPortrait] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
+  );
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
+  const adapter = useMemo(
+    () =>
+      Object.assign(new SavedThreadListAdapter(), {
+        unstable_useAdapters: useSavedRuntimeAdapters,
+      }),
+    [],
+  );
+  const runtime = useRemoteThreadListRuntime({
+    adapter,
+    runtimeHook: function useTutorRuntime() {
+      const aui = useAui();
+      return useDataStreamRuntime({
+        api: "/api/chat",
+        protocol: "data-stream",
+        body: async () => ({ thread_id: (await aui.threadListItem.initialize()).remoteId }),
+        adapters: { attachments: attachmentAdapter },
+        onResponse: async (response) => {
+          if (response.ok) {
+            rejection.current = null;
+            setError(null);
+            return;
+          }
+          const info: ServerRejection = {
+            status: response.status,
+            requestId: response.headers.get("x-request-id") ?? undefined,
+          };
+          try {
+            const body = await response.clone().json();
+            if (typeof body?.detail === "string") info.detail = body.detail;
+            if (typeof body?.code === "string") info.code = body.code;
+            if (typeof body?.request_id === "string") info.requestId = body.request_id;
+          } catch {
+            // Non-JSON error body; the status code is still enough.
+          }
+          rejection.current = info;
+        },
+        onError: (cause) => {
+          console.error("[chat] request failed", {
+            status: rejection.current?.status,
+            code: rejection.current?.code,
+            requestId: rejection.current?.requestId,
+            cause: cause instanceof Error ? cause.message : String(cause),
+          });
+          setError(friendlyError(cause, rejection.current));
+          rejection.current = null;
+        },
       });
-      setError(friendlyError(cause, rejection.current));
-      rejection.current = null;
     },
   });
 
-  // Shown in the banner when the watchdog ends an answer whose connection silently died.
-  const handleStall = useCallback(() => setError(STALLED_MESSAGE), []);
+  useEffect(() => {
+    const orientation = window.matchMedia("(orientation: portrait)");
+    const updateOrientation = () => setIsPortrait(orientation.matches);
+    orientation.addEventListener("change", updateOrientation);
+    return () => orientation.removeEventListener("change", updateOrientation);
+  }, []);
+
+  const toggleWhiteboard = () => {
+    if (!whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
+    setWhiteboardOpen(!whiteboardOpen);
+  };
+
+  const resizeChat = (axis: SplitAxis, size: number) => {
+    setChatSizes((current) => ({
+      ...current,
+      [axis]: Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, size)),
+    }));
+  };
+
+  const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    dividerDrag.current = {
+      pointerId: event.pointerId,
+      axis: isPortrait ? "portrait" : "landscape",
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dividerDrag.current;
+    const bounds = workspaceRef.current?.getBoundingClientRect();
+    if (!drag || drag.pointerId !== event.pointerId || !bounds) return;
+
+    const total = drag.axis === "portrait" ? bounds.height : bounds.width;
+    if (!total) return;
+    const size =
+      drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
+    resizeChat(drag.axis, (size / total) * 100);
+  };
+
+  const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dividerDrag.current?.pointerId === event.pointerId) dividerDrag.current = null;
+  };
+
+  const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const axis: SplitAxis = isPortrait ? "portrait" : "landscape";
+    const growsChat = isPortrait ? event.key === "ArrowUp" : event.key === "ArrowLeft";
+    const shrinksChat = isPortrait ? event.key === "ArrowDown" : event.key === "ArrowRight";
+    if (!growsChat && !shrinksChat) return;
+    event.preventDefault();
+    resizeChat(axis, chatSizes[axis] + (growsChat ? 2 : -2));
+  };
+
+  const startNewChat = () => {
+    setError(null);
+    void runtime.threads.switchToNewThread().catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    });
+  };
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <StalledStreamWatchdog onStall={handleStall} />
-      <section className="chat-panel" aria-label="Chat">
-        {error && (
-          <div className="error-banner" role="alert">
-            <span>{error}</span>
-            <button className="error-dismiss" onClick={() => setError(null)} aria-label="Dismiss error">×</button>
-          </div>
-        )}
-        <Thread />
-      </section>
+      <TooltipProvider>
+        <SidebarProvider defaultOpen={false} className="app-shell">
+          <ThreadListSidebar />
+          <SidebarInset className="app-main">
+            <ChatControls onNewChat={startNewChat} whiteboardOpen={whiteboardOpen} onToggleWhiteboard={toggleWhiteboard} />
+            {error && (
+              <div className="error-banner" role="alert">
+                <span>{error}</span>
+                <button
+                  className="error-dismiss"
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+            <div
+              ref={workspaceRef}
+              className={`workspace-split${whiteboardOpen ? " has-whiteboard" : ""}`}
+            >
+              {whiteboardOpen && (
+                <Suspense
+                  fallback={<div className="whiteboard-panel whiteboard-loading">Loading whiteboard…</div>}
+                >
+                  <WhiteboardPanel />
+                </Suspense>
+              )}
+              {whiteboardOpen && (
+                <div
+                  className="workspace-divider"
+                  role="separator"
+                  aria-label={isPortrait ? "Resize chat pane height" : "Resize chat pane width"}
+                  aria-orientation={isPortrait ? "horizontal" : "vertical"}
+                  aria-valuemin={MIN_CHAT_SIZE}
+                  aria-valuemax={MAX_CHAT_SIZE}
+                  aria-valuenow={Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}
+                  aria-valuetext={`${Math.round(chatSizes[isPortrait ? "portrait" : "landscape"])}% chat pane`}
+                  tabIndex={0}
+                  onPointerDown={onDividerPointerDown}
+                  onPointerMove={onDividerPointerMove}
+                  onPointerUp={onDividerPointerUp}
+                  onPointerCancel={onDividerPointerUp}
+                  onKeyDown={onDividerKeyDown}
+                />
+              )}
+              <section
+                className="chat-panel"
+                aria-label="Chat"
+                style={
+                  whiteboardOpen
+                    ? { flex: `0 0 ${chatSizes[isPortrait ? "portrait" : "landscape"]}%` }
+                    : undefined
+                }
+              >
+                <Thread />
+              </section>
+            </div>
+          </SidebarInset>
+        </SidebarProvider>
+      </TooltipProvider>
     </AssistantRuntimeProvider>
   );
 }
@@ -108,4 +256,35 @@ function StalledStreamWatchdog({ onStall }: { onStall: () => void }) {
   }, [isRunning, progress, lastMessageId, aui, onStall]);
 
   return null;
+function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNewChat: () => void; whiteboardOpen: boolean; onToggleWhiteboard: () => void }) {
+  const { open, openMobile, isMobile } = useSidebar();
+
+  return (
+    <header className="chat-controls">
+      <SidebarTrigger
+        aria-label="Toggle conversation list"
+        aria-expanded={isMobile ? openMobile : open}
+      />
+      <button className="new-chat-button" type="button" onClick={onToggleWhiteboard} aria-pressed={whiteboardOpen}>
+        {whiteboardOpen ? <ArrowLeftIcon className="inline size-3.5" aria-hidden="true" /> : <PenLineIcon className="inline size-3.5" aria-hidden="true" />}
+        {whiteboardOpen ? " Back to Tutor" : " Whiteboard"}
+      </button>
+      <button className="new-chat-button" type="button" onClick={onNewChat}>
+        <span aria-hidden="true">＋</span> New chat
+      </button>
+    </header>
+  );
+}
+
+function useSavedRuntimeAdapters() {
+  const aui = useAui();
+  const history = useMemo(
+    () => new SavedThreadHistoryAdapter(
+      () => aui.threadListItem.getState().remoteId,
+      async () => (await aui.threadListItem.initialize()).remoteId,
+    ),
+    [aui],
+  );
+
+  return { history };
 }

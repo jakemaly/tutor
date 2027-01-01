@@ -22,15 +22,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: npm ci
-      - run: uv sync --project backend --all-groups --locked
+      - run: uv sync --project backend --all-groups --frozen
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test --workspace frontend
       - run: npm exec -- playwright install --with-deps --only-shell chromium
       - run: npm run test:smoke
 
   release-ready:
-    # A failed prerequisite must produce a failed check on main, rather than a skipped job.
+    # Report failed prerequisite checks even when the production gate could not run.
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: application-checks
     runs-on: ubuntu-latest
