@@ -78,6 +78,8 @@ BACKEND_TOOL_NAMES = {
     "present_html_preview",
 }
 CITATION_PREFIX = "[[cite:"
+# The model server rejects request bodies over 32 MiB.
+MAX_HISTORY_IMAGE_CHARS = 24 * 1024 * 1024
 CITATION_PATTERN = re.compile(r"\[\[cite:([sS][1-9]\d*|[0-9a-fA-F-]{36}):(\d+)\]\]")
 UI_ONLY_TOOLS = BACKEND_TOOL_NAMES | {"web_search", STUDY_DOCUMENT_TOOL, SUGGESTION_TOOL}
 WEB_PATTERN = re.compile(r"\[\[web:([0-9a-f]{8})\]\]")
@@ -249,7 +251,26 @@ def _messages_for_graph(
             raise HTTPException(
                 status_code=422, detail="Only user and assistant messages are supported."
             )
+    _drop_older_images(result)
     return result
+
+
+def _drop_older_images(messages: list[BaseMessage]) -> None:
+    """Keep the newest images so a long chat stays under the model server's body limit."""
+    budget = MAX_HISTORY_IMAGE_CHARS
+    for message in reversed(messages):
+        if not isinstance(message.content, list):
+            continue
+        for index in reversed(range(len(message.content))):
+            part = message.content[index]
+            if part["type"] != "image_url":
+                continue
+            budget -= len(part["image_url"]["url"])
+            if budget < 0:
+                message.content[index] = {
+                    "type": "text",
+                    "text": "(This older image is no longer included. Ask for it again if needed.)",
+                }
 
 
 def _source_ids_from_messages(messages: list[dict[str, Any]]) -> set[str]:
@@ -810,6 +831,7 @@ def create_app(
                 and app_settings.llm_model == "socratic-tutor"
                 and app_settings.llm_api_key
                 and app_settings.llm_api_key.get_secret_value().strip()
+                and app_settings.llm_base_url.startswith(("http://", "https://"))
                 and app_settings.database_url
                 and guest_secret
             )
