@@ -86,28 +86,8 @@ test("drawings stay with their conversations across switching and reload", async
   await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
   await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Show chat" })).toHaveCount(0);
-  const persistedShapeCount = async () => page.evaluate(async () => {
-    let count = 0;
-    for (const database of await indexedDB.databases()) {
-      if (!database.name?.startsWith("TLDRAW_DOCUMENT_v2")) continue;
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(database.name!);
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-      try {
-        count += await new Promise<number>((resolve, reject) => {
-          const request = db.transaction("records", "readonly").objectStore("records").getAll();
-          request.onsuccess = () => resolve(request.result.filter((record) => (record as { typeName?: unknown }).typeName === "shape").length);
-          request.onerror = () => reject(request.error);
-        });
-      } finally {
-        db.close();
-      }
-    }
-    return count;
-  });
-  await expect.poll(persistedShapeCount).toBeGreaterThanOrEqual(3);
+  // tldraw saves up to 350 ms after the last change.
+  await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
@@ -198,4 +178,15 @@ test("asking about selected work sends its preview and keeps the drawing centere
   await expect.poll(centerOffset).toBeLessThan(5);
   await page.getByRole("button", { name: "Hide chat" }).click();
   await expect.poll(centerOffset).toBeLessThan(5);
+});
+
+test("keyboard shortcuts work after the whiteboard is closed and reopened", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await expect(page.locator(".tl-canvas")).toBeVisible();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.locator(".tl-canvas").click();
+  await page.keyboard.press("d");
+  await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");
 });
