@@ -29,7 +29,7 @@ export function ToolTimeline({
       onOpenChange={onOpenChange}
       className="my-2 w-full"
     >
-      <Collapsible.Trigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-[13.5px] transition-colors outline-none">
+      <Collapsible.Trigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         <ChevronRightIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] group-data-open/trigger:rotate-90 group-data-panel-open/trigger:rotate-90 motion-reduce:transition-none" />
         {streaming ? <ThinkingIndicator label={activeLabel} /> : <span>{restingLabel}</span>}
       </Collapsible.Trigger>

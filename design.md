@@ -23,7 +23,7 @@ Use plain, respectful language and adult visual tone. Make keyboard use, visible
 
 Credibility comes from transparent tutoring behavior and calibrated claims, not a lab coat, avatar, authority badge, or polished gradients. A compact “How I tutor” explanation can set expectations: the tutor will look at the student’s reasoning and begin with a small hint. Show course sources when the tutor uses them, state uncertainty where it matters, and make it easy to ask for a check or a more direct explanation.
 
-Keep the basic chatbot hierarchy because students already know how to read it: student contribution on the right, tutor response on the left, composer at the bottom. Differentiate through the tutor’s response structure and visual language. Alike is reserved for the welcoming home heading. Controls and conversation text use SF Pro where available and Inter as the web fallback. The distinction adds warmth without making technical explanations harder to scan.
+Keep the basic chatbot hierarchy because students already know how to read it: student contribution on the right, tutor response on the left, composer at the bottom. Differentiate through the tutor’s response structure and visual language. Alike is reserved for the welcoming home heading. Controls and conversation text use the bundled Inter family across platforms. The distinction adds warmth without making technical explanations harder to scan.
 
 ### 3. Value beyond a general chatbot
 
@@ -52,67 +52,11 @@ These are design hypotheses, not claims that a palette or font improves learning
 
 ## Styling set
 
-The app tokens live in [`frontend/src/design-tokens.css`](frontend/src/design-tokens.css). Message sizes and line heights follow the deployed app.
+[Design tokens](frontend/src/design-tokens.css) define the shared typography, colors, spacing, radii and layout. Keep values there so chat, tools and generated content use the same scale.
 
-### Color
+Use Alike for the welcome heading, Inter for controls and conversation text, and monospace for code. Preserve the fonts needed to typeset math and draw on the canvas. The app self-hosts Alike and [Inter](https://github.com/rsms/inter/releases/tag/v4.1) in accordance with the licenses [below](#third-party-font-license) and [in the font directory](frontend/public/fonts/Inter-OFL.txt).
 
-| Token | Value | Use |
-|---|---:|---|
-| `color/surface/base` | `#FFFFFF` | App and composer surface |
-| `color/surface/student` | `#F1F1F1` | Neutral student message bubble |
-| `color/surface/code` | `#F7F7F7` | Code block surface |
-| `color/surface/hover` | `#FAFAFA` | Quiet hover surface |
-| `color/surface/accent-hover` | `#F2F7F6` | Prompt hover surface |
-| `color/text/primary` | `#1E1E1E` | Main text and controls |
-| `color/text/secondary` | `#757575` | Placeholder, action, and metadata text |
-| `color/text/accent-hover` | `#345954` | Prompt hover text |
-| `color/border/default` | `#D6D6D6` | Composer and control outlines |
-| `color/border/subtle` | `#E1E1E1` | Quiet outlines on the home state |
-| `color/border/accent-hover` | `#C4D8D4` | Prompt hover outline |
-| `color/action/accent` | `#799C98` | Enabled Send control background |
-| `color/action/neutral` | `#A6A6A6` | Disabled send control background |
-| `color/focus` | `#436C67` | Keyboard focus outline |
-| `color/brand/teal` | `#10A9BA` | TMI mark and restrained brand accents |
-| `color/brand/coral` | `#FF5A3C` | TMI mark and restrained brand accents |
-| `color/feedback/error-surface` | `#FFF7F4` | Error message surface |
-| `color/feedback/error-border` | `#EAD2CC` | Error message outline |
-| `color/feedback/error-text` | `#783D31` | Error message text |
-
-Teal and coral identify the TMI mark; they are not tutor/student role colors or correctness signals. Do not use either as small text on white. The primary and secondary text colors meet WCAG AA contrast on the white surface; never use color alone to communicate a state.
-
-### Typography
-
-| Figma text style | Font | Web size / line height | Use |
-|---|---|---:|---|
-| `TMI/Display/Home` | Alike Regular | 44 / 52.8 px at full size | Home heading |
-| `TMI/Body/Tutor` | SF Pro Regular | 16 / 26 px | Tutor response |
-| `TMI/Body/Student` | SF Pro Regular | 16 / 24 px | Student message |
-| `TMI/Composer/Placeholder` | SF Pro Regular | 16 / 24 px | Composer placeholder |
-| `TMI/Control/Prompt` | SF Pro Regular | 14 / 19.6 px | Suggested prompt |
-| `TMI/Control/Secondary` | SF Pro Medium | 14 / 20 px | Secondary control labels |
-| `TMI/Meta/Action` | SF Pro Regular | 14 / 20 px | Message actions |
-| `TMI/Meta/Disclaimer` | SF Pro Regular | 12 / 16 px | Accuracy note |
-
-The web app self-hosts Alike for the display face under the SIL Open Font License 1.1. The font’s copyright notice and full license are reproduced in the appendix below. SF Pro is the reference face for the conversation UI. The app uses the native Apple system font when available and self-hosts Inter 4.1 in regular and italic styles for other platforms. Equations and code use a monospace face only where their content requires it. [Inter release](https://github.com/rsms/inter/releases/tag/v4.1) · [Inter license](frontend/public/fonts/Inter-OFL.txt)
-
-### Layout and shape
-
-| Token | Value |
-|---|---:|
-| `space/1` … `space/8` | 4, 8, 12, 16, 20, 24, 32, 48 px |
-| `radius/prompt` | 12 px |
-| `radius/control` | 12 px |
-| `radius/new-chat` | 18 px |
-| `radius/student` | 21 px |
-| `radius/composer` | 18 px |
-| `radius/code` | 10 px |
-| `radius/error` | 11 px |
-| `radius/full` | 999 px |
-| `layout/content-width` | 760 px |
-| `layout/composer-height` | 96 px minimum |
-| `layout/student-message-max` | 410 px |
-
-Keep the message column comfortable to read and the composer anchored below the active thread. At narrow widths, reduce the display heading and horizontal margins, allow the student bubble to use more of the screen, and preserve the same message order and focus behavior.
+Use neutral surfaces and reserve accent color for actions, focus and selection. Pair feedback colors with text or symbols. Keep the message column comfortable to read and the composer anchored below the active thread.
 
 ## Distinctive visual constants
 
@@ -127,7 +71,7 @@ Only the first two are visual styling decisions in the current baseline. The han
 
 The home screen centers the heading, composer, and suggestions within the available space. The desktop sidebar opens by default, with the TMI logo as part of its home link at the top left. The conversation list toggle sits at the top left of the chat area, and New chat sits at the top right. On phones, the toggle opens the conversation list in a drawer. Once a student sends a message, the composer moves to the bottom of the conversation.
 
-The composer’s plus button accepts a PDF or image. The microphone is shown as disabled. The send button gives way to a stop button while the tutor is replying.
+The composer’s plus button accepts a PDF or image. The send button gives way to a stop button while the tutor is replying.
 
 ## Third-party font license
 

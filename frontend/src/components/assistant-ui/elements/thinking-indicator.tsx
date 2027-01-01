@@ -1,8 +1,6 @@
-"use client";
-
 import type { ComponentProps, CSSProperties } from "react";
 import { cn } from "@/lib/utils";
-import { mono, ShimmerLabel } from "@/components/surfaces";
+import { ShimmerLabel } from "@/components/surfaces";
 
 export function ThinkingIndicator({
   label,
@@ -30,7 +28,7 @@ export function ThinkingIndicator({
       ) : (
         <span
           aria-hidden
-          className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-brand-teal)] motion-reduce:animate-none"
+          className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none"
         />
       )}
       <ShimmerLabel
@@ -46,7 +44,7 @@ export function ThinkingIndicator({
       </ShimmerLabel>
       {elapsed !== undefined && (
         <span
-          className={cn(mono, "text-muted-foreground shrink-0 tabular-nums")}
+          className="text-muted-foreground shrink-0 text-xs tabular-nums"
         >
           {elapsed}
         </span>

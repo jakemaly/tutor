@@ -18,7 +18,7 @@ export const FollowupSuggestions: FC<ToolCallMessagePartProps<{ prompts?: string
   return (
     <div className="aui-followup-suggestions" role="group" aria-label="Suggested follow-ups">
       {prompts.map((prompt) => (
-        <ThreadPrimitive.Suggestion key={prompt} prompt={prompt} send>
+        <ThreadPrimitive.Suggestion key={prompt} prompt={prompt} send className="max-w-full text-left [overflow-wrap:anywhere]">
           {prompt}
         </ThreadPrimitive.Suggestion>
       ))}

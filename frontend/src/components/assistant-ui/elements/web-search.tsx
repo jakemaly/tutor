@@ -1,6 +1,6 @@
 import { SearchIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { field, mono, ShimmerLabel } from "@/components/surfaces";
+import { field, ShimmerLabel } from "@/components/surfaces";
 
 export interface WebSearchResult {
   title: string;
@@ -20,16 +20,16 @@ export function WebSearch({
   return (
     <div
       data-slot="web-search"
-      className="flex w-full max-w-sm flex-col gap-2.5"
+      className="flex w-full min-w-0 max-w-sm flex-col gap-2.5"
     >
       <span
         className={cn(
           field,
-          "text-foreground/70 inline-flex w-fit items-center gap-1.5 rounded-full px-3.5 py-2 text-xs",
+          "text-foreground/70 inline-flex w-fit max-w-full items-start gap-1.5 rounded-2xl px-3.5 py-2 text-xs",
         )}
       >
-        <SearchIcon className="text-muted-foreground size-3" />
-        {query}
+        <SearchIcon className="text-muted-foreground mt-0.5 size-3 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{query}</span>
       </span>
       <div className="text-muted-foreground text-xs">
         {searching ? (
@@ -51,16 +51,14 @@ export function WebSearch({
             target="_blank"
             rel="noopener noreferrer"
             key={result.url}
-            className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both hover:bg-foreground/[0.03] -mx-2.5 flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors duration-300"
+            className="fade-in slide-in-from-bottom-1 animate-in fill-mode-both hover:bg-foreground/[0.03] flex min-w-0 items-start gap-2.5 rounded-xl px-2.5 py-1.5 transition-colors duration-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
-            <span className="bg-foreground/[0.06] text-muted-foreground flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-medium">
+            <span aria-hidden="true" className="bg-foreground/[0.06] text-muted-foreground mt-0.5 flex size-4 shrink-0 items-center justify-center rounded text-xs font-medium">
               {result.domain.charAt(0).toUpperCase()}
             </span>
-            <span className="text-foreground/90 min-w-0 flex-1 truncate text-[13.5px]">
-              {result.title}
-            </span>
-            <span className={cn(mono, "text-muted-foreground shrink-0")}>
-              {result.domain}
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-foreground/90 text-sm [overflow-wrap:anywhere]">{result.title}</span>
+              <span className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{result.domain}</span>
             </span>
           </a>
         ))}

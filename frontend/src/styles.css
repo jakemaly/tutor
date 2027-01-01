@@ -8,14 +8,16 @@
 @custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
 
 @theme inline {
+  --font-sans: var(--font-ui);
+  --text-base: var(--type-size-message);
+  --text-sm: var(--type-size-control);
+  --text-xs: var(--type-size-meta);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
@@ -26,8 +28,6 @@
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
@@ -44,26 +44,22 @@
   --foreground: var(--color-text-primary);
   --popover: var(--color-surface-base);
   --popover-foreground: var(--color-text-primary);
-  --primary: var(--color-text-primary);
+  --primary: var(--color-action-accent);
   --primary-foreground: var(--color-surface-base);
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
   --muted: var(--color-surface-student);
   --muted-foreground: var(--color-text-secondary);
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #b91c1c;
+  --accent: var(--color-surface-accent-hover);
+  --accent-foreground: var(--color-text-accent-hover);
+  --destructive: var(--color-feedback-error-text);
   --border: var(--color-border-default);
   --input: var(--color-border-default);
   --ring: var(--color-focus);
-  --sidebar: #fff;
-  --sidebar-foreground: #18181b;
-  --sidebar-primary: #18181b;
-  --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #f4f4f5;
-  --sidebar-accent-foreground: #18181b;
-  --sidebar-border: #e4e4e7;
-  --sidebar-ring: #a1a1aa;
+  --sidebar: var(--color-surface-base);
+  --sidebar-foreground: var(--color-text-primary);
+  --sidebar-accent: var(--color-surface-accent-hover);
+  --sidebar-accent-foreground: var(--color-text-accent-hover);
+  --sidebar-border: var(--color-border-subtle);
+  --sidebar-ring: var(--color-focus);
   font-family: var(--font-ui);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -76,6 +72,8 @@
 @layer base {
   * { @apply border-border; }
   button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline-color: var(--color-focus); }
+  ::selection { background: var(--color-border-accent-hover); color: var(--color-text-primary); }
 }
 
 html, body, #root { width: 100%; min-width: 320px; height: 100%; margin: 0; }
@@ -120,8 +118,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   gap: 8px;
   padding-inline: 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-new-chat);
-  font-size: var(--type-size-control-secondary);
+  border-radius: var(--radius-control);
+  font-size: var(--type-size-control);
   font-weight: 500;
 }
 .new-chat-button:hover { background: var(--color-surface-hover); }
@@ -133,8 +131,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   outline-offset: 2px;
 }
 
-.chat-panel { display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .aui-thread-root {
+  min-height: 0;
   --composer-bg: var(--color-surface-base);
   --composer-radius: var(--radius-composer);
 }
@@ -200,8 +198,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-prompt);
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: var(--type-size-prompt);
-  line-height: var(--type-line-prompt);
+  font-size: var(--type-size-control);
+  line-height: var(--type-line-control);
 }
 .aui-prompt-row button:hover,
 .aui-followup-suggestions button:hover {
@@ -231,8 +229,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   max-height: min(160px, 24dvh);
   resize: none;
   outline: none;
-  font-size: var(--type-size-composer);
-  line-height: var(--type-line-composer);
+  font-size: var(--type-size-message);
+  line-height: var(--type-line-student);
 }
 .aui-composer-input::placeholder { color: var(--muted-foreground); }
 .aui-composer-actions, .aui-composer-submit {
@@ -255,12 +253,13 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-composer-send:not(:disabled) {
   background: var(--color-action-accent);
-  color: var(--foreground);
+  color: var(--color-surface-base);
 }
 .aui-composer-send:not(:disabled):hover {
   background: color-mix(in srgb, var(--color-action-accent) 95%, var(--foreground));
 }
 .aui-composer-send:disabled {
+  color: var(--muted-foreground);
   background: var(--color-action-neutral);
   opacity: 1;
 }
@@ -275,7 +274,7 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   border-radius: var(--radius-composer);
   background: var(--color-surface-student);
   color: var(--muted-foreground);
-  font-size: 0.86rem;
+  font-size: var(--type-size-control);
   line-height: 1.4;
 }
 .aui-composer-notice-title { color: var(--foreground); font-weight: 500; }
@@ -290,15 +289,17 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-user-message-content {
   padding: 20px;
-  border-radius: var(--radius-student);
+  border-radius: var(--radius-composer);
   background: var(--color-surface-student);
   line-height: var(--type-line-student);
 }
 [data-slot="aui_assistant-message-content"] {
-  max-width: 900px;
+  max-width: 75ch;
   line-height: var(--type-line-tutor);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
-[data-slot="aui_assistant-message-content"] .aui-md-p { line-height: inherit; }
+[data-slot="aui_assistant-message-content"] :is(h1, h2, h3, h4, h5, h6) { text-wrap: balance; }
 .aui-assistant-footer { min-height: 30px; margin-top: 18px; }
 .aui-message-action {
   width: auto;
@@ -306,9 +307,9 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   gap: 6px;
   padding-inline: 4px;
   color: inherit;
-  font-size: var(--type-size-action);
+  font-size: var(--type-size-control);
   font-weight: 400;
-  line-height: var(--type-line-action);
+  line-height: var(--type-line-control);
 }
 
 .aui-thread-viewport-footer { display: flex; flex-direction: column; align-items: center; }
@@ -323,8 +324,8 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .aui-disclaimer {
   color: var(--muted-foreground);
-  font-size: var(--type-size-disclaimer);
-  line-height: var(--type-line-disclaimer);
+  font-size: var(--type-size-meta);
+  line-height: var(--type-line-meta);
   text-align: center;
 }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
@@ -413,7 +414,6 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
 }
 .whiteboard-ask-send:disabled { opacity: 0.45; }
 .whiteboard-ask-error { width: 100%; margin: 0; color: var(--destructive); font-size: 0.82rem; }
-.aui-thread-root { min-height: 0; }
 
 @media (orientation: portrait) {
   .workspace-split.has-whiteboard { flex-direction: column-reverse; }
@@ -539,10 +539,10 @@ body:has([data-slot="sidebar"][data-mobile="true"]) [data-slot="sheet-overlay"] 
   padding: 12px 14px;
   width: min(calc(100% - 32px), var(--layout-content-width));
   border: 1px solid var(--color-feedback-error-border);
-  border-radius: var(--radius-error);
+  border-radius: var(--radius-control);
   background: var(--color-feedback-error-surface);
   color: var(--color-feedback-error-text);
-  font-size: 0.86rem;
+  font-size: var(--type-size-control);
   overflow-wrap: anywhere;
 }
 .error-dismiss { flex-shrink: 0; padding: 0 3px; font-size: 1.2rem; }
