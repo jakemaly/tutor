@@ -1,10 +1,12 @@
 from __future__ import annotations
+
 import argparse
 import json
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
- 
+
+
 ANSWER = (
     "Good question! Light from the Sun hits molecules in the air, and shorter blue "
     "wavelengths scatter much more than red ones, so blue light reaches your eyes "
