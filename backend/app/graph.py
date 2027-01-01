@@ -29,15 +29,12 @@ from app.tutor_prompt import SYSTEM_PROMPT as TUTOR_SYSTEM_PROMPT
 logger = logging.getLogger(__name__)
 
 SKILLS = discover_skills()
-SYSTEM_PROMPT = (
-    build_system_prompt(SKILLS, base_prompt=TUTOR_SYSTEM_PROMPT)
-    + """
+CORE_SKILLS = {name: skill for name, skill in SKILLS.items() if name != "web-search"}
+APP_PROMPT = """
 
 When an attached source supports a claim, copy the exact citation marker shown beside
 its page, such as [[cite:S1:2]]. Use only markers shown in the attachment context.
-When no attached source supports the claim, omit the citation."""
-)
-SYSTEM_PROMPT += """
+When no attached source supports the claim, omit the citation.
 
 For one flashcard or practice question, call present_study_element. For a requested set
 of two or more, call present_study_elements once with all items so they appear together
@@ -48,7 +45,7 @@ only when the learner explicitly requests a visual HTML preview; all generated H
 must go through that isolated preview tool, never into application markup or a markdown
 code path."""
 
-BASE_SYSTEM_PROMPT = SYSTEM_PROMPT
+BASE_SYSTEM_PROMPT = build_system_prompt(CORE_SKILLS, TUTOR_SYSTEM_PROMPT) + APP_PROMPT
 
 # Some providers (for example Groq) check tool arguments against the schema themselves and abort
 # the response, so the model never gets LangGraph's usual "fix this and call again" feedback.
@@ -87,22 +84,25 @@ def create_graph(
     artifacts: ArtifactBackend | None = None,
 ):
     artifacts = artifacts if artifacts is not None else ArtifactStore()
+    can_search = settings is not None and settings.parallel_api_key
     tools = [
-        make_load_skill(SKILLS),
+        make_load_skill(SKILLS if can_search else CORE_SKILLS),
         make_create_study_document(artifacts),
         make_present_study_element(),
         make_present_study_elements(),
         make_present_html_preview(),
     ]
     system_prompt = BASE_SYSTEM_PROMPT
-    if settings is not None and settings.parallel_api_key:
+    if can_search:
         tools.insert(
             0,
             make_web_search(
                 settings.parallel_api_key.get_secret_value(), make_search_limits(settings)
             ),
         )
-        system_prompt += WEB_SEARCH_PROMPT
+        system_prompt = (
+            build_system_prompt(SKILLS, TUTOR_SYSTEM_PROMPT) + APP_PROMPT + WEB_SEARCH_PROMPT
+        )
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]

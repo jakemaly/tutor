@@ -45,3 +45,23 @@ def test_second_chat_does_not_search_when_guest_limit_is_one(monkeypatch):
         assert response.status_code == 200
         assert "Done" in response.text
         assert [request.headers["x-api-key"] for request in requests] == ["e2e-key"]
+
+
+def test_markers_are_hidden_when_the_search_returned_nothing(monkeypatch):
+    class CitingModel(SearchThenAnswerModel):
+        async def _astream(self, messages, **kwargs):
+            async for chunk in super()._astream(messages, **kwargs):
+                if chunk.message.content:
+                    chunk.message.content = "Done. [[web:ab12cd34]]"
+                yield chunk
+
+    original_client = httpx.AsyncClient
+    respond = httpx.MockTransport(lambda request: httpx.Response(200, json={"results": []}))
+    monkeypatch.setattr(
+        "app.tools.httpx.AsyncClient", lambda **kwargs: original_client(transport=respond)
+    )
+    settings = configured_settings(parallel_api_key="e2e-key")
+    client = guest_client(create_app(settings, model=CitingModel(responses=["unused"])))
+    response = client.post("/api/chat", json={"messages": [user_message("What is new?")]})
+    assert "Done." in response.text
+    assert "[[web:" not in response.text

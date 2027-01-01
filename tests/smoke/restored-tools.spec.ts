@@ -55,3 +55,22 @@ test("renders a sandboxed preview and sends a suggested follow-up after search",
   expect(JSON.stringify((await followupRequest).postDataJSON().messages)).toContain(followup);
   await expect(page.getByText("Let's try one more.")).toBeVisible();
 });
+
+test("a saved practice answer is still shown when the chat is reopened", async ({ page }) => {
+  const args = { kind: "mcq", question: "What is 2 + 2?", options: [{ id: "a", label: "4" }, { id: "b", label: "5" }], correct_option_ids: ["a"] };
+  const createdAt = "2026-12-31T00:00:00Z";
+  await page.route("**/api/threads**", (route) => route.fulfill({ json: { threads: [{ remoteId: "saved", title: "Addition practice", status: "regular" }] } }));
+  await page.route("**/api/threads/saved**", (route) => route.fulfill({ json: { remoteId: "saved", title: "Addition practice", status: "regular" } }));
+  await page.route("**/api/threads/saved/history**", (route) => route.fulfill({ json: { headId: "reply", messages: [
+    { parentId: null, message: { id: "ask", role: "user", createdAt, content: [{ type: "text", text: "Quiz me" }], attachments: [], metadata: { custom: {} } } },
+    { parentId: "ask", message: { id: "reply", role: "assistant", createdAt, status: { type: "complete", reason: "stop" }, metadata: { custom: {}, unstable_annotations: [], unstable_data: [], steps: [], unstable_state: null }, content: [{
+      type: "tool-call", toolCallId: "q1", toolName: "present_study_element", args, argsText: JSON.stringify(args), result: { presented: true },
+      unstable_interactions: { entries: [{ type: "action", occurredAt: 1, payload: { study_element_index: 0, selected_option_ids: ["a"] } }] },
+    }] } },
+  ] } }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Toggle conversation list" }).click();
+  await page.getByText("Addition practice").click();
+  await expect(page.getByRole("button", { name: "Answer checked" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "4" })).toBeChecked();
+});

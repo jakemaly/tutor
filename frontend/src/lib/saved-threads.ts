@@ -92,7 +92,8 @@ export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   }
 
   async generateTitle(id: string, messages: TitleMessages) {
-    const title = (await titleGenerator.generateTitle(messages)).slice(0, 300);
+    // The title is cut by length, which can split an emoji; the server rejects half of one.
+    const title = (await titleGenerator.generateTitle(messages)).slice(0, 300).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "");
     await request(`/${id}`, "PATCH", { title, title_if_empty: true });
     return createAssistantStream((controller) => controller.appendText(title));
   }

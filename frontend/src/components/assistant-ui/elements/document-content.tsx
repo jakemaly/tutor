@@ -1,5 +1,5 @@
 import { ErrorState } from "@/components/error-state";
-import { useEffect, useState, type FC } from "react";
+import { useEffect, useRef, useState, type FC } from "react";
 import type { DocumentResult } from "../generated-output";
 import { DownloadIcon, EyeIcon, EyeOffIcon, FileTextIcon } from "lucide-react";
 
@@ -19,6 +19,7 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "download" | null>(null);
   const [failed, setFailed] = useState(false);
+  const mounted = useRef(true);
   const expiresAt = result.expires_at;
   const [expired, setExpired] = useState(() => Date.now() / 1000 >= expiresAt);
 
@@ -26,6 +27,11 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
     const timer = window.setTimeout(() => setExpired(true), Math.min(expiresAt * 1000 - Date.now(), 2_147_483_647));
     return () => window.clearTimeout(timer);
   }, [expiresAt]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(
     () => () => {
@@ -53,7 +59,8 @@ export const DocumentContent: FC<{ result: DocumentResult }> = ({ result }) => {
       return;
     }
     void run("preview", async () => {
-      setPreviewUrl(URL.createObjectURL(await fetchFile(`${result.url}?inline=true`)));
+      const file = await fetchFile(`${result.url}?inline=true`);
+      if (mounted.current) setPreviewUrl(URL.createObjectURL(file));
     });
   };
 
