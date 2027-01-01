@@ -16,7 +16,7 @@ async function askAndWaitForAnswer(page: Page) {
 test("a double-click sends one request with a signed guest session", async ({ page, context }) => {
   const chatRequests: string[] = [];
   page.on("request", (request) => {
-    if (isChat(request.url(), request.method())) chatRequests.push(request.postDataJSON().request_id);
+    if (isChat(request.url(), request.method())) chatRequests.push(request.postDataJSON().unstable_assistantMessageId);
   });
   await page.goto("/");
 

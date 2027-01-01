@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     chat_idle_timeout_s: float = Field(default=30.0, gt=0)
     chat_max_output_tokens: int = Field(default=4096, ge=1)
     chat_max_request_bytes: int = Field(default=1_000_000, ge=1)
+    chat_max_stream_bytes: int = Field(default=1_000_000, ge=1)
     chat_max_messages: int = Field(default=200, ge=1)
 
     # Signs guest credentials. Required on Vercel (shared by every instance); locally a random

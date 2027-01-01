@@ -12,12 +12,14 @@ import secrets
 import time
 from contextlib import aclosing
 from datetime import UTC, datetime
+from hashlib import sha256
 from time import perf_counter
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, uuid4
 
 # These libraries adapt the browser stream, define HTTP routes, and represent model messages.
+from anyio import CancelScope
 from anyio.to_thread import run_sync
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
@@ -31,7 +33,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -68,7 +70,8 @@ from app.observability.errors import configure_errors, report_error
 from app.observability.langfuse import chat_turn, create_tracer, safe_trace
 from app.study_document import TOOL_NAME as STUDY_DOCUMENT_TOOL
 from app.suggestions import SUGGESTION_TOOL, suggest_next_prompts
-from app.threads import MemoryThreads, Owner, PostgresThreads, thread_routes
+from app.threads import HistoryItem, MemoryThreads, Owner, PostgresThreads, thread_routes
+from app.turns import MemoryTurns, PostgresTurns
 
 logger = logging.getLogger(__name__)
 BACKEND_TOOL_NAMES = {
@@ -112,8 +115,68 @@ class ChatRequest(BaseModel):
     messages: list[dict[str, Any]]
     thread_id: UUID | None = None
     unstable_assistantMessageId: str | None = None
-    # Client-generated per Send/Regenerate and reused on retry so a retry is admitted only once.
-    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    history_user: HistoryItem | None = None
+
+
+def _turn_items(request: ChatRequest, stream: str | None = None) -> list[dict[str, Any]]:
+    now = datetime.now(UTC).isoformat()
+    parts: list[dict[str, Any]] = []
+    calls: dict[str, dict[str, Any]] = {}
+    for line in (stream or "").splitlines():
+        kind, _, data = line.partition(":")
+        if kind not in {"0", "a", "b", "c"}:
+            continue
+        value = json.loads(data)
+        if kind == "0":
+            if parts and parts[-1]["type"] == "text":
+                parts[-1]["text"] += value
+            elif value:
+                parts.append({"type": "text", "text": value})
+        elif kind == "b":
+            calls[value["toolCallId"]] = {"type": "tool-call", **value, "argsText": ""}
+            parts.append(calls[value["toolCallId"]])
+        elif kind == "c":
+            calls[value["toolCallId"]]["argsText"] += value["argsTextDelta"]
+        else:
+            calls[value["toolCallId"]].update(
+                result=value["result"], isError=value.get("isError", False)
+            )
+    for part in calls.values():
+        part["args"] = json.loads(part["argsText"] or "{}")
+    status = {"type": "complete", "reason": "stop"}
+    if stream is None:
+        parts = [{"type": "text", "text": "This reply was interrupted. Try again."}]
+        status = {"type": "incomplete", "reason": "error"}
+
+    user = user_id = parent_id = last_id = None
+    for message in request.messages:
+        message_id = message.get("unstable_id") or message.get("id")
+        if message.get("role") == "user":
+            user, user_id, parent_id = message, message_id, last_id
+        last_id = message_id or last_id
+    items = []
+    saved = request.history_user
+    if saved and saved.message.get("role") == "user" and saved.message.get("id") == user_id:
+        items.append(saved.model_dump())
+    elif user_id:
+        message = {**user, "id": user_id, "createdAt": now}
+        items.append({"parentId": parent_id, "message": message})
+    items.append(
+        {
+            "parentId": user_id,
+            # Until the reply completes, the browser may save the text it received.
+            "durable": stream is not None,
+            "message": {
+                "id": request.unstable_assistantMessageId,
+                "role": "assistant",
+                "content": parts,
+                "createdAt": now,
+                "status": status,
+                "metadata": {"custom": {}},
+            },
+        }
+    )
+    return items
 
 
 def _limit_response(decision: Decision) -> JSONResponse:
@@ -681,15 +744,34 @@ async def _stream_graph(
 
 
 async def _add_suggestions(
-    model: BaseChatModel, messages: list[BaseMessage], reply: str, controller: RunController
+    model: BaseChatModel,
+    messages: list[BaseMessage],
+    reply: str,
+    controller: RunController,
+    timeout_s: float,
 ) -> None:
     """Attach optional follow-up prompts as a UI-only tool call after the reply."""
-    prompts = await suggest_next_prompts(model, messages, reply)
+    try:
+        async with asyncio.timeout(timeout_s):
+            prompts = await suggest_next_prompts(model, messages, reply)
+    except TimeoutError:
+        return
     if not prompts or controller.is_cancelled:
         return
     tool = await controller.add_tool_call(SUGGESTION_TOOL, f"suggest-{uuid4().hex}")
     tool.append_args_text(json.dumps({"prompts": prompts}))
     tool.set_response({"shown": True})
+
+
+class ChatResponse(DataStreamResponse):
+    """Close the stream on disconnect, so Stop ends the model call and frees the guest's slot."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
 
 
 def create_app(
@@ -718,6 +800,8 @@ def create_app(
         if app_settings.database_url
         else MemoryThreads()
     )
+    lease_s = app_settings.chat_max_runtime_s + LEASE_GRACE_S
+    turns = (PostgresTurns if app_settings.database_url else MemoryTurns)(threads, lease_s)
     if attachment_store is not None:
         attachments = attachment_store
     elif container is not None:
@@ -727,7 +811,6 @@ def create_app(
     else:
         attachments = MemoryAttachments()
     if admissions is None:
-        lease_s = app_settings.chat_max_runtime_s + LEASE_GRACE_S
         if app_settings.database_url:
             admissions = PostgresAdmissions(
                 app_settings.database_url.get_secret_value(),
@@ -778,10 +861,18 @@ def create_app(
         """Reject oversized chat bodies before they are read or parsed."""
         if request.url.path == "/api/chat" and request.method == "POST":
             length = request.headers.get("content-length")
-            if length is None or not length.isdigit():
-                return JSONResponse({"detail": "Content-Length is required."}, status_code=411)
-            if int(length) > app_settings.chat_max_request_bytes:
+            if length is not None and (not length.isdecimal() or len(length) > 20):
+                return JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
+            if length and int(length) > app_settings.chat_max_request_bytes:
                 return JSONResponse({"detail": "This chat request is too large."}, status_code=413)
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > app_settings.chat_max_request_bytes:
+                    return JSONResponse(
+                        {"detail": "This chat request is too large."}, status_code=413
+                    )
+            request._body = bytes(body)
         return await call_next(request)
 
     app.state.model_requests = {}
@@ -930,37 +1021,59 @@ def create_app(
             raise HTTPException(status_code=413, detail="This chat has too many messages.")
         if request.thread_id is not None:
             await run_in_threadpool(threads.get, owner, request.thread_id)
-        selected_graph = app.state.graph
-        if selected_graph is None:
-            if not app_settings.model_configured:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
-                )
-            # Build lazily so health/UI still work without credentials, then reuse the graph.
-            try:
-                chat_model = create_chat_model(app_settings)
-            except ValueError:
-                raise HTTPException(
-                    status_code=503, detail="The model is not configured."
-                ) from None
-            selected_graph = create_graph(chat_model, app_settings, artifacts)
-            app.state.graph = selected_graph
-            app.state.model = chat_model
+        durable = request.thread_id is not None and request.unstable_assistantMessageId is not None
+        request_id = (
+            sha256(request.model_dump_json().encode()).hexdigest() if durable else uuid4().hex
+        )
+        attempt = uuid4().hex
 
-        # Admit through the shared store before reading attachments or calling the model.
-        request_id = request.request_id or request.unstable_assistantMessageId or uuid4().hex
+        async def end_turn(delete: bool = False) -> None:
+            if durable:
+                await run_in_threadpool(
+                    turns.interrupt, owner, request_id, request.thread_id, attempt, delete
+                )
+
+        if durable:
+            replay = await run_in_threadpool(
+                turns.begin, owner, request_id, request.thread_id, attempt
+            )
+            if replay is not None:
+                return Response(
+                    replay, media_type="text/plain", headers={"x-vercel-ai-data-stream": "v1"}
+                )
         try:
-            decision = await run_in_threadpool(admissions.admit, owner, request_id)
+            if app.state.graph is None:
+                if not app_settings.model_configured:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            "Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app."
+                        ),
+                    )
+                try:
+                    chat_model = create_chat_model(app_settings)
+                    app.state.graph = create_graph(chat_model, app_settings, artifacts)
+                    app.state.model = chat_model
+                except ValueError:
+                    raise HTTPException(
+                        status_code=503, detail="The model is not configured."
+                    ) from None
+            selected_graph = app.state.graph
+            decision = await run_in_threadpool(admissions.admit, owner, request_id, attempt)
         except AdmissionUnavailable:
+            await end_turn(delete=True)
             logger.error("Chat admission storage is unavailable")
             raise HTTPException(status_code=503, detail=ADMISSION_UNAVAILABLE_MESSAGE) from None
+        except BaseException:
+            await end_turn(delete=True)
+            raise
         if not decision.admitted:
+            await end_turn(delete=True)
             return _limit_response(decision)
 
         async def release() -> None:
             try:
-                await run_in_threadpool(admissions.release, owner, request_id)
+                await run_in_threadpool(admissions.release, owner, request_id, attempt)
             except Exception as error:
                 # The lease expires on its own, so a failed release only delays the slot.
                 logger.error("Could not release chat admission (%s)", type(error).__name__)
@@ -981,26 +1094,34 @@ def create_app(
                     if source is not None:
                         sources[source_id] = source
                 input_messages = _messages_for_graph(request.messages, sources)
-        except TimeoutError:
-            await release()
-            raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
+                if not input_messages:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Send a non-empty text message or attachment to start.",
+                    )
+            if durable:
+                await run_in_threadpool(
+                    turns.save, owner, request_id, request.thread_id, attempt, _turn_items(request)
+                )
         except HTTPException:
             # Invalid input is rejected without using the guest's allowance.
-            await run_in_threadpool(admissions.discard, owner, request_id)
+            await run_in_threadpool(admissions.discard, owner, request_id, attempt)
+            await end_turn(delete=True)
             raise
-        except BaseException:
+        except BaseException as error:
             await release()
+            await end_turn()
+            if isinstance(error, TimeoutError):
+                raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
             raise
-        if not input_messages:
-            await run_in_threadpool(admissions.discard, owner, request_id)
-            raise HTTPException(
-                status_code=422, detail="Send a non-empty text message or attachment to start."
-            )
+
+        outcome = "interrupted"
 
         request_token = uuid4().hex
 
         async def run(controller: RunController) -> None:
             """Forward graph text to the stream and translate failures into safe UI errors."""
+            nonlocal outcome
             app.state.model_requests[request_token] = (
                 request.unstable_assistantMessageId,
                 time.time(),
@@ -1038,7 +1159,11 @@ def create_app(
                             outcome = "cancelled"
                         elif app_settings.suggested_prompts_enabled:
                             await _add_suggestions(
-                                app.state.model, input_messages, reply, controller
+                                app.state.model,
+                                input_messages,
+                                reply,
+                                controller,
+                                app_settings.chat_idle_timeout_s,
                             )
                 except TimeoutError:
                     # Text already streamed stays in the reply; the guest sees why it stopped.
@@ -1080,14 +1205,47 @@ def create_app(
                         )
 
         run_stream = create_run(run)
-        response = DataStreamResponse(run_stream, heartbeat=True)
+        response = ChatResponse(run_stream, heartbeat=True)
         encoded_stream = response.body_iterator
 
         async def body():
             # The encoder doesn't close the upstream run when the browser stops reading.
-            async with aclosing(run_stream), aclosing(encoded_stream):
-                async for chunk in encoded_stream:
-                    yield chunk
+            nonlocal outcome
+            chunks = []
+            size = 0
+            try:
+                try:
+                    async for chunk in encoded_stream:
+                        if durable:
+                            chunks.append(chunk)
+                            size += len(chunk)
+                            if size > app_settings.chat_max_stream_bytes:
+                                yield '3:"This reply is too large to save. Please try again."\n'
+                                return
+                        yield chunk
+                finally:
+                    with CancelScope(shield=True):
+                        await encoded_stream.aclose()
+                        await run_stream.aclose()
+                if durable and outcome == "completed":
+                    stream = "".join(chunks)
+                    try:
+                        await run_in_threadpool(
+                            turns.save,
+                            owner,
+                            request_id,
+                            request.thread_id,
+                            attempt,
+                            _turn_items(request, stream),
+                            stream.encode(),
+                        )
+                        outcome = "saved"
+                    except Exception:
+                        yield '3:"Could not save this reply. Please try again."\n'
+            finally:
+                if outcome != "saved":
+                    with CancelScope(shield=True):
+                        await end_turn()
 
         response.body_iterator = body()
         if tracer or error_client:

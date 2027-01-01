@@ -74,13 +74,25 @@ export default function App() {
       return useDataStreamRuntime({
         api: "/api/chat",
         protocol: "data-stream",
+        sendExtraMessageFields: true,
         body: async () => {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
+          const messages = aui.thread().getState().messages;
+          const user = [...messages].reverse().find((message) => message.role === "user");
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            // Fresh per Send/Regenerate so the server admits each attempt once (#84).
-            request_id: newRequestId(),
+            history_user: user && {
+              parentId: user.parentId,
+              message: {
+                id: user.id,
+                role: user.role,
+                content: user.content,
+                createdAt: user.createdAt,
+                attachments: user.attachments,
+                metadata: user.metadata,
+              },
+            },
           };
         },
         adapters: { attachments: attachmentAdapter },
@@ -235,13 +247,6 @@ function ChatControls({ onNewChat, whiteboardOpen, onToggleWhiteboard }: { onNew
       </button>
     </header>
   );
-}
-
-function newRequestId(): string {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  // randomUUID needs a secure context; LAN development over plain HTTP falls back here.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function useSavedRuntimeAdapters() {

@@ -71,6 +71,7 @@ class MemoryThreads:
                 "title": None,
                 "status": "regular",
                 "history": {"messages": []},
+                "turns": {},
                 "last_message_at": None,
             }
             return thread
@@ -241,15 +242,27 @@ def history_edit(change: HistoryChange) -> Callable:
                 history["headId"] = None
             return {"history": history}
         item = change.item.model_dump()
+        existing = False
         for index, previous in enumerate(messages):
             if previous["message"]["id"] == message_id:
+                existing = True
+                if previous.get("durable"):
+                    status = item["message"].get("status")
+                    if not isinstance(status, dict) or status.get("type") != "complete":
+                        return {}
+                    item["durable"] = True
                 messages[index] = item
                 break
         else:
             messages.append(item)
         # A late parent write must not replace the child that already became the head.
         has_child = any(saved["parentId"] == message_id for saved in messages)
-        if (change.operation == "append" and not has_child) or history.get("headId") is None:
+        head = history.get("headId")
+        if (
+            change.operation == "append"
+            and not has_child
+            and (not existing or head in (message_id, item["parentId"]))
+        ) or head is None:
             history["headId"] = message_id
         return {"history": history, "last_message_at": datetime.now(UTC)}
 

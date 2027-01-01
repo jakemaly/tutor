@@ -65,14 +65,11 @@ def guest_client(app) -> tuple[TestClient, str]:
     return client, sha256(token.encode()).hexdigest()
 
 
-def chat_body(text="Hi", request_id=None, attachment=None) -> dict:
+def chat_body(text="Hi", attachment=None) -> dict:
     content = [{"type": "text", "text": text}]
     if attachment:
         content.append({"type": "file", "data": f"/api/attachments/{attachment}"})
-    body = {"messages": [{"role": "user", "content": content}]}
-    if request_id:
-        body["request_id"] = request_id
-    return body
+    return {"messages": [{"role": "user", "content": content}]}
 
 
 def store(daily_limit=250, max_concurrent=20, lease_s=60.0) -> MemoryAdmissions:
@@ -95,8 +92,8 @@ def test_250th_reply_is_admitted_and_the_next_gets_the_daily_limit_contract() ->
         assert admissions.admit(owner, f"fixture-{index}").admitted
         admissions.release(owner, f"fixture-{index}")
 
-    assert client.post("/api/chat", json=chat_body(request_id="r250")).status_code == 200
-    response = client.post("/api/chat", json=chat_body(request_id="r251"))
+    assert client.post("/api/chat", json=chat_body()).status_code == 200
+    response = client.post("/api/chat", json=chat_body())
 
     assert response.status_code == 429
     body = response.json()
@@ -112,10 +109,10 @@ def test_250th_reply_is_admitted_and_the_next_gets_the_daily_limit_contract() ->
 def test_lower_configured_limit_is_returned_by_the_api() -> None:
     model = RecordingModel(responses=["ok"])
     client, _ = guest_client(create_app(settings(chat_daily_limit=2), model=model))
-    for request_id in ("a", "b"):
-        assert client.post("/api/chat", json=chat_body(request_id=request_id)).status_code == 200
+    for _ in range(2):
+        assert client.post("/api/chat", json=chat_body()).status_code == 200
 
-    response = client.post("/api/chat", json=chat_body(request_id="c"))
+    response = client.post("/api/chat", json=chat_body())
 
     assert response.status_code == 429
     assert response.json()["limit"] == 2
@@ -152,19 +149,6 @@ def test_app_wide_concurrency_is_configurable() -> None:
 
     assert response.json()["reason"] == "concurrent_limit"
     assert model._calls == 0
-
-
-def test_repeated_request_id_consumes_one_admission() -> None:
-    admissions = store()
-    model = RecordingModel(responses=["ok"])
-    client, owner = guest_client(create_app(settings(), model=model, admissions=admissions))
-
-    statuses = [
-        client.post("/api/chat", json=chat_body(request_id="same")).status_code for _ in range(4)
-    ]
-
-    assert statuses == [200, 200, 200, 409]
-    assert used(admissions, owner) == 1
 
 
 def test_request_rejected_after_admission_uses_no_allowance() -> None:
@@ -258,9 +242,7 @@ def test_stop_releases_capacity() -> None:
     endpoint = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chat")
 
     async def stop_after_first_chunk():
-        response = await endpoint(
-            ChatRequest(messages=chat_body()["messages"], request_id="stop-me"), owner="guest"
-        )
+        response = await endpoint(ChatRequest(**chat_body()), owner="guest")
         stream = response.body_iterator
         await anext(stream)
         assert active(admissions) == 1
@@ -316,7 +298,6 @@ def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     assert admissions.admit("guest", "same").reason == "concurrent_limit"
     admissions.release("guest", "same")
     assert admissions.admit("guest", "same").admitted
-    admissions.release("guest", "same")
     admissions.discard("guest", "same")
     assert admissions.admit("guest", "other").admitted
     admissions.discard("guest", "other")
@@ -345,3 +326,22 @@ def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
         conn.execute("CREATE TABLE runtime_cannot_migrate (id int)")
     with psycopg.connect(runtime_dsn) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
         conn.execute("ALTER TABLE chat_admissions ADD COLUMN nope int")
+
+
+@pytest.mark.parametrize("kind", ["memory", "postgres"])
+def test_expired_admission_cannot_release_or_discard_replacement(kind, request):
+    if kind == "postgres":
+        dsn = request.getfixturevalue("database")
+        expired = PostgresAdmissions(dsn, 10, 1, -1)
+        current = PostgresAdmissions(dsn, 10, 1, 60)
+    else:
+        current = MemoryAdmissions(10, 1, -1)
+        expired = current
+    assert expired.admit("guest", "same", "old").admitted
+    current.lease_s = 60
+    assert current.admit("guest", "same", "new").admitted
+    expired.release("guest", "same", "old")
+    expired.discard("guest", "same", "old")
+    assert current.admit("guest", "other", "other").reason == "concurrent_limit"
+    current.release("guest", "same", "new")
+    assert current.admit("guest", "other", "other").admitted
