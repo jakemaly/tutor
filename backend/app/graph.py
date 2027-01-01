@@ -4,7 +4,8 @@
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langgraph.graph import END, START, MessagesState, StateGraph
+from langchain_openai import ChatOpenAI
+from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from openai import APIError
 
@@ -73,12 +74,15 @@ raw URLs: the app renders the links from your markers. Example of a correctly ci
 sentence: Python 3.15.2 is the latest release. [[web:ab12cd34]]"""  # noqa: E501
 
 
+class IncompleteModelStream(Exception):
+    pass
+
+
 def create_graph(
     model: BaseChatModel,
     settings: Settings | None = None,
     artifacts: ArtifactBackend | None = None,
 ):
-    """Let the model load skills, create study materials, search the web, and answer."""
     artifacts = artifacts if artifacts is not None else ArtifactStore()
     tools = [
         make_load_skill(SKILLS),
@@ -102,7 +106,7 @@ def create_graph(
 
     # vLLM ends the stream before the training marker reaches the browser.
     stop = [END_TOKEN]
-    tutor = model.bind_tools(tools, stop=stop) if tools else model.bind(stop=stop)
+    tutor = model.bind_tools(tools, stop=stop)
     chat_chain = (
         ChatPromptTemplate.from_messages(
             [
@@ -116,8 +120,9 @@ def create_graph(
 
     async def chat(state: MessagesState) -> dict[str, list[BaseMessage]]:
         """Stream one assistant reply and return it as the graph's new message."""
-        messages = list(state["messages"])
+        feedback = []
         for attempt in range(MAX_TOOL_CALL_RETRIES + 1):
+            messages = [*state["messages"], *feedback]
             # Stream the chain so the API can forward tokens before the full reply is ready.
             response = None
             seen_token = False
@@ -130,6 +135,12 @@ def create_graph(
                             seen_token = True
                         # LangGraph stores one final assistant message; merge each delta into it.
                         response = chunk if response is None else response + chunk
+                    if isinstance(model, ChatOpenAI):
+                        reason = (
+                            response.response_metadata.get("finish_reason") if response else None
+                        )
+                        if reason not in {"stop", "tool_calls", "function_call"}:
+                            raise IncompleteModelStream(reason)
                     if response is not None:
                         generation_usage(observation, response.usage_metadata)
             except APIError as error:
@@ -137,8 +148,7 @@ def create_graph(
                     raise
                 # Retry with the provider's complaint, for this attempt only: it is not saved
                 # in the conversation state.
-                messages = [
-                    *state["messages"],
+                feedback = [
                     HumanMessage(
                         content=(
                             f"Your last tool call was rejected: {str(error)[:MAX_FEEDBACK_CHARS]}\n"
@@ -154,11 +164,8 @@ def create_graph(
     graph = StateGraph(MessagesState)
     graph.add_node("chat", chat)
     graph.add_edge(START, "chat")
-    if tools:
-        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-        graph.add_conditional_edges("chat", tools_condition)
-        graph.add_edge("tools", "chat")
-    else:
-        graph.add_edge("chat", END)
+    graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+    graph.add_conditional_edges("chat", tools_condition)
+    graph.add_edge("tools", "chat")
     # Bound repeated tool requests if a model fails to move on to its answer.
     return graph.compile().with_config({"recursion_limit": 12})

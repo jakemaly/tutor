@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import threading
+import time
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -53,7 +54,6 @@ def settings(**overrides) -> Settings:
     values = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
-        "suggested_prompts_enabled": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -227,18 +227,31 @@ def test_oversized_request_is_rejected_before_admission() -> None:
 
 
 def test_timeout_releases_capacity_and_keeps_partial_text() -> None:
-    admissions = store()
-    model = RecordingModel(responses=["a long streamed response"], sleep=0.05)
-    client, _ = guest_client(
-        create_app(settings(chat_max_runtime_s=0.2), model=model, admissions=admissions)
+    class BlockingModel(RecordingModel):
+        async def _astream(self, messages, **kwargs):
+            async for chunk in super()._astream(messages, **kwargs):
+                yield chunk
+                await asyncio.Event().wait()
+
+    admissions = store(max_concurrent=1)
+    model = BlockingModel(responses=["a long streamed response"])
+    client, owner = guest_client(
+        create_app(
+            settings(chat_max_runtime_s=30, chat_idle_timeout_s=0.01),
+            model=model,
+            admissions=admissions,
+        )
     )
 
+    started = time.monotonic()
     response = client.post("/api/chat", json=chat_body())
 
+    assert time.monotonic() - started < 15
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
-    assert deltas and "".join(deltas) != "a long streamed response"
+    assert "".join(deltas) == "a"
     assert "took too long" in response.text
     assert active(admissions) == 0
+    assert admissions.admit(owner, "next").admitted
 
 
 def test_stop_releases_capacity() -> None:

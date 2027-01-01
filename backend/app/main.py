@@ -18,6 +18,7 @@ from urllib.parse import quote, unquote, urlparse
 from uuid import UUID, uuid4
 
 # These libraries adapt the browser stream, define HTTP routes, and represent model messages.
+from anyio.to_thread import run_sync
 from assistant_stream import RunController, create_run
 from assistant_stream.serialization import DataStreamResponse
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -54,7 +55,7 @@ from app.attachment_store import (
 from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import MAX_ATTACHMENT_BYTES, UploadedSource, create_source
-from app.graph import create_graph, is_tool_call_rejection
+from app.graph import IncompleteModelStream, create_graph, is_tool_call_rejection
 from app.guest import GuestSessions, VerifiedOwner
 from app.model_status import get_model_service_stats, get_model_status
 from app.models import create_chat_model
@@ -561,6 +562,7 @@ async def _stream_graph(
     sources: dict[str, UploadedSource],
     allowed_ids: set[str],
     on_text=None,
+    idle_timeout_s: float = 30.0,
 ) -> str:
     """Forward cited answer text and tool status, keeping skill text and file bytes server-side."""
     calls: dict[str, tuple[str, Any]] = {}
@@ -591,59 +593,66 @@ async def _stream_graph(
             controller.append_text(complete)
 
     try:
-        async for mode, payload in graph.astream(
-            {"messages": messages}, stream_mode=["messages", "updates"]
-        ):
-            if controller.is_cancelled:
-                break
-            if mode == "messages":
-                chunk, _metadata = payload
-                if isinstance(chunk, AIMessageChunk):
-                    text = _text_from_chunk(chunk)
-                    if text:
-                        reply_parts.append(text)
-                        append_text(text)
-            elif mode == "updates":
-                for update in payload.values():
-                    for message in update.get("messages", []):
-                        if isinstance(message, AIMessage):
-                            for call in message.tool_calls:
-                                if call["name"] in UI_ONLY_TOOLS:
-                                    tool = await controller.add_tool_call(call["name"], call["id"])
-                                    # The document body is large and not needed by the browser.
-                                    args = (
-                                        {"format": call["args"].get("format")}
-                                        if call["name"] == STUDY_DOCUMENT_TOOL
-                                        else call["args"]
+        stream = graph.astream({"messages": messages}, stream_mode=["messages", "updates"])
+        async with aclosing(stream), asyncio.timeout(None) as idle:
+            async for mode, payload in stream:
+                idle.reschedule(asyncio.get_running_loop().time() + idle_timeout_s)
+                if controller.is_cancelled:
+                    break
+                if mode == "messages":
+                    chunk, _metadata = payload
+                    if isinstance(chunk, AIMessageChunk):
+                        text = _text_from_chunk(chunk)
+                        if text:
+                            reply_parts.append(text)
+                            append_text(text)
+                elif mode == "updates":
+                    for update in payload.values():
+                        for message in update.get("messages", []):
+                            if isinstance(message, AIMessage):
+                                for call in message.tool_calls:
+                                    if call["name"] in UI_ONLY_TOOLS:
+                                        tool = await controller.add_tool_call(
+                                            call["name"], call["id"]
+                                        )
+                                        args = (
+                                            {"format": call["args"].get("format")}
+                                            if call["name"] == STUDY_DOCUMENT_TOOL
+                                            else call["args"]
+                                        )
+                                        tool.append_args_text(json.dumps(args))
+                                        calls[call["id"]] = (call["name"], tool)
+                            elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
+                                name, tool = calls.pop(message.tool_call_id)
+                                failed = message.status == "error"
+                                if name == "web_search":
+                                    artifact = (
+                                        message.artifact
+                                        if isinstance(message.artifact, list)
+                                        else []
                                     )
-                                    tool.append_args_text(json.dumps(args))
-                                    calls[call["id"]] = (call["name"], tool)
-                        elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
-                            name, tool = calls.pop(message.tool_call_id)
-                            failed = message.status == "error"
-                            if name == "web_search":
-                                artifact = (
-                                    message.artifact if isinstance(message.artifact, list) else []
-                                )
-                                for source in artifact:
-                                    existing = web_sources.get(source["id"])
-                                    if existing is None or existing["url"] == source["url"]:
-                                        web_sources[source["id"]] = source
-                                tool.set_response(
-                                    {
-                                        "results": [
-                                            {"title": s["title"], "url": s["url"]} for s in artifact
-                                        ],
-                                        "skipped": message.artifact is None and not failed,
-                                    },
-                                    is_error=failed,
-                                )
-                            else:
-                                _finish_tool(name, tool, message.artifact, failed)
+                                    for source in artifact:
+                                        existing = web_sources.get(source["id"])
+                                        if existing is None or existing["url"] == source["url"]:
+                                            web_sources[source["id"]] = source
+                                    tool.set_response(
+                                        {
+                                            "results": [
+                                                {"title": s["title"], "url": s["url"]}
+                                                for s in artifact
+                                            ],
+                                            "skipped": message.artifact is None and not failed,
+                                        },
+                                        is_error=failed,
+                                    )
+                                else:
+                                    _finish_tool(name, tool, message.artifact, failed)
         append_text("", final=True)
         if cited_links:
             controller.append_text("\n\n**Sources:** " + " · ".join(dict.fromkeys(cited_links)))
     finally:
+        if pending:
+            append_text("", final=True)
         # A failed or cancelled run must not leave a tool card spinning forever.
         for name, tool in calls.values():
             try:
@@ -917,7 +926,12 @@ def create_app(
                     detail="Configure LLM_BASE_URL and LLM_MODEL in .env, then restart the app.",
                 )
             # Build lazily so health/UI still work without credentials, then reuse the graph.
-            chat_model = create_chat_model(app_settings)
+            try:
+                chat_model = create_chat_model(app_settings)
+            except ValueError:
+                raise HTTPException(
+                    status_code=503, detail="The model is not configured."
+                ) from None
             selected_graph = create_graph(chat_model, app_settings, artifacts)
             app.state.graph = selected_graph
             app.state.model = chat_model
@@ -940,13 +954,24 @@ def create_app(
                 logger.error("Could not release chat admission (%s)", type(error).__name__)
 
         try:
-            allowed_source_ids = _source_ids_from_messages(request.messages)
-            sources = {}
-            for source_id in allowed_source_ids:
-                source = await run_in_threadpool(attachments.get, owner, source_id)
-                if source is not None:
-                    sources[source_id] = source
-            input_messages = _messages_for_graph(request.messages, sources)
+            async with asyncio.timeout(
+                min(
+                    app_settings.chat_prepare_timeout_s,
+                    max(0, app_settings.chat_max_runtime_s - (perf_counter() - started)),
+                )
+            ):
+                allowed_source_ids = _source_ids_from_messages(request.messages)
+                sources = {}
+                for source_id in allowed_source_ids:
+                    source = await run_sync(
+                        attachments.get, owner, source_id, abandon_on_cancel=True
+                    )
+                    if source is not None:
+                        sources[source_id] = source
+                input_messages = _messages_for_graph(request.messages, sources)
+        except TimeoutError:
+            await release()
+            raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
         except HTTPException:
             # Invalid input is rejected without using the guest's allowance.
             await run_in_threadpool(admissions.discard, owner, request_id)
@@ -978,18 +1003,20 @@ def create_app(
 
             with chat_turn(tracer, request.thread_id) as span:
                 try:
-                    async with asyncio.timeout(app_settings.chat_max_runtime_s):
-                        # Summarize older turns when over budget; the transcript is unchanged.
-                        graph_messages = await compact_messages(
+                    async with asyncio.timeout(
+                        max(0, app_settings.chat_max_runtime_s - (perf_counter() - started))
+                    ):
+                        compacted_messages = await compact_messages(
                             app.state.model, input_messages, app_settings
                         )
                         reply = await _stream_graph(
                             selected_graph,
-                            graph_messages,
+                            compacted_messages,
                             controller,
                             sources,
                             allowed_source_ids,
                             saw_text,
+                            app_settings.chat_idle_timeout_s,
                         )
                         if controller.is_cancelled:
                             outcome = "cancelled"
@@ -1005,6 +1032,11 @@ def create_app(
                     # Cancellation is control flow, not a model error to display to the user.
                     outcome = "cancelled"
                     raise
+                except IncompleteModelStream:
+                    outcome = "error"
+                    controller.add_error(
+                        "The reply was interrupted or incomplete. Please try again."
+                    )
                 except Exception as error:
                     outcome = "error"
                     # Keep provider details out of logs; the browser gets an actionable message.

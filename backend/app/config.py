@@ -35,9 +35,7 @@ class Settings(BaseSettings):
 
     # Older turns are summarized when the history exceeds this many (approximate) tokens.
     context_budget_tokens: int = 24000
-    # Number of newest messages always sent verbatim when compacting.
     compaction_keep_recent: int = 6
-    # Offer up to three one-tap follow-up prompts after each tutor reply.
     suggested_prompts_enabled: bool = True
 
     # Abuse limits. Admitted replies (including Regenerate) per guest per UTC day.
@@ -45,6 +43,8 @@ class Settings(BaseSettings):
     # Generations running at once across every backend instance (each guest may run one).
     chat_max_concurrent: int = Field(default=20, ge=1)
     chat_max_runtime_s: float = Field(default=180.0, gt=0)
+    chat_prepare_timeout_s: float = Field(default=30.0, gt=0)
+    chat_idle_timeout_s: float = Field(default=30.0, gt=0)
     chat_max_output_tokens: int = Field(default=4096, ge=1)
     chat_max_request_bytes: int = Field(default=1_000_000, ge=1)
     chat_max_messages: int = Field(default=200, ge=1)

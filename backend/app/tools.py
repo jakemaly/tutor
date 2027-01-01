@@ -5,8 +5,8 @@ from typing import Annotated
 from urllib.parse import urlparse
 
 import httpx
-from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import ToolException, tool
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import InjectedToolCallId, ToolException, tool
 from langgraph.prebuilt import InjectedState
 
 MAX_SNIPPET_CHARS = 300
@@ -21,23 +21,26 @@ def make_web_search(
 ):
     @tool(response_format="content_and_artifact")
     async def web_search(
-        query: str, state: Annotated[dict, InjectedState]
+        query: str,
+        state: Annotated[dict, InjectedState],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> tuple[str, list[dict[str, str]] | None]:
         """Search the web for current or recent information.
         Returns up to five sources, each with an id to cite as [[web:id]].
         """
-        used = 0
+        calls = []
         for message in reversed(state["messages"]):
             if isinstance(message, HumanMessage):
                 break
-            if isinstance(message, ToolMessage) and message.name == "web_search":
-                used += 1
-            if used >= max_calls:
-                return (
-                    "Search limit reached. Do not call web_search again. "
-                    "Write your final answer now using the results you already have.",
-                    None,
-                )
+            if isinstance(message, AIMessage):
+                calls[0:0] = [call for call in message.tool_calls if call["name"] == "web_search"]
+        ids = [call["id"] for call in calls]
+        if ids.count(tool_call_id) != 1 or ids.index(tool_call_id) >= max_calls:
+            return (
+                "Search limit reached. Do not call web_search again. "
+                "Write your final answer now using the results you already have.",
+                None,
+            )
 
         query = query.strip()[:200]
         if not query:

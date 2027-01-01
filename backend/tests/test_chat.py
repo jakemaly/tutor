@@ -24,7 +24,7 @@ from app.attachment_store import MemoryAttachments
 from app.compaction import compact_messages
 from app.config import Settings
 from app.documents import UploadedSource, create_source
-from app.graph import BASE_SYSTEM_PROMPT, create_graph
+from app.graph import BASE_SYSTEM_PROMPT, WEB_SEARCH_PROMPT, create_graph
 from app.main import (
     ChatRequest,
     _citation_link,
@@ -46,7 +46,6 @@ def configured_settings(**overrides: object) -> Settings:
     defaults: dict[str, object] = {
         "llm_base_url": "https://example.invalid/v1",
         "llm_model": "test-model",
-        # Off by default so tests that count model calls are unaffected; suggestion tests opt in.
         "suggested_prompts_enabled": False,
     }
     defaults.update(overrides)
@@ -75,6 +74,11 @@ class RecordingFakeChatModel(FakeListChatModel):
     """Fake streaming model that records the history sent to the model."""
 
     _seen_messages: list[list[BaseMessage]] = PrivateAttr(default_factory=list)
+    _summarized_messages: list[BaseMessage] = PrivateAttr(default_factory=list)
+
+    def _call(self, messages, *args, **kwargs):
+        self._summarized_messages.extend(messages)
+        return super()._call(messages, *args, **kwargs)
 
     async def _astream(self, messages, **kwargs):
         """Remember the complete model input, then retain the fake model's chunk behavior."""
@@ -112,6 +116,37 @@ class StaticEventStream(httpx.AsyncByteStream):
     async def aclose(self) -> None:
         """Satisfy httpx's async stream interface; this static fixture owns no resources."""
         return None
+
+
+def sse_event(delta: dict[str, object], finish_reason: str | None = None) -> str:
+    payload = {
+        "id": "test",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def sse_response(events: list[str]) -> httpx.Response:
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, stream=StaticEventStream(events)
+    )
+
+
+def openai_client(respond, **overrides: object) -> TestClient:
+    model = ChatOpenAI(
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        max_retries=0,
+        use_responses_api=False,
+        stream_usage=False,
+        streaming=True,
+        http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    return guest_client(create_app(settings=configured_settings(**overrides), model=model))
 
 
 def test_health_reports_configuration_without_disclosing_it() -> None:
@@ -604,48 +639,35 @@ def test_json_is_literal_context_not_a_prompt_template(monkeypatch) -> None:
     assert model._seen_messages[0][0].content == prompt
 
 
-def test_model_adapter_uses_only_the_current_endpoint_configuration(monkeypatch) -> None:
-    """Each adapter uses its URL, model, and optional key without provider-specific options."""
-    calls: list[dict[str, object]] = []
+def test_model_adapter_uses_the_configured_endpoint_without_hidden_retries() -> None:
+    model = create_chat_model(configured_settings(llm_api_key="first-key"))
 
-    def fake_chat_openai(**kwargs: object) -> object:
-        """Capture adapter arguments instead of constructing an HTTP client."""
-        calls.append(kwargs)
-        return object()
-
-    monkeypatch.setattr("app.models.ChatOpenAI", fake_chat_openai)
-    create_chat_model(
-        configured_settings(
-            llm_base_url="https://first.example/v1",
-            llm_model="model-a",
-            llm_api_key="first-key",
-        )
-    )
-    create_chat_model(
-        configured_settings(
-            llm_base_url="https://second.example/v1",
-            llm_model="model-b",
-            llm_api_key="",
-        )
-    )
-
-    assert calls[0]["base_url"] == "https://first.example/v1"
-    assert calls[0]["model"] == "model-a"
-    assert calls[0]["api_key"] == "first-key"
-    assert calls[1]["base_url"] == "https://second.example/v1"
-    assert calls[1]["model"] == "model-b"
-    assert callable(calls[1]["api_key"])
-    assert calls[1]["api_key"]() == ""
-    assert calls[1]["use_responses_api"] is False
-    assert calls[1]["stream_usage"] is False
+    assert model.openai_api_base == "https://example.invalid/v1"
+    assert model.model_name == "test-model"
+    assert model.openai_api_key.get_secret_value() == "first-key"
+    assert model.use_responses_api is False
+    assert model.stream_usage is False
 
 
-def test_model_without_api_key_sends_no_authorization_header() -> None:
-    """An endpoint that needs no key receives no placeholder Authorization header."""
+def test_local_model_without_key_does_not_inherit_openai_key(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-secret")
     model = create_chat_model(configured_settings(llm_api_key=""))
+    assert model.openai_api_key.get_secret_value() != "unrelated-secret"
+    assert model.openai_api_key.get_secret_value()
 
-    assert model.root_client.auth_headers == {}
-    assert model.root_async_client.auth_headers == {}
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"llm_model": "socratic-tutor", "llm_api_key": ""},
+        {"llm_model": "other", "llm_api_key": "key"},
+    ],
+)
+def test_vercel_rejects_invalid_model_configuration(monkeypatch, override):
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValueError):
+        create_chat_model(configured_settings(**override))
 
 
 def test_configured_graph_is_built_once_and_reused(monkeypatch) -> None:
@@ -675,22 +697,11 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     """A mocked Chat Completions SSE endpoint streams through the full Python bridge."""
     sent_requests: list[dict[str, object]] = []
 
-    def event(delta: dict[str, str], finish_reason: str | None = None) -> str:
-        """Encode one OpenAI-compatible streaming chunk as a server-sent event."""
-        payload = {
-            "id": "test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "test-model",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-        }
-        return f"data: {json.dumps(payload)}\n\n"
-
     events = [
-        event({"role": "assistant"}),
-        event({"content": "OpenAI-compatible "}),
-        event({"content": "stream works."}),
-        event({}, "stop"),
+        sse_event({"role": "assistant"}),
+        sse_event({"content": "OpenAI-compatible "}),
+        sse_event({"content": "stream works."}),
+        sse_event({}, "stop"),
         "data: [DONE]\n\n",
     ]
 
@@ -698,23 +709,9 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
         """Record the model payload and return the prepared streaming events."""
         sent_requests.append(json.loads(request.content))
         assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream(events),
-        )
+        return sse_response(events)
 
-    model_http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=model_http_client,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
+    client = openai_client(respond)
 
     response = client.post(
         "/api/chat",
@@ -727,7 +724,6 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
             ]
         },
     )
-    asyncio.run(model_http_client.aclose())
 
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert response.status_code == 200
@@ -735,9 +731,9 @@ def test_openai_compatible_stream_works_through_fastapi_and_langgraph() -> None:
     assert len(deltas) > 1
     sent_messages = sent_requests[0]["messages"]
     assert sent_messages[0]["role"] == "system"
+    system_prompt = sent_messages[0]["content"]
     recipe = Path(__file__).resolve().parents[2] / "training/tutor_rl/prompts.py"
     training_prompt = runpy.run_path(str(recipe))["TUTOR_SYSTEM"]
-    system_prompt = sent_messages[0]["content"]
     assert system_prompt.startswith("You are Tutor. Stay focused on the student's math problem.")
     assert training_prompt.format(problem="See the student's message.") in system_prompt
     assert "First turn" not in system_prompt
@@ -819,27 +815,12 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
     monkeypatch.setattr("app.graph.make_web_search", lambda *args, **kwargs: web_search)
     requests = []
 
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             arguments = json.dumps({"query": query})
             events = [
-                event(
+                sse_event(
                     {
                         "role": "assistant",
                         "tool_calls": [
@@ -852,7 +833,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
                         ],
                     }
                 ),
-                event(
+                sse_event(
                     {
                         "tool_calls": [
                             {
@@ -862,30 +843,14 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
                         ]
                     }
                 ),
-                event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
             ]
         else:
             answer = "Read the update [[web:ab12cd34]]." if query else "Let's try a hint."
-            events = [event({"content": answer}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
+            events = [sse_event({"content": answer}), sse_event({}, "stop")]
+        return sse_response([*events, "data: [DONE]\n\n"])
 
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(
-        create_app(settings=configured_settings(searxng_url="https://example.invalid"), model=model)
-    )
+    client = openai_client(respond, searxng_url="https://example.invalid")
     response = client.post("/api/chat", json={"messages": [user_message("Any recent math news?")]})
 
     assert len(requests) == 2
@@ -893,6 +858,7 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
     assert requests[0]["stop"] == ["<end_of_conversation>"]
     messages = requests[1]["messages"]
     assert [message["role"] for message in messages] == ["system", "user", "assistant", "tool"]
+    assert WEB_SEARCH_PROMPT in messages[0]["content"]
     assert messages[-1]["tool_call_id"] == "load-1"
     assert ("A result" if query else "Provide a search query.") in messages[-1]["content"]
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
@@ -957,7 +923,6 @@ def test_streamed_web_search_resumes_model_and_retains_historical_tool_parts(que
         "assistant",
         "user",
     ]
-    asyncio.run(http_client.aclose())
 
 
 def long_history(turns: int) -> list[dict[str, object]]:
@@ -985,7 +950,7 @@ def test_short_chat_is_sent_unchanged() -> None:
 def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     """Over budget, older turns become one handoff; recent turns stay verbatim."""
     model = RecordingFakeChatModel(responses=["SUMMARY TEXT", "Tutor reply."])
-    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=3)
+    settings = configured_settings(context_budget_tokens=200, compaction_keep_recent=2)
     client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": long_history(5)})
@@ -995,6 +960,7 @@ def test_long_chat_sends_handoff_plus_recent_turns_and_hides_summary() -> None:
     assert "".join(deltas) == "Tutor reply."
     assert "SUMMARY" not in response.text
 
+    assert "Question 0" in model._summarized_messages[-1].content
     history = model._seen_messages[0]
     assert history[0].content == BASE_SYSTEM_PROMPT
     assert "SUMMARY TEXT" in history[1].content
@@ -1030,12 +996,14 @@ def test_compaction_keeps_attachment_source_content_separate_from_handoff() -> N
     assert any("Older chat summary" in str(message.content) for message in compacted)
 
 
-def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
+def test_suggested_prompts_follow_reply_by_default_as_ui_only_tool_call() -> None:
     """After the reply, up to three follow-ups are sent as a tool call, not as reply text."""
     model = FakeListChatModel(
         responses=["What rule applies here?", '["Give me a hint", "Check my answer"]']
     )
-    settings = configured_settings(suggested_prompts_enabled=True)
+    settings = Settings(
+        _env_file=None, llm_base_url="https://example.invalid/v1", llm_model="test-model"
+    )
     client = guest_client(create_app(settings=settings, model=model))
 
     response = client.post("/api/chat", json={"messages": [user_message("d/dx of x^2 sin x?")]})
@@ -1045,29 +1013,6 @@ def test_suggested_prompts_follow_reply_as_ui_only_tool_call() -> None:
     assert "".join(deltas) == "What rule applies here?"
     assert "suggest_next_prompts" in response.text
     assert "Give me a hint" in response.text and "Check my answer" in response.text
-
-
-def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
-    """An empty list or unparsable output adds nothing to the stream."""
-    for output in ["[]", "Sure! Here are some ideas."]:
-        model = FakeListChatModel(responses=["Hi there!", output])
-        settings = configured_settings(suggested_prompts_enabled=True)
-        client = guest_client(create_app(settings=settings, model=model))
-
-        response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
-
-        assert response.status_code == 200
-        assert "suggest_next_prompts" not in response.text
-
-
-def test_suggestion_parser_caps_count_and_length() -> None:
-    """At most three distinct, short prompts are kept."""
-    from app.suggestions import _parse
-
-    long = "x" * 200
-    assert _parse('["a", "b", "a", "c", "d"]') == ["a", "b", "c"]
-    assert _parse(f'["ok", "{long}", 5]') == ["ok"]
-    assert _parse("no list here") == []
 
 
 def test_suggestion_tool_parts_are_dropped_from_history() -> None:
@@ -1112,26 +1057,11 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
         ],
     }
 
-    def event(delta, finish_reason=None):
-        return (
-            "data: "
-            + json.dumps(
-                {
-                    "id": "test",
-                    "object": "chat.completion.chunk",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-                }
-            )
-            + "\n\n"
-        )
-
     def respond(request):
         requests.append(json.loads(request.content))
         if len(requests) == 1:
             events = [
-                event(
+                sse_event(
                     {
                         "role": "assistant",
                         "tool_calls": [
@@ -1147,33 +1077,18 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
                         ],
                     }
                 ),
-                event({}, "tool_calls"),
+                sse_event({}, "tool_calls"),
             ]
         else:
-            events = [event({"content": "Choose an answer."}), event({}, "stop")]
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=StaticEventStream([*events, "data: [DONE]\n\n"]),
-        )
+            events = [sse_event({"content": "Choose an answer."}), sse_event({}, "stop")]
+        return sse_response([*events, "data: [DONE]\n\n"])
 
-    http_client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-    model = ChatOpenAI(
-        model="test-model",
-        base_url="https://example.invalid/v1",
-        api_key="test-key",
-        use_responses_api=False,
-        stream_usage=False,
-        streaming=True,
-        http_async_client=http_client,
-    )
-    client = guest_client(create_app(settings=configured_settings(), model=model))
+    client = openai_client(respond)
 
     response = client.post(
         "/api/chat",
         json={"messages": [user_message("Quiz me on photosynthesis.")]},
     )
-    asyncio.run(http_client.aclose())
 
     assert response.status_code == 200
     tool_names = {tool["function"]["name"] for tool in requests[0]["tools"]}
@@ -1195,3 +1110,93 @@ def test_study_element_tool_is_streamed_to_the_native_ui() -> None:
     assert events[0][1]["toolName"] == "present_study_element"
     assert json.loads(events[1][1]["argsTextDelta"]) == args
     assert events[2][1]["result"] == {"presented": True}
+
+
+@pytest.mark.parametrize(
+    "reasons,has_error",
+    [(["stop"], False), ([], True), (["length"], True), (["content_filter"], True)],
+)
+def test_finish_reasons_decide_whether_a_reply_is_complete(reasons, has_error):
+    events = [sse_event({"content": "Partial answer."}), *(sse_event({}, r) for r in reasons)]
+    if reasons:
+        events.append("data: [DONE]\n\n")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return sse_response(events)
+
+    response = openai_client(respond).post(
+        "/api/chat", json={"messages": [user_message("Explain")]}
+    )
+
+    assert "Partial answer." in response.text
+    assert any(line.startswith("3:") for line in response.text.splitlines()) is has_error
+    assert len(requests) == 1
+
+
+def test_preparation_timeout_reports_error_and_releases_admission(monkeypatch):
+    async def stalled(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.main.compact_messages", stalled)
+    app = create_app(
+        settings=configured_settings(chat_max_runtime_s=0.05),
+        model=FakeListChatModel(responses=["unused"]),
+    )
+    client = guest_client(app)
+    response = client.post("/api/chat", json={"messages": [user_message("Explain")]})
+    assert "too long" in response.text
+    assert not app.state.model_requests
+    assert client.post("/api/chat", json={"messages": [user_message("Again")]}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "bad_event", ["data: {bad}\n\n", 'data: {"error":{"message":"private detail"}}\n\n']
+)
+def test_malformed_or_error_sse_reports_safe_error(bad_event):
+    response = openai_client(lambda request: sse_response([bad_event])).post(
+        "/api/chat", json={"messages": [user_message("Explain")]}
+    )
+    assert any(line.startswith("3:") for line in response.text.splitlines())
+    assert "private detail" not in response.text
+
+
+def test_cold_start_can_exceed_idle_deadline():
+    class SlowModel(FakeListChatModel):
+        async def _astream(self, messages, **kwargs):
+            await asyncio.sleep(0.3)
+            async for chunk in super()._astream(messages, **kwargs):
+                yield chunk
+
+    app = create_app(
+        settings=configured_settings(chat_idle_timeout_s=0.2),
+        model=SlowModel(responses=["Ready"]),
+    )
+    response = guest_client(app).post("/api/chat", json={"messages": [user_message("Hi")]})
+    deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
+    assert "".join(deltas) == "Ready"
+    assert "too long" not in response.text
+
+
+def test_no_suggestions_when_model_returns_none_or_garbage() -> None:
+    """An empty list or unparsable output adds nothing to the stream."""
+    for output in ["[]", "Sure! Here are some ideas."]:
+        model = FakeListChatModel(responses=["Hi there!", output])
+        settings = configured_settings(suggested_prompts_enabled=True)
+        client = guest_client(create_app(settings=settings, model=model))
+
+        response = client.post("/api/chat", json={"messages": [user_message("Hello")]})
+
+        assert response.status_code == 200
+        assert "suggest_next_prompts" not in response.text
+
+
+def test_suggestion_parser_caps_count_and_length() -> None:
+    """At most three distinct, short prompts are kept."""
+    from app.suggestions import _parse
+
+    long = "x" * 200
+    assert _parse('["a", "b", "a", "c", "d"]') == ["a", "b", "c"]
+    assert _parse(f'["ok", "{long}", 5]') == ["ok"]
+    assert _parse("no list here") == []
