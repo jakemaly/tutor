@@ -50,7 +50,6 @@ class MemoryThreads:
     def __init__(self):
         self.rows = {}
         self.lock = Lock()
-        self.turns = None
 
     def claim_legacy(self, owner):
         return "unlisted"
@@ -72,6 +71,7 @@ class MemoryThreads:
                 "title": None,
                 "status": "regular",
                 "history": {"messages": []},
+                "turns": {},
                 "last_message_at": None,
             }
             return thread
@@ -85,16 +85,9 @@ class MemoryThreads:
             self._require(owner, thread).update(edit(deepcopy(self.rows[thread])))
 
     def delete(self, owner, thread):
-        if self.turns is None:
-            with self.lock:
-                self._require(owner, thread)
-                del self.rows[thread]
-            return
-        with self.turns.lock, self.lock:
+        with self.lock:
             self._require(owner, thread)
             del self.rows[thread]
-            for key in [key for key, turn in self.turns.rows.items() if turn["thread"] == thread]:
-                del self.turns.rows[key]
 
     def _require(self, owner, thread):
         row = self.rows.get(thread)
@@ -112,18 +105,14 @@ class PostgresThreads:
 
     def claim_legacy(self, owner):
         with self.connect() as conn:
-            claimed = conn.execute(
+            row = conn.execute(
                 "UPDATE legacy_guest_owners SET claimed_at = COALESCE(claimed_at, now()) "
-                "WHERE owner = %s AND (claimed_at IS NULL OR "
-                "claimed_at > now() - interval '2 minutes') RETURNING owner",
+                "WHERE owner = %s RETURNING claimed_at > now() - interval '2 minutes' AS open",
                 (owner,),
             ).fetchone()
-            if claimed:
-                return "claimed"
-            exists = conn.execute(
-                "SELECT 1 FROM legacy_guest_owners WHERE owner = %s", (owner,)
-            ).fetchone()
-            return "expired" if exists else "unlisted"
+        if row is None:
+            return "unlisted"
+        return "claimed" if row["open"] else "expired"
 
     def list(self, owner):
         with self.connect() as conn:
@@ -257,21 +246,11 @@ def history_edit(change: HistoryChange) -> Callable:
         for index, previous in enumerate(messages):
             if previous["message"]["id"] == message_id:
                 existing = True
-                previous_message = previous["message"]
-                metadata = previous_message.get("metadata") or {}
-                custom = metadata.get("custom") if isinstance(metadata, dict) else None
-                if isinstance(custom, dict) and custom.get("durableTurn"):
-                    incoming = item["message"]
-                    status = incoming.get("status")
+                if previous.get("durable"):
+                    status = item["message"].get("status")
                     if not isinstance(status, dict) or status.get("type") != "complete":
                         return {}
-                    incoming_metadata = incoming.get("metadata")
-                    if not isinstance(incoming_metadata, dict):
-                        incoming_metadata = incoming["metadata"] = {}
-                    incoming_custom = incoming_metadata.get("custom")
-                    if not isinstance(incoming_custom, dict):
-                        incoming_custom = incoming_metadata["custom"] = {}
-                    incoming_custom["durableTurn"] = True
+                    item["durable"] = True
                 messages[index] = item
                 break
         else:

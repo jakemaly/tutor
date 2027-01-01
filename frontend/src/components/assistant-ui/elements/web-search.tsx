@@ -1,6 +1,3 @@
-"use client";
-
-import type { ComponentProps } from "react";
 import { SearchIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { field, mono, ShimmerLabel } from "@/components/surfaces";
@@ -15,12 +12,7 @@ export function WebSearch({
   query,
   results,
   searching,
-  className,
-  ...props
-}: Omit<
-  ComponentProps<"div">,
-  "children" | "query" | "results" | "searching"
-> & {
+}: {
   query: string;
   results: readonly WebSearchResult[];
   searching: boolean;
@@ -28,9 +20,7 @@ export function WebSearch({
   return (
     <div
       data-slot="web-search"
-      className={cn("flex w-full max-w-sm flex-col gap-2.5", className)}
-
-      {...props}
+      className="flex w-full max-w-sm flex-col gap-2.5"
     >
       <span
         className={cn(

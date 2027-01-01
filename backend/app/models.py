@@ -18,11 +18,10 @@ def create_chat_model(settings: Settings) -> BaseChatModel:
     api_key = settings.llm_api_key.get_secret_value().strip() if settings.llm_api_key else ""
     if os.environ.get("VERCEL") and (not api_key or settings.llm_model != "socratic-tutor"):
         raise ValueError("Set LLM_API_KEY and use the socratic-tutor model on Vercel.")
-    api_key = api_key or "no-api-key"
     return ChatOpenAI(
         model=settings.llm_model,
         base_url=settings.llm_base_url,
-        api_key=api_key,
+        api_key=api_key or "no-api-key",
         max_retries=0,
         # Ask for counts on the final stream chunk when tracing is configured.
         use_responses_api=False,

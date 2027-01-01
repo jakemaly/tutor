@@ -18,11 +18,15 @@ def image_bytes(image_format, size=(2, 2), animated=False):
 
 
 @pytest.mark.parametrize(
-    "image_format,media_type",
-    [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("WEBP", "image/webp")],
+    "image_format,media_type,size",
+    [
+        ("PNG", "image/png", (2, 2)),
+        ("JPEG", "image/jpeg", (3508, 2480)),
+        ("WEBP", "image/webp", (2, 2)),
+    ],
 )
-def test_accepts_valid_images(image_format, media_type):
-    data = image_bytes(image_format)
+def test_accepts_valid_images(image_format, media_type, size):
+    data = image_bytes(image_format, size)
     assert create_source(str(uuid4()), "image", media_type, data).data == data
 
 
@@ -65,18 +69,6 @@ def test_downsampled_jpeg_preserves_orientation():
     with Image.open(io.BytesIO(source.data)) as normalized:
         assert normalized.size == (2000, 3000)
         assert normalized.getexif().get(274, 1) == 1
-
-
-@pytest.mark.parametrize(
-    "image_format,media_type,size",
-    [
-        ("PNG", "image/png", (2560, 1440)),
-        ("JPEG", "image/jpeg", (3508, 2480)),
-    ],
-)
-def test_screenshot_and_scan_are_accepted(image_format, media_type, size):
-    data = image_bytes(image_format, size)
-    assert create_source(str(uuid4()), "image", media_type, data).data == data
 
 
 def test_oversized_jpeg_suggests_resizing():

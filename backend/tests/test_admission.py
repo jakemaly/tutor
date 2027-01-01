@@ -2,12 +2,11 @@
 
 import asyncio
 import json
-import os
 import secrets
 import threading
+import time
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -66,14 +65,11 @@ def guest_client(app) -> tuple[TestClient, str]:
     return client, sha256(token.encode()).hexdigest()
 
 
-def chat_body(text="Hi", request_id=None, attachment=None) -> dict:
+def chat_body(text="Hi", attachment=None) -> dict:
     content = [{"type": "text", "text": text}]
     if attachment:
         content.append({"type": "file", "data": f"/api/attachments/{attachment}"})
-    body = {"messages": [{"role": "user", "content": content}]}
-    if request_id:
-        body["request_id"] = request_id
-    return body
+    return {"messages": [{"role": "user", "content": content}]}
 
 
 def store(daily_limit=250, max_concurrent=20, lease_s=60.0) -> MemoryAdmissions:
@@ -96,8 +92,8 @@ def test_250th_reply_is_admitted_and_the_next_gets_the_daily_limit_contract() ->
         assert admissions.admit(owner, f"fixture-{index}").admitted
         admissions.release(owner, f"fixture-{index}")
 
-    assert client.post("/api/chat", json=chat_body(request_id="r250")).status_code == 200
-    response = client.post("/api/chat", json=chat_body(request_id="r251"))
+    assert client.post("/api/chat", json=chat_body()).status_code == 200
+    response = client.post("/api/chat", json=chat_body())
 
     assert response.status_code == 429
     body = response.json()
@@ -113,10 +109,10 @@ def test_250th_reply_is_admitted_and_the_next_gets_the_daily_limit_contract() ->
 def test_lower_configured_limit_is_returned_by_the_api() -> None:
     model = RecordingModel(responses=["ok"])
     client, _ = guest_client(create_app(settings(chat_daily_limit=2), model=model))
-    for request_id in ("a", "b"):
-        assert client.post("/api/chat", json=chat_body(request_id=request_id)).status_code == 200
+    for _ in range(2):
+        assert client.post("/api/chat", json=chat_body()).status_code == 200
 
-    response = client.post("/api/chat", json=chat_body(request_id="c"))
+    response = client.post("/api/chat", json=chat_body())
 
     assert response.status_code == 429
     assert response.json()["limit"] == 2
@@ -228,8 +224,10 @@ def test_timeout_releases_capacity_and_keeps_partial_text() -> None:
         )
     )
 
+    started = time.monotonic()
     response = client.post("/api/chat", json=chat_body())
 
+    assert time.monotonic() - started < 15
     deltas = [json.loads(line[2:]) for line in response.text.splitlines() if line.startswith("0:")]
     assert "".join(deltas) == "a"
     assert "took too long" in response.text
@@ -244,9 +242,7 @@ def test_stop_releases_capacity() -> None:
     endpoint = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chat")
 
     async def stop_after_first_chunk():
-        response = await endpoint(
-            ChatRequest(messages=chat_body()["messages"], request_id="stop-me"), owner="guest"
-        )
+        response = await endpoint(ChatRequest(**chat_body()), owner="guest")
         stream = response.body_iterator
         await anext(stream)
         assert active(admissions) == 1
@@ -263,21 +259,6 @@ def test_expired_reservation_is_recovered() -> None:
     assert admissions.admit("guest", "dead-worker").admitted
 
     assert admissions.admit("guest", "next").admitted
-
-
-# Postgres checks run when TEST_DATABASE_URL points at a disposable database with superuser rights.
-TEST_DSN = os.environ.get("TEST_DATABASE_URL")
-MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
-needs_postgres = pytest.mark.skipif(not TEST_DSN, reason="TEST_DATABASE_URL is not set")
-
-
-@pytest.fixture
-def database():
-    with psycopg.connect(TEST_DSN, autocommit=True) as conn:
-        for migration in sorted(MIGRATIONS.glob("*.sql")):
-            conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE chat_admissions")
-    return TEST_DSN
 
 
 def race(stores: list[PostgresAdmissions], calls: list[tuple[str, str]]) -> list[bool]:
@@ -297,14 +278,12 @@ def race(stores: list[PostgresAdmissions], calls: list[tuple[str, str]]) -> list
     return results
 
 
-@needs_postgres
 def test_two_instances_competing_for_the_last_concurrent_slot_admit_one(database) -> None:
     instances = [PostgresAdmissions(database, 250, 1, 60) for _ in range(2)]
 
     assert sorted(race(instances, [("guest-a", "a"), ("guest-b", "b")])) == [False, True]
 
 
-@needs_postgres
 def test_two_instances_competing_for_the_last_daily_reply_admit_one(database) -> None:
     instances = [PostgresAdmissions(database, 2, 20, 60) for _ in range(2)]
     instances[0].admit("guest", "first")
@@ -313,7 +292,6 @@ def test_two_instances_competing_for_the_last_daily_reply_admit_one(database) ->
     assert sorted(race(instances, [("guest", "a"), ("guest", "b")])) == [False, True]
 
 
-@needs_postgres
 def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     admissions = PostgresAdmissions(database, 250, 20, 60)
     assert admissions.admit("guest", "same").admitted
@@ -333,7 +311,6 @@ def test_postgres_repeat_release_expiry_and_discard(database) -> None:
     assert rows == {"same": 1, "dead-worker": 1, "after-death": 1}
 
 
-@needs_postgres
 def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
     password = secrets.token_urlsafe(16)
     with psycopg.connect(database, autocommit=True) as conn:
@@ -354,8 +331,6 @@ def test_runtime_role_can_admit_but_cannot_run_migrations(database) -> None:
 @pytest.mark.parametrize("kind", ["memory", "postgres"])
 def test_expired_admission_cannot_release_or_discard_replacement(kind, request):
     if kind == "postgres":
-        if not TEST_DSN:
-            pytest.skip("TEST_DATABASE_URL is not set")
         dsn = request.getfixturevalue("database")
         expired = PostgresAdmissions(dsn, 10, 1, -1)
         current = PostgresAdmissions(dsn, 10, 1, 60)
@@ -370,15 +345,3 @@ def test_expired_admission_cannot_release_or_discard_replacement(kind, request):
     assert current.admit("guest", "other", "other").reason == "concurrent_limit"
     current.release("guest", "same", "new")
     assert current.admit("guest", "other", "other").admitted
-
-
-def test_legacy_reused_request_id_consumes_daily_limit():
-    admissions = store(daily_limit=2)
-    client, _ = guest_client(
-        create_app(settings(), model=RecordingModel(responses=["ok"]), admissions=admissions)
-    )
-    assert client.post("/api/chat", json=chat_body(request_id="same")).status_code == 200
-    assert client.post("/api/chat", json=chat_body(request_id="same")).status_code == 200
-    response = client.post("/api/chat", json=chat_body(request_id="same"))
-    assert response.status_code == 429
-    assert response.json()["reason"] == "daily_limit"

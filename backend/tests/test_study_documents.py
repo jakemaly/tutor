@@ -129,22 +129,22 @@ def test_filenames_are_ascii_and_never_empty() -> None:
 def test_store_expires_and_evicts_oldest_first() -> None:
     now = [1000.0]
     store = ArtifactStore(ttl_seconds=60, max_items=2, clock=lambda: now[0])
-    first = store.put("a.pdf", "application/pdf", b"a")
-    second = store.put("b.pdf", "application/pdf", b"b")
-    third = store.put("c.pdf", "application/pdf", b"c")
+    first = store.put("owner", "a.pdf", "application/pdf", b"a")
+    second = store.put("owner", "b.pdf", "application/pdf", b"b")
+    third = store.put("owner", "c.pdf", "application/pdf", b"c")
 
-    assert store.get(first.id) is None
-    assert store.get(second.id).data == b"b"
-    assert store.get(third.id).data == b"c"
+    assert store.get("owner", first.id) is None
+    assert store.get("owner", second.id).data == b"b"
+    assert store.get("owner", third.id).data == b"c"
     now[0] += 61
-    assert store.get(second.id) is None
+    assert store.get("owner", second.id) is None
 
 
 def test_store_ids_are_unguessable_and_size_is_bounded() -> None:
     store = ArtifactStore(max_bytes=10)
-    assert len(store.put("a", "text/plain", b"x").id) >= 32
+    assert len(store.put("owner", "a", "text/plain", b"x").id) >= 32
     with pytest.raises(ValueError, match="too large"):
-        store.put("b", "text/plain", b"x" * 11)
+        store.put("owner", "b", "text/plain", b"x" * 11)
 
 
 def test_a_complete_guide_round_trips_through_the_model_facing_shape() -> None:
