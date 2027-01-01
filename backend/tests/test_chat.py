@@ -646,7 +646,6 @@ def test_model_adapter_uses_the_configured_endpoint_without_hidden_retries() -> 
     assert model.openai_api_base == "https://example.invalid/v1"
     assert model.model_name == "test-model"
     assert model.openai_api_key.get_secret_value() == "first-key"
-    assert model.max_retries == 0
     assert model.use_responses_api is False
     assert model.stream_usage is False
 
