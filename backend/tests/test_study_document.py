@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 from test_chat import StaticEventStream, configured_settings, guest_client, user_message
 
-from app.artifacts import ArtifactStore, artifact_owner
 from app.graph import MAX_TOOL_CALL_RETRIES
 from app.main import _messages_for_graph, _stream_graph, create_app
 
@@ -334,32 +333,11 @@ def test_downloads_are_never_cached_or_sniffed() -> None:
     assert served.headers["content-disposition"] == 'attachment; filename="limit-proofs.pdf"'
 
 
-def test_an_injected_store_serves_downloads() -> None:
-    store = ArtifactStore()
-    client = guest_client(create_app(settings=configured_settings(), artifacts=store))
-    from app.guest import COOKIE
-
-    credential = client.app.state.guests.read(client.cookies[COOKIE])
-    token = artifact_owner.set(credential.owner)
-    try:
-        artifact = client.app.state.artifacts.put("note.pdf", "application/pdf", b"%PDF-test")
-    finally:
-        artifact_owner.reset(token)
-
-    served = client.get(f"/api/artifacts/{artifact.id}")
-    assert served.status_code == 200 and served.content == b"%PDF-test"
-
-
 def test_vercel_disables_process_local_exports(monkeypatch) -> None:
     monkeypatch.setenv("VERCEL", "1")
-    for store in (None, ArtifactStore()):
-        app = create_app(settings=configured_settings(), artifacts=store)
-        token = artifact_owner.set("owner")
-        try:
-            with pytest.raises(ValueError, match="unavailable"):
-                app.state.artifacts.put("note.pdf", "application/pdf", b"file")
-        finally:
-            artifact_owner.reset(token)
+    app = create_app(settings=configured_settings())
+    with pytest.raises(ValueError, match="unavailable"):
+        app.state.artifacts.put("owner", "note.pdf", "application/pdf", b"file")
 
 
 def test_the_model_is_shown_a_flat_block_schema_without_unions() -> None:

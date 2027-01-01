@@ -23,7 +23,7 @@ type ModelStatus = {
 const LABELS: Record<string, string> = {
   starting: "Starting GPU", loading: "Loading model",
   warming: "Warming up model", creating_snapshot: "Creating snapshot",
-  restoring: "Restoring snapshot", ready: "Preparing answer", failed: "Model startup failed",
+  restoring: "Restoring snapshot", failed: "Model startup failed",
 };
 const SHORT_WAIT_SECONDS = 3;
 
@@ -34,9 +34,8 @@ export const AssistantWaiting: FC = () => {
   const [status, setStatus] = useState<ModelStatus | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const last = parts[parts.length - 1];
-  const pendingTool = [...parts].reverse().find((part) => part.type === "tool-call" && part.result === undefined);
   const waiting = running && (!last || last.type !== "text");
-  const isToolPending = !!pendingTool;
+  const isToolPending = parts.some((part) => part.type === "tool-call" && part.result === undefined);
 
   useEffect(() => {
     if (!waiting || isToolPending) return;
@@ -69,12 +68,10 @@ export const AssistantWaiting: FC = () => {
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [messageId, observeStartup]);
 
-  if (!waiting) return null;
-  if (pendingTool) return null;
+  if (!waiting || isToolPending) return null;
   const modelIsReady = status?.stage === "ready" || last?.type === "reasoning";
   // Service-level startup events cannot be attributed to an individual chat request.
-  const startupObserved = !!status && status.request_startup === true
-    && ["starting", "loading", "warming", "creating_snapshot", "restoring", "failed"].includes(status.stage);
+  const startupObserved = status?.request_startup === true && status.stage in LABELS;
   const gpuQueueObserved = !!status?.service && status.service.queued > 0
     && status.service.containers === 0 && status.service.running === 0;
   if (!modelIsReady && !startupObserved && !gpuQueueObserved) {
@@ -82,7 +79,7 @@ export const AssistantWaiting: FC = () => {
       ? <TypingIndicator variant="bare" className="my-2" />
       : <ThinkingIndicator label="Waiting for response" elapsed={`${elapsed}s`} className="my-2" />;
   }
-  const label = startupObserved && status ? (LABELS[status.stage] ?? "Starting model") : "Waiting for a GPU";
+  const label = startupObserved ? LABELS[status.stage] : "Waiting for a GPU";
   const gpu = status?.gpu && status.gpu_memory_mib
     ? `${status.gpu} (${(status.gpu_memory_mib / 1024).toFixed(1)} GiB)` : status?.gpu;
   const location = [gpu, status?.provider, status?.region].filter(Boolean).join(" · ");
@@ -94,7 +91,7 @@ export const AssistantWaiting: FC = () => {
       <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Startup details</summary>
       <div className="mt-1 space-y-1">
       {gpuQueueObserved && !startupObserved ? <p>Modal has not started a GPU container yet.</p> : status.detail ? <p className="text-foreground/80">{status.detail}</p> :
-        <p>{status.stage === "unavailable" ? "Modal telemetry is unavailable." : "No startup event received yet."}</p>}
+        <p>No startup event received yet.</p>}
       {location && <p>GPU: {location}</p>}
       {status.weights_source && <p>Weights: {status.weights_source}</p>}
       {status.quantization && <p>Quantization: {status.quantization}</p>}
@@ -126,14 +123,14 @@ export function ActivityGroup({ groupKey, indices, children }: { groupKey: strin
   const activeLabel = activePart?.type === "tool-call" && activePart.toolName === "web_search"
     ? "Searching the web" : activePart?.type === "tool-call" && activePart.toolName === "load_skill"
       ? "Preparing teaching guidance" : "Working";
-  return <ToolTimeline streaming={!!activePart} open={open} onOpenChange={setOpen} activeLabel={activeLabel} restingLabel={`${visible.length} ${visible.length === 1 ? "step" : "steps"}`} className="my-2 max-w-none">{children}</ToolTimeline>;
+  return <ToolTimeline streaming={!!activePart} open={open} onOpenChange={setOpen} activeLabel={activeLabel} restingLabel={`${visible.length} ${visible.length === 1 ? "step" : "steps"}`}>{children}</ToolTimeline>;
 }
 
 export const SkillToolStatus: FC<ToolCallMessagePartProps<{ name?: string }, { loaded: boolean }>> = ({ args, result, status, isError }) => {
   const [open, setOpen] = useState(false);
   const cancelled = status.type === "incomplete" && status.reason === "cancelled";
   const failed = !cancelled && (!!isError || result?.loaded === false || status.type === "incomplete");
-  return <ToolCall cancelled={cancelled} label={cancelled ? "Guidance cancelled" : failed ? "Guidance unavailable" : "Guidance ready"} activeLabel="Preparing guidance" query={args.name || ""} request={args.name || ""} result={cancelled ? "Cancelled." : failed ? "Could not load guidance." : "Teaching guidance prepared."} running={status.type === "running"} failed={failed} open={open} onOpenChange={setOpen} />;
+  return <ToolCall cancelled={cancelled} label={cancelled ? "Guidance cancelled" : failed ? "Guidance unavailable" : "Guidance ready"} activeLabel="Preparing guidance" query={args.name || ""} result={cancelled ? "Cancelled." : failed ? "Could not load guidance." : "Teaching guidance prepared."} running={status.type === "running"} failed={failed} open={open} onOpenChange={setOpen} />;
 };
 
 type SearchResult = { title: string; url: string };
