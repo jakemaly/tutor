@@ -3,7 +3,6 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -12,12 +11,14 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 import app.main as main
+from app.config import Settings
 from app.main import create_app
 from app.resilience import ChatLimits
 
-# Stub settings: only `model_configured` is read by create_app, so no .env or keys are needed.
-CONFIGURED = SimpleNamespace(model_configured=True)
-UNCONFIGURED = SimpleNamespace(model_configured=False)
+# Default settings without reading .env or the environment, so no keys are needed.
+CONFIGURED = Settings.model_construct(llm_base_url="http://test", llm_model="test")
+UNCONFIGURED = Settings.model_construct()
+
 
 FAST_LIMITS = ChatLimits(
     max_concurrent=2,
