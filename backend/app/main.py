@@ -788,6 +788,7 @@ def create_app(
                 and app_settings.llm_model == "socratic-tutor"
                 and app_settings.llm_api_key
                 and app_settings.llm_api_key.get_secret_value().strip()
+                and app_settings.llm_base_url.startswith(("http://", "https://"))
                 and app_settings.database_url
                 and guest_secret
                 and len(guest_secret) >= 32
