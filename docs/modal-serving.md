@@ -142,7 +142,7 @@ curl.exe -sS -L --max-time 900 -H "Authorization: Bearer $key" https://YOUR-MODA
 
 
 
-It returns the model list (`socratic-tutor`) once the server is ready. Modal redirects requests that wait longer than 150 seconds, and `-L` follows the redirect. Sending one message in the tutor has the same effect.
+It returns the model list (`socratic-tutor` and the container-only `socratic-tutor-base`) once the server is ready. Modal redirects requests that wait longer than 150 seconds, and `-L` follows the redirect. Sending one message in the tutor has the same effect.
 
 
 
@@ -254,8 +254,14 @@ snapshot or volume. Changing the adapter requires updating its revision and expe
 
 ### Release checks and capacity
 
-The production endpoint exposes only the trained alias. Startup verifies the staged adapter hashes and checks that vLLM registers the alias at the pinned path before warmup and snapshotting. The separate comparison deployment and molab evaluation remain available for authorized base-versus-trained comparisons. A model-list response reports the registered path, not a remote attestation of the adapter contents.
+The endpoint runs at most four requests at once on one container. Cold-start and load behaviour have not been measured with the trained adapter.
 
-The snapshot service allows at most four concurrent inputs and four vLLM sequences on one container, with no minimum containers and a 60-second idle scale-down window. These are configuration limits, not measured throughput or latency guarantees. Queueing, GPU availability, snapshot creation, memory use, long contexts, and cancellation behavior under load have not been measured for this trained release. Earlier cold-start results above were collected before this adapter and cannot establish its performance.
+To check a deployed endpoint, set `LLM_BASE_URL` and `LLM_API_KEY` and run this. It uses GPU time. It sends two single requests, then four at once. Each must print `[DONE]` and its seconds to first byte, with no `error` line:
 
-To run an opt-in check against an already deployed endpoint, set `LLM_BASE_URL` and `LLM_API_KEY` in the environment and run `python deployment/release_verify.py --concurrency 4 --cancel`. This incurs GPU usage. It checks the public model ID and adapter path, records first visible text for the first request, a warm request, and concurrent requests, and closes one stream after first text. The first request is only a cold candidate: independently confirm scale-to-zero and snapshot status using Modal logs. Closing the client stream does not prove the server cancelled generation; confirm that separately in server metrics or logs. Do not record credentials with the results.
+```sh
+ask() { curl -sSL --fail --max-time 900 -w '\nfirst byte: %{time_starttransfer}s\n' \
+  -H "Authorization: Bearer $LLM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"socratic-tutor","stream":true,"max_tokens":128,"messages":[{"role":"user","content":"Explain one way to add two fractions."}]}' \
+  "$LLM_BASE_URL/chat/completions" | grep -E '"error":|\[DONE\]|^first byte'; }
+ask; ask; for i in 1 2 3 4; do ask & done; wait
+```
