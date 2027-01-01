@@ -62,6 +62,8 @@ test("drawings stay with their conversations across switching and reload", async
   await draw(2);
   await selectThread(1);
   await expect(page.locator(".tl-shape")).toHaveCount(1);
+  // tldraw saves up to 350 ms after the last change.
+  await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();

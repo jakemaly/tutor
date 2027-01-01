@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -49,7 +50,7 @@ const MIN_CHAT_SIZE = 20;
 const MAX_CHAT_SIZE = 45;
 
 export default function App() {
-  const error = useAppError();
+  const appError = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
@@ -114,6 +115,13 @@ export default function App() {
     orientation.addEventListener("change", updateOrientation);
     return () => orientation.removeEventListener("change", updateOrientation);
   }, []);
+
+  const listFailed = useSyncExternalStore(
+    runtime.threads.subscribe,
+    () => Boolean(runtime.threads.getState().loadError),
+  );
+  // Another action can replace the saved-chats error while the list is still missing.
+  const error = appError ?? (listFailed ? "list" : null);
 
   const selectWorkspace = (open: boolean) => {
     if (open && !whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });

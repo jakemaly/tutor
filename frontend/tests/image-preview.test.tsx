@@ -28,3 +28,11 @@ it("supports HTTPS images without credentials and rejects unsafe URLs", () => {
   expect(safeImageSource("javascript:alert(1)")).toBeUndefined();
   expect(safeImageSource("/api/attachments/abc")).toBe("/api/attachments/abc");
 });
+
+it("opens a linked image in the dialog instead of following the link", () => {
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  render(<a href="https://example.com/"><ImagePreview src="/api/attachments/123" name="diagram.png" /></a>);
+  expect(fireEvent.click(screen.getByRole("button", { name: "Enlarge diagram.png" }))).toBe(false);
+  expect(fireEvent.click(screen.getByRole("button", { name: "Close image" }))).toBe(false);
+});

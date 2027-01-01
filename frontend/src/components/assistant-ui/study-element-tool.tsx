@@ -155,6 +155,7 @@ const StudyDeck: FC<{ title: string; elements: StudyElement[]; recordInteraction
 const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -168,11 +169,11 @@ const HtmlPreview: FC<{ title: string; html: string }> = ({ title, html }) => {
       await frame.fullyLoadedPromiseWithTimeout(10_000);
     }).catch(() => { if (!signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [html, title]);
+  }, [html, title, attempt]);
   return <>
     <header className="generated-output-header"><h3>{title}</h3></header>
     <div ref={containerRef} className="html-preview-frame" aria-label={`${title} isolated HTML preview`} />
-    {error && <ErrorState title="Could not load the preview." detail="Try again." />}
+    {error && <ErrorState title="Could not load the preview." detail="Try again." onRetry={() => setAttempt((current) => current + 1)} />}
   </>;
 };
 
