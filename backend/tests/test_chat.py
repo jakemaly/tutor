@@ -529,6 +529,23 @@ def test_pdf_source_keeps_page_boundaries() -> None:
     assert source.pages == ("", "")
 
 
+def test_older_images_are_dropped_before_the_model_server_limit() -> None:
+    sources = {}
+    messages = []
+    for index in range(7):
+        source_id = str(uuid4())
+        sources[source_id] = UploadedSource(
+            source_id, f"{index}.jpg", "image/jpeg", bytes(4 * 1024 * 1024), ("",)
+        )
+        messages.append({"role": "user", "content": [{"type": "file", "data": source_id}]})
+
+    result = _messages_for_graph(messages, sources)
+
+    kept = [any(part["type"] == "image_url" for part in message.content) for message in result]
+    assert kept == [False] * 3 + [True] * 4
+    assert "no longer included" in result[0].content[-1]["text"]
+
+
 def test_chat_does_not_invent_citations_from_word_overlap() -> None:
     """Similar words do not establish that a source supports a claim."""
     source_id = str(uuid4())
