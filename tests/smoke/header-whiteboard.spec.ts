@@ -5,8 +5,8 @@ test("whiteboard toggle lives only in the header and toggles from there", async 
   const toggle = page.getByRole("button", { name: "Whiteboard mode", exact: true });
   await expect(toggle).toHaveCount(1);
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator(".chat-controls")).toContain(toggle);
-  await expect(page.locator(".chat-controls-actions")).toContain(toggle);
+  await expect(page.locator(".chat-controls .header-whiteboard-button")).toHaveCount(1);
+  await expect(page.locator(".chat-controls-actions .header-whiteboard-button")).toHaveCount(1);
   const toggleBox = await toggle.boundingBox();
   const incognitoBox = await page.getByRole("button", { name: "Incognito" }).boundingBox();
   expect(toggleBox).not.toBeNull();
