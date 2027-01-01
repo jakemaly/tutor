@@ -215,9 +215,9 @@ def test_eligible_legacy_cookie_upgrades_once_and_forged_signature_cannot_claim(
     legacy = browser(app, token)
     assert open_app(legacy).split(".")[1] == token
     assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
-    replay = browser(app, token).get("/api/session")
-    assert replay.status_code == 401
-    assert "set-cookie" not in replay.headers
+    late = browser(app, token)
+    assert open_app(late).split(".")[1] != token
+    assert late.get(f"/api/threads/{thread}/history").status_code == 404
     assert legacy.get(f"/api/threads/{thread}/history").status_code == 200
 
 
@@ -272,10 +272,11 @@ def test_postgres_snapshot_upgrades_existing_history(database):
                 (owner,),
             )
         replay = browser(app, token)
-        for path in ("/api/session", "/api/threads", f"/api/threads/{thread}/history"):
+        for path in ("/api/threads", f"/api/threads/{thread}/history"):
             response = replay.get(path)
             assert response.status_code == 401
             assert "set-cookie" not in response.headers
+        assert open_app(replay).split(".")[1] != token
         assert clients[0].get(f"/api/threads/{thread}/history").status_code == 200
     finally:
         with psycopg.connect(database) as conn:
