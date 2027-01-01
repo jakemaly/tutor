@@ -10,7 +10,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/error-state";
 import { ImagePreview } from "./image-preview";
-import type { ImageMessagePartProps } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { describeChatError, formatReset } from "@/lib/chat-error";
 import {
@@ -466,7 +465,6 @@ const AssistantMessage: FC = () => {
           groupingFunction={groupAdjacentTools}
           components={{
             Text: DeferredMarkdown,
-            Image: MessageImage,
             Group: ActivityGroup,
             tools: {
               by_name: {
@@ -592,12 +590,6 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-const MessageImage: FC<ImageMessagePartProps> = ({ image, filename }) => {
-  const duplicate = useAuiState((s) => s.message.attachments?.some((attachment) => attachment.type === "image" && (image === `/api/attachments/${attachment.id}` || image === attachment.id)));
-  if (duplicate) return null;
-  return <ImagePreview src={image} name={filename || "Image"} />;
-};
-
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -608,7 +600,7 @@ const UserMessage: FC = () => {
       <MessageDaySeparator />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts components={{ Image: MessageImage }} />
+          <MessagePrimitive.Parts />
         </div>
         <MessageTimestamp align="end" />
         <MessagePrimitive.Attachments>

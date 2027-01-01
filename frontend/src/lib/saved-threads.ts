@@ -35,7 +35,7 @@ export function resetGuest() {
   guestReady = undefined;
 }
 
-async function request(path: string, method = "GET", body?: object) {
+async function request<T = void>(path: string, method = "GET", body?: object): Promise<T> {
   await ensureGuest();
   try {
     const response = await fetch(`/api/threads${path}`, {
@@ -44,18 +44,9 @@ async function request(path: string, method = "GET", body?: object) {
       ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) throw new Error();
-    return response;
+    return response.status === 204 ? undefined as T : await response.json();
   } catch {
     reportAppError(path === "" && method === "GET" ? "list" : "storage");
-    throw new Error("Could not access your saved conversation. Please try again.");
-  }
-}
-
-async function readStoredJson<T>(response: Response, error: "storage" | "list" = "storage"): Promise<T> {
-  try {
-    return await response.json() as T;
-  } catch {
-    reportAppError(error);
     throw new Error("Could not access your saved conversation. Please try again.");
   }
 }
@@ -69,21 +60,17 @@ function hydrateThread(thread: ThreadMetadata): ThreadMetadata {
 
 export class SavedThreadListAdapter implements RemoteThreadListAdapter {
   async list() {
-    const result = await readStoredJson<ThreadList>(await request(""), "list");
-    if (!result || !Array.isArray(result.threads)) {
-      reportAppError("list");
-      throw new Error("Could not access your saved conversation. Please try again.");
-    }
+    const threads = (await request<ThreadList>("")).threads.map(hydrateThread);
     clearAppError("list");
-    return { threads: result.threads.map(hydrateThread) };
+    return { threads };
   }
 
   async initialize(id: string) {
-    return readStoredJson<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>(await request("", "POST", { id }));
+    return request<Awaited<ReturnType<RemoteThreadListAdapter["initialize"]>>>("", "POST", { id });
   }
 
-  async fetch(id: string) {
-    return hydrateThread(await readStoredJson<ThreadMetadata>(await request(`/${id}`)));
+  async fetch(id: string): Promise<ThreadMetadata> {
+    return hydrateThread(await request<ThreadMetadata>(`/${id}`));
   }
 
   async rename(id: string, title: string) {
@@ -118,7 +105,7 @@ export class SavedThreadHistoryAdapter implements ThreadHistoryAdapter {
   async load(): Promise<History> {
     const id = this.getThreadId();
     if (!id) return { messages: [] };
-    const history = await readStoredJson<History>(await request(`/${id}/history`));
+    const history = await request<History>(`/${id}/history`);
     return {
       ...history,
       messages: history.messages.map((item) => ({

@@ -170,8 +170,6 @@ export const attachmentAdapter = {
 } satisfies AttachmentAdapter;
 
 export async function uploadAttachment(file: File, signal?: AbortSignal): Promise<CompleteAttachment> {
-  if (!ACCEPTED_TYPES.has(file.type)) throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
-  if (file.size > MAX_FILE_SIZE) throw new Error("Attachments must be 4 MiB or smaller.");
   const id = crypto.randomUUID();
   try {
     for await (const _progress of uploadFile(file, id, signal)) { void _progress; }
@@ -191,7 +189,6 @@ export async function uploadAttachment(file: File, signal?: AbortSignal): Promis
 export function safeImageSource(src: string | undefined): string | undefined {
   if (!src) return undefined;
   if (/^\/api\/attachments\/[a-zA-Z0-9-]+$/.test(src)) return src;
-  if (/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(src)) return src;
   if (/^blob:/.test(src)) return src;
   if (/^https:\/\//i.test(src) && URL.canParse(src)) {
     const url = new URL(src);

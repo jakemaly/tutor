@@ -1,14 +1,11 @@
 import { PlusIcon } from "lucide-react";
 import {
-  Component,
   useEffect,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 import {
   AuiConfig,
@@ -20,8 +17,8 @@ import {
 } from "@assistant-ui/react";
 import { useDataStreamRuntime } from "@assistant-ui/react-data-stream";
 import { attachmentAdapter } from "@/lib/attachments";
-import { ErrorState } from "@/components/error-state";
-import { clearAppError, getAppError, reportAppError, subscribeAppError } from "@/lib/app-error";
+import { ErrorBoundary, ErrorState } from "@/components/error-state";
+import { clearAppError, reportAppError, useAppError } from "@/lib/app-error";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/threadlist-sidebar.aui";
 import {
@@ -51,7 +48,7 @@ const MIN_CHAT_SIZE = 20;
 const MAX_CHAT_SIZE = 45;
 
 export default function App() {
-  const error = useSyncExternalStore(subscribeAppError, getAppError);
+  const error = useAppError();
   const [retrying, setRetrying] = useState(false);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
   const [chatSizes, setChatSizes] = useState(DEFAULT_CHAT_SIZES);
@@ -59,8 +56,7 @@ export default function App() {
     () => typeof window !== "undefined" && window.matchMedia("(orientation: portrait)").matches,
   );
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const chatPanel = useRef<HTMLElement>(null);
-  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis; bounds: DOMRect; size: number } | null>(null);
+  const dividerDrag = useRef<{ pointerId: number; axis: SplitAxis } | null>(null);
   const config = useMemo(
     () => AuiConfig({ tools: Tools({ toolkit: backendToolToolkit }) }),
     [],
@@ -84,12 +80,10 @@ export default function App() {
           // Chat needs the signed guest credential from /api/session (#78).
           await ensureGuest();
           const messages = aui.thread().getState().messages;
-          const reverseIndex = [...messages].reverse().findIndex((message) => message.role === "user");
-          const userIndex = reverseIndex < 0 ? -1 : messages.length - reverseIndex - 1;
-          const user = messages[userIndex];
+          const user = [...messages].reverse().find((message) => message.role === "user");
           return {
             thread_id: (await aui.threadListItem.initialize()).remoteId,
-            history_user: user?.role !== "user" ? undefined : {
+            history_user: user && {
               parentId: user.parentId,
               message: {
                 id: user.id,
@@ -121,10 +115,7 @@ export default function App() {
   }, []);
 
   const selectWorkspace = (open: boolean) => {
-    if (open && !whiteboardOpen) {
-      setChatSizes(DEFAULT_CHAT_SIZES);
-    }
-    if (!open) dividerDrag.current = null;
+    if (open && !whiteboardOpen) setChatSizes({ ...DEFAULT_CHAT_SIZES });
     setWhiteboardOpen(open);
   };
 
@@ -136,34 +127,27 @@ export default function App() {
   };
 
   const onDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!workspaceRef.current || dividerDrag.current) return;
-    const axis = isPortrait ? "portrait" : "landscape";
-    const bounds = workspaceRef.current.getBoundingClientRect();
-    dividerDrag.current = { pointerId: event.pointerId, axis, bounds, size: chatSizes[axis] };
+    dividerDrag.current = {
+      pointerId: event.pointerId,
+      axis: isPortrait ? "portrait" : "landscape",
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const onDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dividerDrag.current;
-    if (!drag || drag.pointerId !== event.pointerId || !chatPanel.current) return;
-    const { bounds } = drag;
+    const bounds = workspaceRef.current?.getBoundingClientRect();
+    if (!drag || drag.pointerId !== event.pointerId || !bounds) return;
 
     const total = drag.axis === "portrait" ? bounds.height : bounds.width;
     if (!total) return;
     const size =
       drag.axis === "portrait" ? event.clientY - bounds.top : bounds.right - event.clientX;
-    drag.size = Math.max(MIN_CHAT_SIZE, Math.min(MAX_CHAT_SIZE, (size / total) * 100));
-    chatPanel.current.style.flexBasis = `${drag.size}%`;
-    const percent = Math.round(drag.size);
-    event.currentTarget.setAttribute("aria-valuenow", String(percent));
-    event.currentTarget.setAttribute("aria-valuetext", `${percent}% chat pane`);
+    resizeChat(drag.axis, (size / total) * 100);
   };
 
   const onDividerPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dividerDrag.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dividerDrag.current = null;
-    resizeChat(drag.axis, drag.size);
+    if (dividerDrag.current?.pointerId === event.pointerId) dividerDrag.current = null;
   };
 
   const onDividerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -224,12 +208,10 @@ export default function App() {
                   onPointerMove={onDividerPointerMove}
                   onPointerUp={onDividerPointerUp}
                   onPointerCancel={onDividerPointerUp}
-                  onLostPointerCapture={onDividerPointerUp}
                   onKeyDown={onDividerKeyDown}
                 />
               )}
               <section
-                ref={chatPanel}
                 className="chat-panel"
                 aria-label="Chat"
                 style={
@@ -283,22 +265,17 @@ function useSavedRuntimeAdapters() {
 
 function WhiteboardHost({ open }: { open: boolean }) {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
+  const threadIds = useAuiState((state) => state.threads.threadIds);
   const [recent, setRecent] = useState<string[]>([]);
-  const previous = recent.find((id) => id !== threadId);
-  const keepPrevious = useAuiState((state) => open && !!previous && state.threads.threadIds.includes(previous));
-
-  useEffect(() => {
-    setRecent(keepPrevious && previous ? [threadId, previous] : [threadId]);
-  }, [threadId, keepPrevious, previous]);
-
-  const boards = keepPrevious && previous ? [threadId, previous] : [threadId];
+  const previous = open ? recent.find((id) => id !== threadId && threadIds.includes(id)) : undefined;
+  const boards = previous ? [threadId, previous] : [threadId];
+  useEffect(() => setRecent(previous ? [threadId, previous] : [threadId]), [threadId, previous]);
   return boards.map((id) => <ConversationBoard key={id} open={open && id === threadId} threadId={id} />);
 }
 
 function ConversationBoard({ open, threadId }: { open: boolean; threadId: string }) {
   const aui = useAui();
   const [board, setBoard] = useState<{ remoteId: string; Panel: BoardPanel } | "error">();
-
   useEffect(() => {
     if (!open || board) return;
     let active = true;
@@ -308,7 +285,6 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
     );
     return () => { active = false; };
   }, [aui, threadId, open, board]);
-
   if (!board || board === "error") {
     if (!open) return null;
     return <div className="whiteboard-panel whiteboard-loading" role="status">
@@ -318,19 +294,12 @@ function ConversationBoard({ open, threadId }: { open: boolean; threadId: string
     </div>;
   }
   return <div className="board-slot" hidden={!open} inert={!open}>
-    <WhiteboardErrorBoundary>
+    <ErrorBoundary fallback={boardCrashed}>
       <board.Panel open={open} threadId={threadId} persistenceKey={`tutor-whiteboard-${board.remoteId}`} />
-    </WhiteboardErrorBoundary>
+    </ErrorBoundary>
   </div>;
 }
 
-class WhiteboardErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
-  render() {
-    if (this.state.failed) return <div className="whiteboard-panel whiteboard-loading">
-      <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." retrying={false} actionLabel="Reload page" onRetry={() => window.location.reload()} />
-    </div>;
-    return this.props.children;
-  }
-}
+const boardCrashed = <div className="whiteboard-panel whiteboard-loading">
+  <ErrorState title="Could not open the whiteboard." detail="Reload the page to try again." actionLabel="Reload page" onRetry={() => window.location.reload()} />
+</div>;

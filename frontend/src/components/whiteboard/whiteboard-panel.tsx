@@ -279,7 +279,6 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
     try {
       const { file, texts } = await exportSelection(editor, selectedIds);
       abort.signal.throwIfAborted();
-      if (aui.threads.getState().mainThreadId !== threadId) return;
       const attachment = await uploadAttachment(file, abort.signal);
       if (abort.signal.aborted || aui.threads.getState().mainThreadId !== threadId) {
         void attachmentAdapter.remove(attachment).catch(() => {});
@@ -295,7 +294,6 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
         ? cause.message : "Check your connection and try again.");
     } finally {
       if (!abort.signal.aborted) setSending(false);
-      if (controller.current === abort) controller.current = null;
     }
   };
 
@@ -321,7 +319,7 @@ function AskBar({ editor, threadId }: { editor: Editor; threadId: string }) {
         <SendIcon className="size-4" aria-hidden="true" />
         <span>{sending ? "Sending…" : "Ask tutor"}</span>
       </button>
-      {sending && <button type="button" onClick={() => { controller.current?.abort(); controller.current = null; setSending(false); }}>Cancel</button>}
+      {sending && <button type="button" onClick={() => { controller.current?.abort(); setSending(false); }}>Cancel</button>}
       {error && (
         <ErrorState className="whiteboard-ask-error" title="Could not send selection." detail={error} />
       )}

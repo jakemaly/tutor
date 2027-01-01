@@ -1,6 +1,3 @@
-const FALLBACK_TITLE = "Something went wrong";
-const FALLBACK_DETAIL = "The response could not be completed. Please try again.";
-
 export interface ChatErrorDisplay {
   title: string;
   detail: string;
@@ -8,10 +5,12 @@ export interface ChatErrorDisplay {
 
 interface LimitBody {
   reason?: string;
-  detail?: string;
   limit?: number;
   reset_at?: string;
 }
+
+const FALLBACK: ChatErrorDisplay = { title: "Something went wrong", detail: "The response could not be completed. Please try again." };
+const TOO_SLOW: ChatErrorDisplay = { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
 
 function errorMessage(error: unknown): string | undefined {
   if (typeof error === "string") return error;
@@ -35,22 +34,14 @@ export function formatReset(resetAt: string | number): string | undefined {
 
 /** Turn a stream error or a rejected `/api/chat` response (`Status 429: {...}`) into popup text. */
 export function describeChatError(error: unknown): ChatErrorDisplay {
-  const message = errorMessage(error)?.trim();
-  if (!message) return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
-
+  const message = errorMessage(error)?.trim() ?? "";
+  if (message.startsWith("The reply took too long")) return TOO_SLOW;
   const response = /^Status (\d{3}):\s*([\s\S]*)$/.exec(message);
-  if (!response) {
-    if (message === "The reply took too long and was stopped. Try again, or ask for something shorter.") {
-      return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
-    }
-    return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
-  }
+  if (!response) return FALLBACK;
 
   let body: LimitBody;
   try {
-    const parsed: unknown = JSON.parse(response[2]);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-    body = parsed as LimitBody;
+    body = JSON.parse(response[2]) ?? {};
   } catch {
     body = {};
   }
@@ -77,8 +68,8 @@ export function describeChatError(error: unknown): ChatErrorDisplay {
       detail: "Press Retry to continue.",
     };
   }
-  if (response[1] === "504") return { title: "The reply took too long.", detail: "Retry, or ask a shorter question." };
+  if (response[1] === "504") return TOO_SLOW;
   if (response[1] === "413") return { title: "This message is too large.", detail: "Shorten it or remove an attachment, then send it again." };
   if (response[1] === "422" || response[1] === "400") return { title: "Could not send this message.", detail: "Check the message and attachments, then send it again." };
-  return { title: FALLBACK_TITLE, detail: FALLBACK_DETAIL };
+  return FALLBACK;
 }
