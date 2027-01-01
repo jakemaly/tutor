@@ -56,3 +56,13 @@ test("saved chats can be reloaded after an outage even after a successful reply"
   if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   await expect(page.getByText("Saved fractions lesson")).toBeVisible();
 });
+
+test("the saved chats error comes back after another error is dismissed", async ({ page }) => {
+  await page.route("**/api/threads", (route) => route.fulfill({ status: 503, body: "storage failure" }));
+  await page.goto("/");
+  await expect(page.getByRole("alert").filter({ hasText: "saved chats" })).toBeVisible();
+  await page.getByRole("textbox", { name: "Message Tutor" }).fill("Help me with fractions");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "saved chats" }).getByRole("button", { name: "Retry" })).toBeVisible();
+});

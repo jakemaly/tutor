@@ -13,6 +13,7 @@ from app.main import create_app
         ({"guest_session_secret": "too-short"}, False),
         ({"llm_model": "socratic-tutor-base"}, False),
         ({"llm_base_url": None}, False),
+        ({"llm_base_url": "model.invalid/v1"}, False),
         ({"llm_api_key": " "}, False),
     ],
 )

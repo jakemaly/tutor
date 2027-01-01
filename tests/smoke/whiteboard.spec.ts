@@ -86,6 +86,8 @@ test("drawings stay with their conversations across switching and reload", async
   await expect(page.locator(".tl-canvas:visible")).toHaveCount(1);
   await expect(page.locator(".whiteboard-ask")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Show chat" })).toHaveCount(0);
+  // tldraw saves up to 350 ms after the last change.
+  await page.waitForTimeout(1_000);
   await page.reload();
   await selectThread(1);
   await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
@@ -176,4 +178,15 @@ test("asking about selected work sends its preview and keeps the drawing centere
   await expect.poll(centerOffset).toBeLessThan(5);
   await page.getByRole("button", { name: "Hide chat" }).click();
   await expect.poll(centerOffset).toBeLessThan(5);
+});
+
+test("keyboard shortcuts work after the whiteboard is closed and reopened", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await expect(page.locator(".tl-canvas")).toBeVisible();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByRole("button", { name: "Whiteboard", exact: true }).click();
+  await page.locator(".tl-canvas").click();
+  await page.keyboard.press("d");
+  await expect(page.getByTestId("tools.draw")).toHaveAttribute("aria-pressed", "true");
 });
