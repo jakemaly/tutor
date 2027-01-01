@@ -12,6 +12,7 @@ from langchain_core.tools import ToolException, tool
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.artifacts import ArtifactBackend
+from app.guest import current_owner
 from app.study_documents import render_document
 from app.study_documents.schema import StudyGuide
 from app.study_documents.wire import WireGuide, to_study_guide
@@ -67,7 +68,10 @@ def make_create_study_document(store: ArtifactBackend):
         try:
             study_guide = to_study_guide(WireGuide.model_validate(guide))
             rendered = render_document(study_guide, format)  # type: ignore[arg-type]
-            artifact = store.put(rendered.filename, rendered.media_type, rendered.data)
+            owner = current_owner.get()
+            if owner is None:
+                raise ValueError("A guest session is required to create a document.")
+            artifact = store.put(owner, rendered.filename, rendered.media_type, rendered.data)
         except ValidationError as error:
             raise ToolException(f"Could not create the document: {_describe(error)}") from error
         except ValueError as error:

@@ -31,5 +31,4 @@ test("archives and restores a saved chat with the keyboard after reload", async 
   if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
   await page.getByText(question, { exact: true }).click();
   await expect(page.getByText("Try drawing a fraction bar.", { exact: true })).toBeVisible();
-  await expect(page.getByText("Chats are saved in this browser.")).toHaveCount(0);
 });

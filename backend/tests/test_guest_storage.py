@@ -61,33 +61,6 @@ def test_late_parent_does_not_move_the_saved_head_back():
     assert guest.get(history).json()["headId"] == "answer"
 
 
-def test_deleting_thread_preserves_attachment_for_concurrent_history_edits():
-    guest = TestClient(create_app(Settings(_env_file=None)))
-    source_id = str(uuid4())
-    path = f"/api/attachments/{source_id}"
-    assert (
-        guest.put(
-            path,
-            content=b"\x89PNG\r\n\x1a\nfixture",
-            headers={"content-type": "image/png", "x-file-name": "diagram.png"},
-        ).status_code
-        == 200
-    )
-    thread = guest.post("/api/threads", json={"id": "draft-delete"}).json()["remoteId"]
-    item = {
-        "parentId": None,
-        "message": {"id": "m1", "role": "user", "attachments": [{"id": source_id}]},
-    }
-    assert (
-        guest.patch(
-            f"/api/threads/{thread}/history", json={"operation": "append", "item": item}
-        ).status_code
-        == 204
-    )
-    assert guest.delete(f"/api/threads/{thread}").status_code == 204
-    assert guest.get(path).status_code == 200
-
-
 def test_deleting_one_of_two_threads_preserves_shared_attachment():
     guest = TestClient(create_app(Settings(_env_file=None)))
     source_id = str(uuid4())

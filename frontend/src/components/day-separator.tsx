@@ -1,5 +1,3 @@
-"use client";
-
 import { useAuiState } from "@assistant-ui/react";
 import { cn } from "@/lib/utils";
 import { mono } from "./surfaces";
@@ -14,24 +12,10 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-const daySeparators = new WeakMap<object, Set<string>>();
-
 export function MessageDaySeparator() {
   const show = useAuiState((state) => {
-    const messages = state.thread.messages;
-    let separators = daySeparators.get(messages);
-    if (!separators) {
-      separators = new Set<string>();
-      let previousDay: string | undefined;
-      for (const message of messages) {
-        if (message.role === "system") continue;
-        const day = dayFormat.format(message.createdAt);
-        if (day !== previousDay) separators.add(message.id);
-        previousDay = day;
-      }
-      daySeparators.set(messages, separators);
-    }
-    return separators.has(state.message.id);
+    const previous = state.thread.messages[state.message.index - 1]?.createdAt;
+    return state.message.createdAt.toDateString() !== previous?.toDateString();
   });
   const createdAt = useAuiState((state) => state.message.createdAt);
 
